@@ -22,6 +22,8 @@ export interface WsExecOut {
   durationMs: number;
   timedOut: boolean;
   truncated: boolean;
+  /** Папка, в которой выполнилась команда. */
+  cwd?: string;
   issues?: { path: string; line?: number; col?: number; level: string; message: string }[];
 }
 
@@ -112,7 +114,7 @@ export async function wsHealth(timeoutMs = 2500): Promise<boolean> {
 }
 
 /** Базовые операции над файлами на сервере. */
-export function wsServerTree(pid: string): Promise<{ ok: boolean; entries: WsTreeEntry[] }> {
+export function wsServerTree(pid: string): Promise<{ ok: boolean; entries: WsTreeEntry[]; dir?: string }> {
   return call('/api/workspace/' + encodeURIComponent(pid) + '/tree');
 }
 

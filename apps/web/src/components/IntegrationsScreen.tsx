@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
 import { ghConnect, ghDevicePoll, ghDeviceStart, ghDisconnect, ghStatus, type GhStatus } from '../lib/github';
@@ -18,15 +18,24 @@ import {
   telegramLoginCode,
   telegramLoginPassword,
   telegramLoginStart,
-  telegramRename,
   telegramReset,
-  telegramSetDefault,
   telegramStatus,
   telegramTest,
-  type TelegramLoginDone,
-  type TelegramStatus,
-  type TgAccountView
+  type TelegramStatus
 } from '../lib/telegram';
+import { useCloud } from '../lib/cloud';
+import { useFilesSync } from '../lib/cloudFiles';
+import {
+  DRIVE_PROVIDERS,
+  driveConnect,
+  driveReset,
+  driveRun,
+  driveStatus,
+  driveTest,
+  type DriveEntry,
+  type DriveProviderId,
+  type DriveStatus
+} from '../lib/drive';
 
 interface Props {
   onBack: () => void;
@@ -38,7 +47,28 @@ interface Props {
   onOpenStorage: () => void;
 }
 
-type Page = 'list' | 'github' | 'hosting' | 'telegram';
+function humanSize(bytes: number): string {
+  if (bytes < 1024) return bytes + ' Б';
+  if (bytes < 1024 * 1024) return Math.round(bytes / 102.4) / 10 + ' КБ';
+  return Math.round(bytes / 104857.6) / 10 + ' МБ';
+}
+
+function b64ToBlob(b64: string, mime: string): Blob {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes as unknown as BlobPart], { type: mime || 'application/octet-stream' });
+}
+
+async function fileToB64(f: File): Promise<string> {
+  const buf = new Uint8Array(await f.arrayBuffer());
+  let bin = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < buf.length; i += chunk) bin += String.fromCharCode.apply(null, Array.from(buf.subarray(i, i + chunk)));
+  return btoa(bin);
+}
+
+type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'cloud' | 'drive';
 
 /** Ссылка на создание токена GitHub с уже отмеченными правами. */
 const GH_TOKEN_URL =
@@ -87,16 +117,34 @@ export default function IntegrationsScreen({
     cfEmail: '',
     cfKey: ''
   });
-  // Telegram (режим аккаунта): вход по коду и облачному паролю, статус, несколько аккаунтов.
+  // Telegram (режим аккаунта): вход по коду и облачному паролю, статус.
   const [tg, setTg] = useState<{ state: 'loading' | 'ready' | 'off'; st?: TelegramStatus; error?: string }>({ state: 'loading' });
   const [tgStep, setTgStep] = useState<'creds' | 'code' | 'password'>('creds');
   const [tgBusy, setTgBusy] = useState(false);
   const [tgNote, setTgNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [tgForm, setTgForm] = useState({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
-  const [tgAdd, setTgAdd] = useState(false);
-  const [tgPending, setTgPending] = useState('');
-  const [tgRenaming, setTgRenaming] = useState('');
-  const [tgLabelDraft, setTgLabelDraft] = useState('');
+  const [tgForm, setTgForm] = useState({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
+  // Облако Project Tor: сервер, вход в аккаунт и синхронизация файлов хранилища.
+  const cloud = useCloud();
+  const filesSync = useFilesSync();
+  const [pendingCloudDel, setPendingCloudDel] = useState<string | null>(null);
+  const [serverUrl, setServerUrl] = useState(cloud.serverUrl);
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [note, setNote] = useState('');
+  // Облачный диск: Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV.
+  const [drv, setDrv] = useState<{ state: 'loading' | 'ready' | 'off'; st?: DriveStatus; error?: string }>({ state: 'loading' });
+  const [drvProv, setDrvProv] = useState<DriveProviderId>('yandex');
+  const [drvForm, setDrvForm] = useState<Record<string, string>>({});
+  const [drvBusy, setDrvBusy] = useState(false);
+  const [drvNote, setDrvNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [drvEdit, setDrvEdit] = useState(false);
+  const [drvPath, setDrvPath] = useState('/');
+  const [drvEntries, setDrvEntries] = useState<DriveEntry[]>([]);
+  const [drvListBusy, setDrvListBusy] = useState(false);
+  const [drvPendingDel, setDrvPendingDel] = useState<string | null>(null);
+  const [drvMkOpen, setDrvMkOpen] = useState(false);
+  const [drvMkName, setDrvMkName] = useState('');
+  const drvFileRef = useRef<HTMLInputElement | null>(null);
 
   /* ---------- GitHub ---------- */
   async function loadGithub(refresh: boolean) {
@@ -390,61 +438,16 @@ export default function IntegrationsScreen({
     }
   }
 
-  /** Аккаунты из статуса (старый сервер может не прислать список — тогда один). */
-  function tgAccounts(): TgAccountView[] {
-    const list = tg.st?.accounts ?? [];
-    if (list.length) return list;
-    if (tg.st?.configured && tg.st.me) {
-      return [
-        {
-          id: tg.st.defaultId ?? 'default',
-          label: '',
-          isDefault: true,
-          configured: true,
-          hasSession: true,
-          connected: tg.st.connected,
-          apiId: tg.st.apiId,
-          apiHashHint: tg.st.apiHashHint,
-          phone: tg.st.phone,
-          me: tg.st.me
-        }
-      ];
-    }
-    return [];
-  }
-
-  function tgTitle(a: TgAccountView): string {
-    const name = [a.me?.firstName, a.me?.lastName].filter(Boolean).join(' ');
-    return a.label || name || (a.me?.username ? '@' + a.me.username : '') || a.id;
-  }
-
-  async function tgRefresh(note?: { ok: boolean; text: string } | null) {
-    try {
-      const st = await telegramStatus();
-      setTg({ state: 'ready', st });
-      if (note !== undefined) setTgNote(note);
-    } catch {
-      /* статус не критичен */
-    }
-  }
-
   async function tgStart() {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramLoginStart(
-        tgForm.apiId.trim(),
-        tgForm.apiHash.trim(),
-        tgForm.phone.trim(),
-        tgForm.label.trim() || undefined,
-        tgPending || undefined
-      );
+      const r = await telegramLoginStart(tgForm.apiId.trim(), tgForm.apiHash.trim(), tgForm.phone.trim());
       if (!r.ok) {
         setTgNote({ ok: false, text: r.error || 'Не удалось отправить код' });
         return;
       }
-      if (r.accountId) setTgPending(r.accountId);
       setTgStep('code');
       setTgForm((f) => ({ ...f, code: '', password: '' }));
       setTgNote({
@@ -458,26 +461,19 @@ export default function IntegrationsScreen({
     }
   }
 
-  function tgLoginDone(r: TelegramLoginDone, text: string): boolean {
-    if (r.ok && r.status) {
-      setTg({ state: 'ready', st: r.status });
-      setTgStep('creds');
-      setTgPending('');
-      setTgAdd(false);
-      setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
-      setTgNote({ ok: true, text });
-      return true;
-    }
-    return false;
-  }
-
   async function tgCode() {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramLoginCode(tgForm.code.trim(), tgPending || undefined);
-      if (tgLoginDone(r, 'Аккаунт Телеграм подключён')) return;
+      const r = await telegramLoginCode(tgForm.code.trim());
+      if (r.ok && r.status) {
+        setTg({ state: 'ready', st: r.status });
+        setTgStep('creds');
+        setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
+        setTgNote({ ok: true, text: 'Аккаунт Телеграм подключён' });
+        return;
+      }
       if (r.needPassword) {
         setTgStep('password');
         setTgNote({ ok: true, text: r.error || 'Включён облачный пароль — введи пароль Telegram' });
@@ -496,8 +492,14 @@ export default function IntegrationsScreen({
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramLoginPassword(tgForm.password, tgPending || undefined);
-      if (tgLoginDone(r, 'Аккаунт Телеграм подключён')) return;
+      const r = await telegramLoginPassword(tgForm.password);
+      if (r.ok && r.status) {
+        setTg({ state: 'ready', st: r.status });
+        setTgStep('creds');
+        setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
+        setTgNote({ ok: true, text: 'Аккаунт Телеграм подключён' });
+        return;
+      }
       setTgNote({ ok: false, text: r.error || 'Пароль не подошёл' });
     } catch (err) {
       setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось войти' });
@@ -509,19 +511,23 @@ export default function IntegrationsScreen({
   async function tgCancelLogin() {
     setTgStep('creds');
     setTgNote(null);
-    await telegramLoginCancel(tgPending || undefined);
-    setTgPending('');
+    await telegramLoginCancel();
   }
 
-  async function tgTest(account?: string) {
+  async function tgTest() {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramTest(account);
+      const r = await telegramTest();
       if (r.ok) {
         setTgNote({ ok: true, text: r.summary || 'Телеграм на связи' });
-        await tgRefresh();
+        try {
+          const st = await telegramStatus();
+          setTg({ state: 'ready', st });
+        } catch {
+          /* статус не критичен */
+        }
       } else {
         setTgNote({ ok: false, text: r.error || 'Проверка не прошла' });
       }
@@ -531,52 +537,18 @@ export default function IntegrationsScreen({
       setTgBusy(false);
     }
   }
-
-  async function tgLogout(account?: string) {
+  async function tgLogout() {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const st = await telegramReset(account);
+      const st = await telegramReset();
       setTg({ state: 'ready', st });
       setTgStep('creds');
-      setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
-      setTgNote({ ok: true, text: account ? 'Аккаунт Телеграм отключён — сессия удалена' : 'Все аккаунты Телеграм отключены — сессии удалены' });
-      if (account) setTgAdd(true);
+      setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
+      setTgNote({ ok: true, text: 'Аккаунт Телеграм отключён — сессия удалена' });
     } catch (err) {
       setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось выйти из аккаунта' });
-    } finally {
-      setTgBusy(false);
-    }
-  }
-
-  async function tgSetDefault(account: string) {
-    if (tgBusy) return;
-    setTgBusy(true);
-    setTgNote(null);
-    try {
-      const st = await telegramSetDefault(account);
-      setTg({ state: 'ready', st });
-      setTgNote({ ok: true, text: 'Основной аккаунт выбран — агент работает с ним по умолчанию' });
-    } catch (err) {
-      setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось выбрать основной аккаунт' });
-    } finally {
-      setTgBusy(false);
-    }
-  }
-
-  async function tgRename(account: string) {
-    if (tgBusy) return;
-    setTgBusy(true);
-    setTgNote(null);
-    try {
-      const st = await telegramRename(account, tgLabelDraft.trim());
-      setTg({ state: 'ready', st });
-      setTgRenaming('');
-      setTgLabelDraft('');
-      setTgNote({ ok: true, text: 'Название аккаунта сохранено' });
-    } catch (err) {
-      setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось переименовать аккаунт' });
     } finally {
       setTgBusy(false);
     }
@@ -597,6 +569,180 @@ export default function IntegrationsScreen({
 
   useEffect(() => {
     void loadGithub(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  /* ---------- Облачный диск ---------- */
+  async function openDrivePath(p: string) {
+    setDrvListBusy(true);
+    setDrvNote(null);
+    setDrvPendingDel(null);
+    try {
+      const r = await driveRun('list', { path: p });
+      if (!r.ok) throw new Error(String(r.error ?? 'не удалось получить список файлов'));
+      setDrvPath(String(r.path ?? p));
+      setDrvEntries(Array.isArray(r.entries) ? (r.entries as DriveEntry[]) : []);
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось получить список файлов' });
+    } finally {
+      setDrvListBusy(false);
+    }
+  }
+
+  async function drvConnect() {
+    if (drvBusy) return;
+    setDrvBusy(true);
+    setDrvNote(null);
+    try {
+      const r = await driveConnect(drvProv, drvForm);
+      if (!r.ok || !r.status) {
+        setDrvNote({ ok: false, text: r.error || 'Не удалось подключить диск' });
+        return;
+      }
+      setDrv({ state: 'ready', st: r.status });
+      setDrvEdit(false);
+      setDrvForm({});
+      setDrvNote({ ok: true, text: 'Диск подключён: ' + (r.status.account || r.status.providerLabel) });
+      void openDrivePath('/');
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось подключить диск' });
+    } finally {
+      setDrvBusy(false);
+    }
+  }
+
+  async function drvTest() {
+    if (drvBusy) return;
+    setDrvBusy(true);
+    setDrvNote(null);
+    try {
+      const r = await driveTest();
+      if (r.ok) {
+        const st = await driveStatus();
+        setDrv({ state: 'ready', st });
+        setDrvNote({
+          ok: true,
+          text: 'Диск на связи: ' + (r.account || st.providerLabel) + (r.used !== undefined ? ' · занято ' + humanSize(r.used) : '')
+        });
+      } else {
+        setDrvNote({ ok: false, text: r.error || 'Проверка не прошла' });
+      }
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось проверить диск' });
+    } finally {
+      setDrvBusy(false);
+    }
+  }
+
+  async function drvReset() {
+    if (drvBusy) return;
+    setDrvBusy(true);
+    setDrvNote(null);
+    try {
+      const st = await driveReset();
+      setDrv({ state: 'ready', st });
+      setDrvEdit(false);
+      setDrvEntries([]);
+      setDrvPath('/');
+      setDrvNote({ ok: true, text: 'Диск отключён — доступы удалены с сервера' });
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось отключить диск' });
+    } finally {
+      setDrvBusy(false);
+    }
+  }
+
+  async function drvUploadFile(file: File) {
+    if (drvListBusy) return;
+    if (file.size > 25 * 1024 * 1024) {
+      setDrvNote({ ok: false, text: 'Файл больше 25 МБ — загрузи файл поменьше' });
+      return;
+    }
+    setDrvListBusy(true);
+    setDrvNote(null);
+    try {
+      const data = await fileToB64(file);
+      const r = await driveRun('upload', { path: drvPath, name: file.name, data, mime: file.type || 'application/octet-stream' }, 120000);
+      if (!r.ok) throw new Error(String(r.error ?? 'не удалось загрузить файл'));
+      setDrvNote({ ok: true, text: 'Файл загружен: ' + file.name });
+      await openDrivePath(drvPath);
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось загрузить файл' });
+    } finally {
+      setDrvListBusy(false);
+    }
+  }
+
+  async function drvDownload(e: DriveEntry) {
+    setDrvNote(null);
+    try {
+      const r = await driveRun('download', { path: e.path }, 120000);
+      if (!r.ok) throw new Error(String(r.error ?? 'не удалось скачать файл'));
+      const blob = b64ToBlob(String(r.data ?? ''), String(r.mime ?? e.mime ?? ''));
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = String(r.name ?? e.name);
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      setDrvNote({ ok: true, text: 'Файл скачан: ' + e.name });
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось скачать файл' });
+    }
+  }
+
+  async function drvDelete(e: DriveEntry) {
+    if (drvListBusy) return;
+    setDrvListBusy(true);
+    setDrvNote(null);
+    setDrvPendingDel(null);
+    try {
+      const r = await driveRun('delete', { path: e.path });
+      if (!r.ok) throw new Error(String(r.error ?? 'не удалось удалить'));
+      setDrvNote({ ok: true, text: 'Удалено: ' + e.name });
+      await openDrivePath(drvPath);
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось удалить' });
+    } finally {
+      setDrvListBusy(false);
+    }
+  }
+
+  async function drvMkdir() {
+    const name = drvMkName.trim();
+    if (!name || drvListBusy) return;
+    setDrvListBusy(true);
+    setDrvNote(null);
+    try {
+      const path = (drvPath === '/' ? '' : drvPath) + '/' + name;
+      const r = await driveRun('mkdir', { path });
+      if (!r.ok) throw new Error(String(r.error ?? 'не удалось создать папку'));
+      setDrvMkOpen(false);
+      setDrvMkName('');
+      setDrvNote({ ok: true, text: 'Папка создана: ' + name });
+      await openDrivePath(drvPath);
+    } catch (err) {
+      setDrvNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось создать папку' });
+    } finally {
+      setDrvListBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const st = await driveStatus();
+        setDrv({ state: 'ready', st });
+        if (st.configured) {
+          setDrvProv((st.provider || 'yandex') as DriveProviderId);
+          if (page === 'drive' && !drvEdit) await openDrivePath(drvPath);
+        }
+      } catch (err) {
+        setDrv({ state: 'off', error: (err as Error)?.message ?? 'не удалось проверить облачный диск' });
+      }
+    })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
@@ -629,13 +775,40 @@ export default function IntegrationsScreen({
     return () => window.clearTimeout(t);
   }, [ghDevice]);
 
+  // Интеграции → Облако: подтягиваем локальные и облачные файлы
+  useEffect(() => {
+    if (page !== 'cloud') return;
+    setPendingCloudDel(null);
+    void filesSync.refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  const cloudOn = cloud.serverEnabled && !!cloud.token;
+
+  const cfRows = (() => {
+    const localMap = new Map(filesSync.local.map((f) => [f.id, f]));
+    const cloudMap = new Map(filesSync.cloud.map((f) => [f.id, f]));
+    const ids = new Set<string>([...localMap.keys(), ...cloudMap.keys()]);
+    return [...ids]
+      .map((id) => {
+        const l = localMap.get(id);
+        const c = cloudMap.get(id);
+        const status: 'synced' | 'local' | 'cloud' = l && c ? 'synced' : l ? 'local' : 'cloud';
+        const src = (l ?? c)!;
+        return { id, name: src.name, size: src.size, updatedAt: l?.updatedAt ?? c?.updatedAt ?? 0, status };
+      })
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+  })();
+
   const build = (window as unknown as { __PANEL_BUILD?: string }).__PANEL_BUILD ?? '—';
 
   const pageTitle: Record<Page, string> = {
     list: 'Интеграции',
     github: 'GitHub',
     hosting: 'Хостинг',
-    telegram: 'Телеграм'
+    telegram: 'Телеграм',
+    cloud: 'Облако',
+    drive: 'Облачный диск'
   };
 
   const listRows: { id: Page; icon: string; title: string; sub: string; tone: string }[] = [
@@ -695,6 +868,31 @@ export default function IntegrationsScreen({
             : tg.st?.configured && tg.st.me
               ? (tg.st.me.username ? '@' + tg.st.me.username : tg.st.me.firstName || 'аккаунт') + ' · подключён'
               : 'не подключён — войди в аккаунт',
+      tone: 'st-i6'
+    },
+    {
+      id: 'cloud',
+      icon: 'cloud',
+      title: 'Облако',
+      sub: !cloudOn
+        ? 'не подключено'
+        : filesSync.summary?.cloudCount
+          ? 'файлов в облаке: ' + filesSync.summary.cloudCount + ' · ' + humanSize(filesSync.summary.used)
+          : cloud.user?.email ?? 'подключено',
+      tone: 'st-i6'
+    },
+    {
+      id: 'drive',
+      icon: 'drive',
+      title: 'Облачный диск',
+      sub:
+        drv.state === 'loading'
+          ? 'проверяем…'
+          : drv.state === 'off'
+            ? 'нужен сервер Project Tor'
+            : drv.st?.configured
+              ? drv.st.providerLabel + (drv.st.account ? ' · ' + drv.st.account : '') + ' · подключён'
+              : 'не подключён — выбери сервис',
       tone: 'st-i6'
     },
   ];
@@ -1167,330 +1365,182 @@ export default function IntegrationsScreen({
                   </button>
                 </div>
               </section>
+            ) : tg.st?.configured && tg.st.me ? (
+              <section className="st-card" data-telegram="connected">
+                <div className="gh-login" data-telegram="name">
+                  {[tg.st.me.firstName, tg.st.me.lastName].filter(Boolean).join(' ') || 'Аккаунт Телеграм'}
+                </div>
+                <p className="st-note" style={{ marginTop: 8 }} data-telegram="summary">
+                  {tg.st.me.username ? '@' + tg.st.me.username + ' · ' : ''}
+                  {tg.st.phone ? 'телефон ' + tg.st.phone + ' · ' : ''}
+                  сессия на личном сервере
+                </p>
+                <p className="st-note" style={{ marginTop: 6 }}>
+                  Агент и мини-чат работают с твоими чатами от твоего имени: диалоги, чтение и поиск сообщений, отправка и
+                  пересылка, вложения. Сессия хранится на твоём личном сервере (data/telegram.json, права 0600) и не попадает в
+                  запросы к ИИ.
+                </p>
+                {tgNote ? (
+                  <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
+                    {tgNote.text}
+                  </p>
+                ) : null}
+                <div className="st-row" style={{ marginTop: 12 }}>
+                  <button className="st-btn ghost" data-telegram="test" disabled={tgBusy} onClick={() => void tgTest()}>
+                    {tgBusy ? 'Проверяем…' : 'Проверить связь'}
+                  </button>
+                  <button
+                    className="st-btn ghost st-btn-danger"
+                    data-telegram="logout"
+                    disabled={tgBusy}
+                    onClick={() => void tgLogout()}
+                  >
+                    Выйти из аккаунта
+                  </button>
+                </div>
+              </section>
             ) : (
-              <>
-                {tgAccounts().length ? (
-                  <section className="st-card" data-telegram="connected">
-                    <div className="gh-login" data-telegram="name">
-                      Телеграм: аккаунтов {tgAccounts().length}
+              <section className="st-card" data-telegram="setup">
+                <p className="st-note">
+                  Вход в аккаунт Telegram на компьютере: агент получит доступ к твоим чатам — будет читать, искать и отправлять
+                  сообщения от твоего имени. Понадобятся api_id и api_hash из{' '}
+                  <a
+                    className="st-link"
+                    href="https://my.telegram.org/apps"
+                    target="_blank"
+                    rel="noreferrer"
+                    data-telegram="api-link"
+                  >
+                    my.telegram.org → API development tools
+                  </a>
+                  .
+                </p>
+                {tgStep === 'creds' ? (
+                  <div data-telegram="form-creds">
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <input
+                        className="st-input"
+                        data-telegram="api-id"
+                        placeholder="api_id (например 12345678)"
+                        value={tgForm.apiId}
+                        onChange={(e) => setTgForm((f) => ({ ...f, apiId: e.target.value }))}
+                      />
+                      <input
+                        className="st-input"
+                        data-telegram="api-hash"
+                        type="password"
+                        autoComplete="off"
+                        placeholder="api_hash (32 символа)"
+                        value={tgForm.apiHash}
+                        onChange={(e) => setTgForm((f) => ({ ...f, apiHash: e.target.value }))}
+                      />
                     </div>
-                    <p className="st-note" style={{ marginTop: 8 }} data-telegram="summary">
-                      Агент работает с основным аккаунтом по умолчанию; другой можно указать полем account (подпись, id,
-                      @username или телефон). Сессия хранится на твоём личном сервере (data/telegram.json, права 0600) и не
-                      попадает в запросы к ИИ.
-                    </p>
-                    {tgNote ? (
-                      <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
-                        {tgNote.text}
-                      </p>
-                    ) : null}
-                    <div data-telegram="accounts" style={{ marginTop: 10 }}>
-                      {tgAccounts().map((a) => (
-                        <div
-                          key={a.id}
-                          data-telegram="account"
-                          data-account={a.id}
-                          style={{
-                            border: '1px solid rgba(255,255,255,0.08)',
-                            borderRadius: 10,
-                            padding: 10,
-                            marginBottom: 8
-                          }}
-                        >
-                          <div className="gh-login" data-telegram="account-name">
-                            {tgTitle(a)}
-                          </div>
-                          <p className="st-note" style={{ marginTop: 4 }}>
-                            {a.me?.username ? '@' + a.me.username + ' · ' : ''}
-                            {a.phone ? 'телефон ' + a.phone + ' · ' : ''}
-                            {a.configured ? (a.connected ? 'на связи' : 'подключён') : 'вход не завершён'}
-                            {a.isDefault ? ' · основной' : ''}
-                          </p>
-                          {tgRenaming === a.id ? (
-                            <div className="st-row" style={{ marginTop: 8 }}>
-                              <input
-                                className="st-input"
-                                data-telegram="rename-input"
-                                placeholder="Название аккаунта (например Рабочий)"
-                                value={tgLabelDraft}
-                                onChange={(e) => setTgLabelDraft(e.target.value)}
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') void tgRename(a.id);
-                                }}
-                              />
-                              <button
-                                className="st-btn"
-                                data-telegram="rename-save"
-                                disabled={tgBusy}
-                                onClick={() => void tgRename(a.id)}
-                              >
-                                Сохранить
-                              </button>
-                              <button
-                                className="st-btn ghost"
-                                data-telegram="rename-cancel"
-                                disabled={tgBusy}
-                                onClick={() => {
-                                  setTgRenaming('');
-                                  setTgLabelDraft('');
-                                }}
-                              >
-                                Отмена
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="st-row" style={{ marginTop: 8 }}>
-                              <button
-                                className="st-btn ghost"
-                                data-telegram="test"
-                                disabled={tgBusy}
-                                onClick={() => void tgTest(a.id)}
-                              >
-                                {tgBusy ? 'Проверяем…' : 'Проверить связь'}
-                              </button>
-                              {!a.isDefault ? (
-                                <button
-                                  className="st-btn ghost"
-                                  data-telegram="make-default"
-                                  disabled={tgBusy}
-                                  onClick={() => void tgSetDefault(a.id)}
-                                >
-                                  Сделать основным
-                                </button>
-                              ) : null}
-                              <button
-                                className="st-btn ghost"
-                                data-telegram="rename"
-                                disabled={tgBusy}
-                                onClick={() => {
-                                  setTgRenaming(a.id);
-                                  setTgLabelDraft(a.label || '');
-                                }}
-                              >
-                                Переименовать
-                              </button>
-                              <button
-                                className="st-btn ghost st-btn-danger"
-                                data-telegram="logout"
-                                disabled={tgBusy}
-                                onClick={() => void tgLogout(a.id)}
-                              >
-                                Выйти
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ))}
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <input
+                        className="st-input"
+                        data-telegram="phone"
+                        placeholder="Номер телефона: +375291112233"
+                        value={tgForm.phone}
+                        onChange={(e) => setTgForm((f) => ({ ...f, phone: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void tgStart();
+                        }}
+                      />
                     </div>
-                    {!tgAdd ? (
-                      <div className="st-row" style={{ marginTop: 10 }}>
-                        <button
-                          className="st-btn"
-                          data-telegram="add"
-                          disabled={tgBusy}
-                          onClick={() => {
-                            setTgAdd(true);
-                            setTgStep('creds');
-                            setTgPending('');
-                            setTgNote(null);
-                          }}
-                        >
-                          Добавить ещё аккаунт
-                        </button>
-                      </div>
-                    ) : null}
-                  </section>
-                ) : null}
-
-                {!tgAccounts().length || tgAdd ? (
-                  <section className="st-card" data-telegram="setup">
-                    {!tgAccounts().length ? (
-                      <p className="st-note">
-                        Вход в аккаунт Telegram на компьютере: агент получит доступ к твоим чатам — будет читать, искать и
-                        отправлять сообщения от твоего имени. Аккаунтов можно подключить несколько.
-                      </p>
-                    ) : (
-                      <p className="st-note">Новый аккаунт Telegram.</p>
-                    )}
-                    <p className="st-note" style={{ marginTop: 6 }}>
-                      Понадобятся api_id и api_hash из{' '}
-                      <a
-                        className="st-link"
-                        href="https://my.telegram.org/apps"
-                        target="_blank"
-                        rel="noreferrer"
-                        data-telegram="api-link"
+                    <div className="st-row" style={{ marginTop: 10 }}>
+                      <button
+                        className="st-btn"
+                        data-telegram="send-code"
+                        disabled={tgBusy || !tgForm.apiId.trim() || !tgForm.apiHash.trim() || !tgForm.phone.trim()}
+                        onClick={() => void tgStart()}
                       >
-                        my.telegram.org → API development tools
-                      </a>
-                      .
+                        {tgBusy ? 'Отправляем код…' : 'Получить код в Telegram'}
+                      </button>
+                    </div>
+                  </div>
+                ) : tgStep === 'code' ? (
+                  <div data-telegram="form-code">
+                    <p className="st-note" style={{ marginTop: 8 }}>
+                      Telegram прислал код — он приходит в чат «Telegram» (или SMS). Код действует несколько минут.
                     </p>
-                    {tgStep === 'creds' ? (
-                      <div data-telegram="form-creds">
-                        <div className="st-row" style={{ marginTop: 8 }}>
-                          <input
-                            className="st-input"
-                            data-telegram="label"
-                            placeholder="Название аккаунта (например Рабочий) — необязательно"
-                            value={tgForm.label}
-                            onChange={(e) => setTgForm((f) => ({ ...f, label: e.target.value }))}
-                          />
-                        </div>
-                        <div className="st-row" style={{ marginTop: 8 }}>
-                          <input
-                            className="st-input"
-                            data-telegram="api-id"
-                            placeholder="api_id (например 12345678)"
-                            value={tgForm.apiId}
-                            onChange={(e) => setTgForm((f) => ({ ...f, apiId: e.target.value }))}
-                          />
-                          <input
-                            className="st-input"
-                            data-telegram="api-hash"
-                            type="password"
-                            autoComplete="off"
-                            placeholder="api_hash (32 символа)"
-                            value={tgForm.apiHash}
-                            onChange={(e) => setTgForm((f) => ({ ...f, apiHash: e.target.value }))}
-                          />
-                        </div>
-                        <div className="st-row" style={{ marginTop: 8 }}>
-                          <input
-                            className="st-input"
-                            data-telegram="phone"
-                            placeholder="Номер телефона: +375291112233"
-                            value={tgForm.phone}
-                            onChange={(e) => setTgForm((f) => ({ ...f, phone: e.target.value }))}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') void tgStart();
-                            }}
-                          />
-                        </div>
-                        <div className="st-row" style={{ marginTop: 10 }}>
-                          <button
-                            className="st-btn"
-                            data-telegram="send-code"
-                            disabled={tgBusy || !tgForm.apiId.trim() || !tgForm.apiHash.trim() || !tgForm.phone.trim()}
-                            onClick={() => void tgStart()}
-                          >
-                            {tgBusy ? 'Отправляем код…' : 'Получить код в Telegram'}
-                          </button>
-                          {tgAccounts().length ? (
-                            <button
-                              className="st-btn ghost"
-                              data-telegram="add-cancel"
-                              disabled={tgBusy}
-                              onClick={() => {
-                                setTgAdd(false);
-                                setTgPending('');
-                                setTgNote(null);
-                                setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
-                              }}
-                            >
-                              Отмена
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
-                    ) : tgStep === 'code' ? (
-                      <div data-telegram="form-code">
-                        <p className="st-note" style={{ marginTop: 8 }}>
-                          Telegram прислал код — он приходит в чат «Telegram» (или SMS). Код действует несколько минут.
-                        </p>
-                        <div className="st-row" style={{ marginTop: 8 }}>
-                          <input
-                            className="st-input"
-                            data-telegram="code"
-                            inputMode="numeric"
-                            autoComplete="one-time-code"
-                            placeholder="Код из Telegram"
-                            value={tgForm.code}
-                            onChange={(e) => setTgForm((f) => ({ ...f, code: e.target.value }))}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') void tgCode();
-                            }}
-                          />
-                          <button
-                            className="st-btn"
-                            data-telegram="submit-code"
-                            disabled={tgBusy || !tgForm.code.trim()}
-                            onClick={() => void tgCode()}
-                          >
-                            {tgBusy ? 'Проверяем…' : 'Войти'}
-                          </button>
-                        </div>
-                        <div className="st-row" style={{ marginTop: 8 }}>
-                          <button
-                            className="st-btn ghost"
-                            data-telegram="cancel-code"
-                            disabled={tgBusy}
-                            onClick={() => void tgCancelLogin()}
-                          >
-                            Назад
-                          </button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div data-telegram="form-password">
-                        <p className="st-note" style={{ marginTop: 8 }}>
-                          У аккаунта включён облачный пароль (2FA). Введи пароль Telegram — он проверится здесь же и никуда
-                          не сохраняется.
-                        </p>
-                        <div className="st-row" style={{ marginTop: 8 }}>
-                          <input
-                            className="st-input"
-                            data-telegram="password"
-                            type="password"
-                            autoComplete="off"
-                            placeholder="Облачный пароль Telegram"
-                            value={tgForm.password}
-                            onChange={(e) => setTgForm((f) => ({ ...f, password: e.target.value }))}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Enter') void tgPassword();
-                            }}
-                          />
-                          <button
-                            className="st-btn"
-                            data-telegram="submit-password"
-                            disabled={tgBusy || !tgForm.password}
-                            onClick={() => void tgPassword()}
-                          >
-                            {tgBusy ? 'Проверяем…' : 'Войти'}
-                          </button>
-                        </div>
-                        <div className="st-row" style={{ marginTop: 8 }}>
-                          <button
-                            className="st-btn ghost"
-                            data-telegram="cancel-password"
-                            disabled={tgBusy}
-                            onClick={() => void tgCancelLogin()}
-                          >
-                            Назад
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {tgNote ? (
-                      <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
-                        {tgNote.text}
-                      </p>
-                    ) : null}
-                    <p className="st-note" style={{ marginTop: 10 }}>
-                      Сессия (не пароль) сохраняется на твоём личном сервере в data/telegram.json с правами 0600 — как вход
-                      в приложении Telegram. Выйти можно кнопкой «Выйти» у аккаунта.
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <input
+                        className="st-input"
+                        data-telegram="code"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        placeholder="Код из Telegram"
+                        value={tgForm.code}
+                        onChange={(e) => setTgForm((f) => ({ ...f, code: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void tgCode();
+                        }}
+                      />
+                      <button
+                        className="st-btn"
+                        data-telegram="submit-code"
+                        disabled={tgBusy || !tgForm.code.trim()}
+                        onClick={() => void tgCode()}
+                      >
+                        {tgBusy ? 'Проверяем…' : 'Войти'}
+                      </button>
+                    </div>
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <button className="st-btn ghost" data-telegram="cancel-code" disabled={tgBusy} onClick={() => void tgCancelLogin()}>
+                        Назад
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div data-telegram="form-password">
+                    <p className="st-note" style={{ marginTop: 8 }}>
+                      У аккаунта включён облачный пароль (2FA). Введи пароль Telegram — он проверится здесь же и никуда не
+                      сохраняется.
                     </p>
-                  </section>
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <input
+                        className="st-input"
+                        data-telegram="password"
+                        type="password"
+                        autoComplete="off"
+                        placeholder="Облачный пароль Telegram"
+                        value={tgForm.password}
+                        onChange={(e) => setTgForm((f) => ({ ...f, password: e.target.value }))}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void tgPassword();
+                        }}
+                      />
+                      <button
+                        className="st-btn"
+                        data-telegram="submit-password"
+                        disabled={tgBusy || !tgForm.password}
+                        onClick={() => void tgPassword()}
+                      >
+                        {tgBusy ? 'Проверяем…' : 'Войти'}
+                      </button>
+                    </div>
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <button
+                        className="st-btn ghost"
+                        data-telegram="cancel-password"
+                        disabled={tgBusy}
+                        onClick={() => void tgCancelLogin()}
+                      >
+                        Назад
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {tgNote ? (
+                  <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
+                    {tgNote.text}
+                  </p>
                 ) : null}
-
-                {tgAccounts().length ? (
-                  <section className="st-card" style={{ marginTop: 10 }}>
-                    <p className="st-note">
-                      У каждого аккаунта своя сессия, свой api_id и свой номер. Один из них — основной: с ним агент и
-                      мини-чат работают, если аккаунт не указан явно.
-                    </p>
-                  </section>
-                ) : null}
-              </>
+                <p className="st-note" style={{ marginTop: 10 }}>
+                  Сессия (не пароль) сохраняется на твоём личном сервере в data/telegram.json с правами 0600 — как вход в
+                  приложении Telegram. Выйти можно кнопкой «Выйти из аккаунта».
+                </p>
+              </section>
             )}
           </div>
         ) : null}
@@ -1645,6 +1695,653 @@ export default function IntegrationsScreen({
             )}
           </div>
         ) : null}
+        {page === 'drive' ? (
+          <div data-drive="page">
+            {drv.state === 'loading' ? (
+              <section className="st-card">
+                <p className="st-note">Проверяем облачный диск…</p>
+              </section>
+            ) : drv.state === 'off' ? (
+              <section className="st-card" data-drive="offline">
+                <p className="st-note">
+                  Облачный диск настраивается на личном сервере Project Tor. Сервер сейчас не отвечает
+                  {drv.error ? ': ' + drv.error : ''}. Открой приложение на компьютере и проверь снова.
+                </p>
+                <div className="st-row" style={{ marginTop: 10 }}>
+                  <button
+                    className="st-btn ghost"
+                    data-drive="reload"
+                    onClick={() => {
+                      void (async () => {
+                        try {
+                          const st = await driveStatus();
+                          setDrv({ state: 'ready', st });
+                          if (st.configured) void openDrivePath('/');
+                        } catch (err) {
+                          setDrv({ state: 'off', error: (err as Error)?.message ?? 'сервер не ответил' });
+                        }
+                      })();
+                    }}
+                  >
+                    Проверить снова
+                  </button>
+                </div>
+              </section>
+            ) : drv.st?.configured && !drvEdit ? (
+              <>
+                <section className="st-card" data-drive="connected">
+                  <div className="st-row-between">
+                    <span className="gh-login" data-drive="account">
+                      {drv.st.account || drv.st.providerLabel}
+                    </span>
+                    <span className="st-badge is-on" data-drive="provider">
+                      {drv.st.providerLabel}
+                    </span>
+                  </div>
+                  <p className="st-note" style={{ marginTop: 8 }} data-drive="usage">
+                    {drv.st.used !== undefined
+                      ? 'Занято ' + humanSize(drv.st.used) + (drv.st.total ? ' из ' + humanSize(drv.st.total) : '')
+                      : 'Хранилище без сведений о занятом месте'}
+                  </p>
+                  <p className="st-note" style={{ marginTop: 6 }}>
+                    Агент и мини-чат умеют: смотреть файлы и папки, скачивать и читать, загружать, создавать папки,
+                    удалять и перемещать. Доступы хранятся на твоём личном сервере (data/drive.json, права 0600) и не
+                    попадают в запросы к ИИ.
+                  </p>
+                  <div className="st-row" style={{ marginTop: 12 }}>
+                    <button className="st-btn ghost" data-drive="test" disabled={drvBusy} onClick={() => void drvTest()}>
+                      {drvBusy ? 'Проверяем…' : 'Проверить подключение'}
+                    </button>
+                    <button
+                      className="st-btn ghost"
+                      data-drive="edit"
+                      disabled={drvBusy}
+                      onClick={() => {
+                        setDrvProv((drv.st?.provider || 'yandex') as DriveProviderId);
+                        setDrvForm({});
+                        setDrvEdit(true);
+                        setDrvNote(null);
+                      }}
+                    >
+                      Сменить диск
+                    </button>
+                    <button
+                      className="st-btn ghost st-btn-danger"
+                      data-drive="reset"
+                      disabled={drvBusy}
+                      onClick={() => void drvReset()}
+                    >
+                      Отключить
+                    </button>
+                  </div>
+                  {drvNote ? (
+                    <p className={'st-note ' + (drvNote.ok ? 'gh-ok' : 'gh-err')} data-drive="note">
+                      {drvNote.text}
+                    </p>
+                  ) : null}
+                </section>
+
+                <section className="st-card" data-drive="browser">
+                  <div className="st-row-between">
+                    <span className="st-label">Файлы на диске</span>
+                    <span className="st-badge" data-drive="count">
+                      {drvEntries.length}
+                    </span>
+                  </div>
+                  <div className="st-row" style={{ marginTop: 8 }}>
+                    <span className="st-note" data-drive="path" style={{ marginRight: 'auto' }}>
+                      {drvPath}
+                    </span>
+                    <button
+                      className="st-btn ghost cl-mini"
+                      data-drive="up"
+                      title="На уровень выше"
+                      disabled={drvListBusy || drvPath === '/'}
+                      onClick={() => {
+                        const p = drvPath.split('/').filter(Boolean).slice(0, -1).join('/');
+                        void openDrivePath('/' + p);
+                      }}
+                    >
+                      <Icon name="arrowLeft" size={14} />
+                    </button>
+                    <button
+                      className="st-btn ghost cl-mini"
+                      data-drive="refresh"
+                      title="Обновить список"
+                      disabled={drvListBusy}
+                      onClick={() => void openDrivePath(drvPath)}
+                    >
+                      <Icon name="check" size={14} />
+                    </button>
+                    <button
+                      className="st-btn ghost cl-mini"
+                      data-drive="mkdir-open"
+                      title="Новая папка"
+                      disabled={drvListBusy}
+                      onClick={() => {
+                        setDrvMkOpen((v) => !v);
+                        setDrvMkName('');
+                      }}
+                    >
+                      <Icon name="plus" size={14} />
+                    </button>
+                    <button
+                      className="st-btn ghost cl-mini"
+                      data-drive="upload"
+                      title="Загрузить файл"
+                      disabled={drvListBusy}
+                      onClick={() => drvFileRef.current?.click()}
+                    >
+                      <Icon name="upload" size={14} />
+                    </button>
+                    <input
+                      ref={drvFileRef}
+                      type="file"
+                      data-drive="file"
+                      style={{ display: 'none' }}
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        e.target.value = '';
+                        if (f) void drvUploadFile(f);
+                      }}
+                    />
+                  </div>
+                  {drvMkOpen ? (
+                    <div className="st-row" style={{ marginTop: 8 }} data-drive="mkdir-form">
+                      <input
+                        className="st-input"
+                        data-drive="mkdir-name"
+                        type="text"
+                        placeholder="Имя новой папки"
+                        value={drvMkName}
+                        onChange={(e) => setDrvMkName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void drvMkdir();
+                        }}
+                      />
+                      <button
+                        className="st-btn"
+                        data-drive="mkdir"
+                        disabled={drvListBusy || !drvMkName.trim()}
+                        onClick={() => void drvMkdir()}
+                      >
+                        Создать
+                      </button>
+                    </div>
+                  ) : null}
+                  {drvNote ? (
+                    <p className={'st-note ' + (drvNote.ok ? 'gh-ok' : 'gh-err')} data-drive="note">
+                      {drvNote.text}
+                    </p>
+                  ) : null}
+                  {drvListBusy ? (
+                    <p className="st-note">Загружаем список…</p>
+                  ) : drvEntries.length ? (
+                    <div className="cl-list" data-drive="list">
+                      {drvEntries.map((e) => (
+                        <div key={e.path} className="cl-file" data-drive-row={e.path} data-drive-dir={e.dir ? '1' : '0'}>
+                          <span className="cl-file-ic">
+                            <Icon name={e.dir ? 'folder' : 'file'} size={16} />
+                          </span>
+                          <span className="cl-file-text">
+                            {e.dir ? (
+                              <button className="cl-file-name drv-open" data-drive-open onClick={() => void openDrivePath(e.path)}>
+                                {e.name}
+                              </button>
+                            ) : (
+                              <span className="cl-file-name">{e.name}</span>
+                            )}
+                            <span className="cl-file-meta">
+                              {e.dir ? 'папка' : humanSize(e.size)}
+                              {e.modified ? ' · ' + new Date(e.modified).toLocaleDateString('ru-RU') : ''}
+                            </span>
+                          </span>
+                          {!e.dir ? (
+                            <button
+                              className="st-btn ghost cl-mini"
+                              data-drive-dl
+                              title="Скачать"
+                              onClick={() => void drvDownload(e)}
+                            >
+                              <Icon name="download" size={14} />
+                            </button>
+                          ) : null}
+                          <button
+                            className={'st-btn ghost cl-mini' + (drvPendingDel === e.path ? ' is-arm' : '')}
+                            data-drive-del
+                            disabled={drvListBusy}
+                            title={drvPendingDel === e.path ? 'Нажми ещё раз — удалится с диска' : 'Удалить'}
+                            onClick={() => {
+                              if (drvPendingDel === e.path) void drvDelete(e);
+                              else setDrvPendingDel(e.path);
+                            }}
+                          >
+                            <Icon name="trash" size={14} />
+                            {drvPendingDel === e.path ? 'Точно?' : ''}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="st-note" data-drive="empty">
+                      Папка пустая. Загрузи файл кнопкой со стрелкой вверх или создай папку.
+                    </p>
+                  )}
+                </section>
+              </>
+            ) : (
+              <section className="st-card" data-drive="setup">
+                <p className="st-note">
+                  Облачный диск не подключён. Выбери сервис и вставь доступы — после этого можно смотреть, скачивать,
+                  загружать и удалять файлы на своём диске, а агент сможет делать то же самое.
+                </p>
+                {DRIVE_PROVIDERS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="st-toggle"
+                    role="radio"
+                    data-drive-provider={p.id}
+                    aria-checked={drvProv === p.id}
+                    onClick={() => {
+                      setDrvProv(p.id);
+                      setDrvForm({});
+                      setDrvNote(null);
+                    }}
+                  >
+                    <span className="st-toggle-text">
+                      <span className="st-toggle-title">{p.title}</span>
+                      <span className="st-toggle-sub">{p.sub}</span>
+                    </span>
+                    <span className="st-toggle-knob" />
+                  </button>
+                ))}
+                {(() => {
+                  const meta = DRIVE_PROVIDERS.find((p) => p.id === drvProv) ?? DRIVE_PROVIDERS[0];
+                  return (
+                    <div data-drive="form" key={meta.id} style={{ marginTop: 10 }}>
+                      <p className="st-note">
+                        {meta.help}
+                        {meta.helpUrl ? (
+                          <>
+                            {' '}
+                            <a className="st-link" href={meta.helpUrl} target="_blank" rel="noreferrer" data-drive="help">
+                              {meta.helpLabel ?? 'Открыть'}
+                            </a>
+                          </>
+                        ) : null}
+                      </p>
+                      {meta.fields.map((f) => (
+                        <div className="st-row" style={{ marginTop: 8 }} key={f.key}>
+                          <input
+                            className="st-input"
+                            data-drive-field={f.key}
+                            type={f.secret ? 'password' : 'text'}
+                            autoComplete="off"
+                            placeholder={f.placeholder || f.label}
+                            value={drvForm[f.key] ?? ''}
+                            onChange={(e) => setDrvForm((s) => ({ ...s, [f.key]: e.target.value }))}
+                          />
+                        </div>
+                      ))}
+                      {meta.fields
+                        .filter((f) => f.hint)
+                        .map((f) => (
+                          <p className="st-note" key={'h-' + f.key}>
+                            {f.hint}
+                          </p>
+                        ))}
+                      <div className="st-row" style={{ marginTop: 10 }}>
+                        <button className="st-btn" data-drive="connect" disabled={drvBusy} onClick={() => void drvConnect()}>
+                          {drvBusy ? 'Проверяем доступ…' : 'Подключить ' + meta.title}
+                        </button>
+                        {drv.st?.configured ? (
+                          <button
+                            className="st-btn ghost"
+                            data-drive="cancel-edit"
+                            disabled={drvBusy}
+                            onClick={() => {
+                              setDrvEdit(false);
+                              setDrvNote(null);
+                            }}
+                          >
+                            Отмена
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })()}
+                {drvNote ? (
+                  <p className={'st-note ' + (drvNote.ok ? 'gh-ok' : 'gh-err')} data-drive="note">
+                    {drvNote.text}
+                  </p>
+                ) : null}
+                <p className="st-note" style={{ marginTop: 10 }}>
+                  Доступы хранятся только на твоём личном сервере (data/drive.json, права 0600) и не попадают в запросы
+                  к ИИ.
+                </p>
+              </section>
+            )}
+          </div>
+        ) : null}
+
+        {page === 'cloud' ? (
+          <div data-cloud="page">
+            {!cloud.serverEnabled ? (
+              <section className="st-card">
+                <p className="st-note">
+                  Облако — это твой сервер Project Tor. Подключи его адрес и войди в аккаунт, чтобы файлы хранилища
+                  (экспорт, загрузки, вложения) уходили в облако и были доступны на других устройствах.
+                </p>
+                <div className="st-row">
+                  <input
+                    className="st-input"
+                    data-cloud="server"
+                    type="text"
+                    placeholder="https://panel.example.com"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                  />
+                  <button
+                    className="st-btn"
+                    data-cloud="connect"
+                    disabled={!serverUrl.trim()}
+                    onClick={() => {
+                      cloud.setServer(serverUrl.trim());
+                      setNote('Сервер подключён');
+                    }}
+                  >
+                    <Icon name="check" size={16} />
+                    Подключить
+                  </button>
+                </div>
+                <p className="st-note">Адрес личного сервера с компьютера — в «Настройки → Приложение → Доступ с телефона».</p>
+              </section>
+            ) : null}
+
+            {cloud.serverEnabled && !cloud.user ? (
+              <section className="st-card" data-cloud="auth">
+                <div className="st-row">
+                  <input
+                    className="st-input"
+                    data-cloud="email"
+                    type="email"
+                    placeholder="Почта"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                  />
+                  <input
+                    className="st-input"
+                    data-cloud="password"
+                    type="password"
+                    placeholder="Пароль"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                  />
+                </div>
+                <div className="st-row">
+                  <button
+                    className="st-btn block"
+                    data-cloud="login"
+                    disabled={cloud.busy || !email || !password}
+                    onClick={() => {
+                      const em = email;
+                      const pw = password;
+                      setEmail('');
+                      setPassword('');
+                      void cloud
+                        .login(em, pw)
+                        .then(() => {
+                          setNote('Вход выполнен — файлы можно синхронизировать');
+                          void filesSync.refresh();
+                        })
+                        .catch(() => undefined);
+                    }}
+                  >
+                    Войти
+                  </button>
+                  <button
+                    className="st-btn ghost block"
+                    data-cloud="register"
+                    disabled={cloud.busy || !email || !password}
+                    onClick={() => {
+                      const em = email;
+                      const pw = password;
+                      setEmail('');
+                      setPassword('');
+                      void cloud
+                        .register(em, pw)
+                        .then(() => {
+                          setNote('Аккаунт создан — облако готово');
+                          void filesSync.refresh();
+                        })
+                        .catch(() => undefined);
+                    }}
+                  >
+                    Регистрация
+                  </button>
+                </div>
+                <button
+                  className="st-btn ghost"
+                  data-cloud="guest"
+                  disabled={cloud.busy}
+                  onClick={() => {
+                    void cloud
+                      .enterGuest()
+                      .then(() => {
+                        setNote('Гостевая сессия — файлы сохранятся в облаке');
+                        void filesSync.refresh();
+                      })
+                      .catch(() => undefined);
+                  }}
+                >
+                  <Icon name="monitor" size={16} />
+                  Войти как гость
+                </button>
+                <p className="st-note">
+                  Аккаунт хранит файлы в облаке, синхронизирует проекты, подходы и заготовки. Сервер:{' '}
+                  <b>{cloud.serverUrl}</b>
+                </p>
+                <button className="st-btn ghost" onClick={() => cloud.setServer('')}>
+                  <Icon name="logout" size={16} />
+                  Сменить адрес сервера
+                </button>
+                {note ? <div className="st-note st-note-ok" data-cloud="note">{note}</div> : null}
+                {cloud.error ? <div className="st-note st-note-err">{cloud.error}</div> : null}
+              </section>
+            ) : null}
+
+            {cloudOn ? (
+              <>
+                <section className="st-card" data-cloud="account">
+                  <div className="st-row-between">
+                    <span className="st-label" data-cloud="who">{cloud.user?.email ?? 'Облако'}</span>
+                    <span className="st-badge is-on" data-cloud="badge">облако подключено</span>
+                  </div>
+                  <p className="st-note">Сервер: {cloud.serverUrl}</p>
+                  <div className="st-row">
+                    <button
+                      className="st-btn ghost block"
+                      data-cloud="logout"
+                      onClick={() => {
+                        cloud.logout();
+                        setNote('');
+                      }}
+                    >
+                      <Icon name="logout" size={16} />
+                      Выйти
+                    </button>
+                  </div>
+                </section>
+
+                <section className="st-card" data-cloud="sync-card">
+                  <div className="st-row-between">
+                    <span className="st-label">Синхронизация файлов</span>
+                    <span
+                      className={'st-badge' + (!filesSync.busy && (filesSync.summary?.cloudCount ?? 0) > 0 ? ' is-on' : '')}
+                      data-cloud="status"
+                    >
+                      {filesSync.busy
+                        ? 'синхронизация…'
+                        : (filesSync.summary?.cloudCount ?? 0) > 0
+                          ? 'в облаке ' + filesSync.summary?.cloudCount
+                          : 'ещё не синхронизировано'}
+                    </span>
+                  </div>
+                  <div className="st-data-row">
+                    <span className="st-label">На этом устройстве</span>
+                    <span className="st-badge" data-cloud="local-count">
+                      {filesSync.local.length} · {humanSize(filesSync.local.reduce((s, f) => s + f.size, 0))}
+                    </span>
+                  </div>
+                  <div className="st-data-row">
+                    <span className="st-label">В облаке</span>
+                    <span className="st-badge" data-cloud="cloud-count">
+                      {filesSync.cloud.length} · {humanSize(filesSync.cloud.reduce((s, f) => s + f.size, 0))}
+                    </span>
+                  </div>
+                  <div className="st-data-row">
+                    <span className="st-label">Занято в облаке</span>
+                    <span className="st-badge" data-cloud="usage">
+                      {humanSize(filesSync.used)}
+                      {filesSync.limit ? ' из ' + humanSize(filesSync.limit) : ''}
+                    </span>
+                  </div>
+                  <p className="st-note" data-cloud="last">
+                    {filesSync.summary
+                      ? 'Последняя синхронизация: ' + new Date(filesSync.summary.at).toLocaleString('ru-RU')
+                      : 'Файлы ещё не синхронизировались — нажми кнопку ниже'}
+                  </p>
+                  {filesSync.busy ? (
+                    <div className="cl-prog" data-cloud="progress">
+                      <div className="cl-bar">
+                        <i
+                          style={{
+                            width: filesSync.total
+                              ? Math.round((filesSync.done / filesSync.total) * 100) + '%'
+                              : '10%'
+                          }}
+                        />
+                      </div>
+                      <span className="cl-prog-text">
+                        {filesSync.current || 'Готовим файлы…'}
+                        {filesSync.total ? ' (' + filesSync.done + '/' + filesSync.total + ')' : ''}
+                      </span>
+                    </div>
+                  ) : null}
+                  <div className="st-row">
+                    <button
+                      className="st-btn block"
+                      data-cloud="sync"
+                      disabled={filesSync.busy}
+                      onClick={() => {
+                        setNote('');
+                        void filesSync.sync();
+                      }}
+                    >
+                      <Icon name="cloud" size={16} />
+                      {filesSync.busy ? 'Синхронизируем…' : 'Синхронизировать файлы'}
+                    </button>
+                    <button
+                      className={'st-btn ghost block' + (filesSync.auto ? ' is-on' : '')}
+                      data-cloud="auto"
+                      onClick={() => filesSync.setAuto(!filesSync.auto)}
+                    >
+                      <Icon name={filesSync.auto ? 'check' : 'close'} size={16} />
+                      Автосинхронизация: {filesSync.auto ? 'вкл' : 'выкл'}
+                    </button>
+                  </div>
+                  {filesSync.lastError ? (
+                    <div className="st-note st-note-err" data-cloud="error">
+                      {filesSync.lastError}
+                    </div>
+                  ) : null}
+                  {note ? (
+                    <div className="st-note st-note-ok" data-cloud="note">
+                      {note}
+                    </div>
+                  ) : null}
+                  <p className="st-note">
+                    Файлы уходят с устройства в облако при экспорте и загрузке, а те, что есть только в облаке,
+                    скачиваются сюда. Удаление файла из хранилища удаляет его и из облака.
+                  </p>
+                </section>
+
+                <section className="st-card" data-cloud="files">
+                  <div className="st-row-between">
+                    <span className="st-label">Файлы</span>
+                    <span className="st-badge">{cfRows.length}</span>
+                  </div>
+                  {cfRows.length ? (
+                    <div className="cl-list" data-cloud="list">
+                      {cfRows.map((r) => (
+                        <div key={r.id} className="cl-file" data-cf-row={r.id} data-cf-status={r.status}>
+                          <span className="cl-file-ic">
+                            <Icon name="file" size={16} />
+                          </span>
+                          <span className="cl-file-text">
+                            <span className="cl-file-name">{r.name}</span>
+                            <span className="cl-file-meta">
+                              {humanSize(r.size)}
+                              {r.updatedAt ? ' · ' + new Date(r.updatedAt).toLocaleDateString('ru-RU') : ''}
+                            </span>
+                          </span>
+                          <span className={'cl-tag cl-tag-' + r.status} data-cf-tag>
+                            {r.status === 'synced'
+                              ? 'в облаке'
+                              : r.status === 'local'
+                                ? 'только тут'
+                                : 'только в облаке'}
+                          </span>
+                          {r.status === 'local' ? (
+                            <button
+                              className="st-btn ghost cl-mini"
+                              data-cf-upload
+                              disabled={filesSync.busy}
+                              title="Загрузить в облако"
+                              onClick={() => void filesSync.uploadOne(r.id)}
+                            >
+                              <Icon name="upload" size={14} />
+                            </button>
+                          ) : (
+                            <button
+                              className={'st-btn ghost cl-mini' + (pendingCloudDel === r.id ? ' is-arm' : '')}
+                              data-cf-del
+                              disabled={filesSync.busy}
+                              title={
+                                pendingCloudDel === r.id
+                                  ? 'Нажми ещё раз — файл удалится из облака'
+                                  : 'Удалить из облака'
+                              }
+                              onClick={() => {
+                                if (pendingCloudDel === r.id) {
+                                  setPendingCloudDel(null);
+                                  void filesSync.removeCloud(r.id);
+                                } else {
+                                  setPendingCloudDel(r.id);
+                                }
+                              }}
+                            >
+                              <Icon name="trash" size={14} />
+                              {pendingCloudDel === r.id ? 'Точно?' : ''}
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="st-note" data-cloud="empty">
+                      Пока нет файлов. Экспортируй макет или загрузи файл в «Хранилище» — он появится здесь и уйдёт
+                      в облако.
+                    </p>
+                  )}
+                </section>
+              </>
+            ) : null}
+          </div>
+        ) : null}
+
 
         </div>
       </div>

@@ -22,13 +22,14 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
 import { githubConsoleEnv } from './github.js';
+import { decodeOutput } from './wincodec.js';
 
 const MAX_FILES = 2000;
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_FILE = 2 * 1024 * 1024;
 const READ_LIMIT = 120000;
 const OUT_LIMIT = 16000;
-const CMD_LIMIT = 4000;
+const CMD_LIMIT = 16000;
 const TIMEOUT_DEFAULT = 30000;
 const TIMEOUT_MAX = 120000;
 const LIST_LIMIT = 300;
@@ -188,14 +189,18 @@ const BLOCKED_CMDS = new Set([
 export function checkSandboxCommand(cmdRaw: string): string {
   const cmd = String(cmdRaw ?? '').trim();
   if (!cmd) return 'Пустая команда: передай cmd';
-  if (cmd.length > CMD_LIMIT) return 'Слишком длинная команда (до ' + CMD_LIMIT + ' знаков)';
-  if (/(^|[\\/\s"'=:(])[.][.]([\\/\s"'),;&|]|$)/.test(cmd)) {
+  if (cmd.length > CMD_LIMIT) {
+    return 'Слишком длинная команда (до ' + CMD_LIMIT + ' знаков) — длинный код или скрипт запиши файлом (write) и запусти его';
+  }
+  // /dev/null (и NUL на Windows) — штатный «чёрный ящик» для лишнего вывода, не выход из песочницы.
+  const guarded = cmd.replace(/(?:2?>\s*)?\/dev\/null\b/g, ' ').replace(/(?:2?>\s*)?\bnul\b/gi, ' ');
+  if (/(^|[\\/\s"'=:(])[.][.]([\\/\s"'),;&|]|$)/.test(guarded)) {
     return 'Выход за папку песочницы запрещён: .. в команде';
   }
-  if (/(^|[\s"'=(<>|&;,])\//.test(cmd)) return 'Абсолютные пути в песочнице запрещены — используй относительные (например scripts/app.js)';
-  if (/[A-Za-z]:[\\/]/.test(cmd)) return 'Пути с диском (C:…) в песочнице запрещены — используй относительные';
-  if (/(^|[\s"'=(<>|&;,])\\/.test(cmd)) return 'Абсолютные пути в песочнице запрещены — используй относительные';
-  if (/(^|[\s"'=(<>|&;,])(~|\$\{?HOME|}?\$\{?USERPROFILE|%USERPROFILE%|%APPDATA%|%TEMP%|%TMP%|%HOMEPATH%|%USERNAME%)/i.test(cmd)) {
+  if (/(^|[\s"'=(<>|&;,])\//.test(guarded)) return 'Абсолютные пути в песочнице запрещены — используй относительные (например scripts/app.js)';
+  if (/[A-Za-z]:[\\/]/.test(guarded)) return 'Пути с диском (C:…) в песочнице запрещены — используй относительные';
+  if (/(^|[\s"'=(<>|&;,])\\/.test(guarded)) return 'Абсолютные пути в песочнице запрещены — используй относительные';
+  if (/(^|[\s"'=(<>|&;,])(~|\$\{?HOME|}?\$\{?USERPROFILE|%USERPROFILE%|%APPDATA%|%TEMP%|%TMP%|%HOMEPATH%|%USERNAME%)/i.test(guarded)) {
     return 'Домашние папки и профиль пользователя в песочнице запрещены';
   }
   if (/\|\s*(?:sudo\s+)?(?:sh|bash|zsh|dash|ksh|fish|cmd(?:\.exe)?|powershell(?:\.exe)?|pwsh(?:\.exe)?)(?:\s|$)/i.test(cmd)) {
@@ -324,8 +329,8 @@ function execInSandbox(cmd: string, root: string, timeoutMs: number): Promise<Ex
       resolveP({
         ok: code === 0 && !timedOut && !errorMsg,
         code: code ?? null,
-        stdout: Buffer.concat(outBufs).toString('utf8'),
-        stderr: Buffer.concat(errBufs).toString('utf8') || errorMsg || '',
+        stdout: decodeOutput(Buffer.concat(outBufs)),
+        stderr: decodeOutput(Buffer.concat(errBufs)) || errorMsg || '',
         durationMs: Date.now() - started,
         timedOut,
         truncated
@@ -669,6 +674,10 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
       const root = sandboxRoot();
       mkdirSync(join(root, '.tmp'), { recursive: true });
       mkdirSync(join(root, '.home'), { recursive: true });
+      if (process.platform === 'win32') {
+        mkdirSync(join(root, '.home', 'AppData', 'Roaming'), { recursive: true });
+        mkdirSync(join(root, '.home', 'AppData', 'Local'), { recursive: true });
+      }
       const r = await execInSandbox(cmd, root, timeoutMs);
       if (!r.ok && r.code === null && !r.timedOut && r.stderr && !r.stdout) {
         return { ok: false, error: 'Команда не запустилась: ' + r.stderr.slice(0, 300) };
@@ -681,7 +690,8 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
         stderr: r.stderr,
         durationMs: r.durationMs,
         timedOut: r.timedOut,
-        truncated: r.truncated
+        truncated: r.truncated,
+        cwd: root
       };
     }
 

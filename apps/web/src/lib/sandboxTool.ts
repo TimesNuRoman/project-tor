@@ -9,9 +9,9 @@ import { sandboxRun, sandboxStatus, type SandboxEntry, type SandboxStatus } from
 export const SANDBOX_TOOL_SCHEMA: ToolSchema = {
   name: 'sandbox',
   description:
-    'Изолированная песочница агента на сервере: своя папка и команды только внутри неё, без доступа к системе и секретам. ' +
+    'Изолированная песочница агента на сервере: отдельная папка (не проект — проект в dev), команды только внутри неё, окружение без секретов. ' +
     'action: status, list (path), read (path), write (path, content, append), mkdir, delete (recursive), move (path, to), ' +
-    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset. Пример: exec node script.js.',
+    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset. exec идёт в корне песочницы: до 16 000 знаков, /dev/null и 2>&1 можно. Пример: exec node script.js.',
   input_schema: {
     type: 'object',
     properties: {
@@ -66,7 +66,8 @@ function fmtStatus(st: SandboxStatus): string {
   if (rt.node) tools.push('node ' + rt.node);
   if (rt.python) tools.push('python ' + rt.python);
   return (
-    'Песочница готова: изолированная папка на сервере (sandbox). ' +
+    'Песочница готова: изолированная папка на сервере' + (st.path ? ' (' + String(st.path) + ')' : '') + '. ' +
+    'Это отдельная папка, не проект и не домашняя папка компьютера. ' +
     'Файлов: ' + (Number(st.files) || 0) + ', папок: ' + (Number(st.dirs) || 0) + ', занято: ' + humanBytes(Number(st.bytes) || 0) +
     (st.limits ? ' из ' + humanBytes(Number(st.limits.bytes) || 0) : '') + '.' +
     (tools.length ? ' Доступно: ' + tools.join(', ') + '.' : '') +

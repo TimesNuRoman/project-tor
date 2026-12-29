@@ -78,6 +78,7 @@ import { registerHosting } from './hosting.js';
 import { registerTelegram } from './telegram.js';
 import { registerSandbox } from './sandbox.js';
 import { registerPlanner } from './planner.js';
+import { registerDrive } from './drive.js';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? '0.0.0.0';
@@ -1698,6 +1699,7 @@ registerHosting(app, requireLocal);
 registerTelegram(app, requireLocal);
 registerSandbox(app, requireLocal);
 registerPlanner(app, requireLocal);
+registerDrive(app, requireLocal);
 registerForum(app, db);
 registerWorkspace(app);
 app.addHook('onClose', async () => stopAllWorkspaceProcs());
