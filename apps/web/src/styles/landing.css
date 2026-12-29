@@ -1,0 +1,444 @@
+/* ===== Metro: плитки в духе Windows 8 ===== */
+:root {
+  --metro-blue: #ff4d2e;
+  --metro-ink: #1f1f1f;
+}
+
+/* Лендинг — тёмная подложка, как стартовый экран */
+.landing {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  /* Блок, а не flex: в flex-контейнере Chrome не учитывает
+     переполнение в scrollHeight — низ экрана обрезается. */
+  display: block;
+  padding: 0;
+  background: var(--metro-ink);
+  color: #fff;
+}
+.landing-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 24px;
+  background: var(--ink-bg);
+}
+.landing-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  font-size: calc(15px * var(--ui-fs, 1));
+}
+.landing-logo .logo-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 0;
+  background: var(--metro-blue);
+  font-weight: 400;
+  font-size: calc(15px * var(--ui-fs, 1));
+}
+.landing-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+}
+.landing .ghost-btn.dark,
+.landing .primary-btn.dark {
+  border-radius: 0;
+  background: transparent;
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.32);
+  font-size: calc(13px * var(--ui-fs, 1));
+  font-weight: 400;
+  padding: 8px 16px;
+  box-shadow: none;
+}
+.landing .primary-btn.dark {
+  background: var(--metro-blue);
+  border-color: var(--metro-blue);
+}
+.landing .primary-btn.dark:hover {
+  background: #1689c9;
+  filter: none;
+}
+.landing .ghost-btn.dark:hover {
+  background: rgba(255, 255, 255, 0.1);
+  border-color: color-mix(in srgb, var(--panel) 60%, transparent);
+  color: #fff;
+}
+
+.hero {
+  padding: 44px 24px 30px;
+  max-width: 900px;
+}
+.hero h1 {
+  font-size: clamp(32px, 5vw, 54px);
+  line-height: 1.06;
+  letter-spacing: -0.02em;
+  margin: 0 0 24px;
+  font-weight: 300;
+  color: #fff;
+}
+.hero h1 span {
+  display: block;
+  color: var(--metro-blue);
+  font-weight: 600;
+  font-size: 0.4em;
+  letter-spacing: 0;
+  margin-top: 10px;
+}
+.hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+.landing .primary-btn.big {
+  border-radius: 0;
+  padding: 12px 24px;
+  font-size: calc(14px * var(--ui-fs, 1));
+  font-weight: 400;
+}
+
+/* Плитки: цветные квадраты без скруглений */
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 2px;
+  padding: 0 24px;
+}
+.tile {
+  border: none;
+  border-radius: 0;
+  min-height: 132px;
+  padding: 18px 18px 20px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+  cursor: pointer;
+  color: #fff;
+  font: inherit;
+  text-align: left;
+  transition: filter var(--dur-2) var(--ease-soft);
+}
+.tile:hover {
+  filter: brightness(1.12);
+}
+.tile-icon {
+  display: block;
+  opacity: 0.95;
+}
+.tile-title {
+  font-size: calc(15px * var(--ui-fs, 1));
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+/* Шаги — короткие метки */
+.steps-row {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 2px;
+  padding: 26px 24px 0;
+}
+.step {
+  background: #2b2b2b;
+  padding: 16px 16px 18px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.step-num {
+  width: 24px;
+  height: 24px;
+  flex: none;
+  background: var(--metro-blue);
+  color: #fff;
+  font-size: calc(12px * var(--ui-fs, 1));
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.step-title {
+  font-size: calc(13.5px * var(--ui-fs, 1));
+  color: rgba(255, 255, 255, 0.86);
+}
+.landing-foot {
+  padding: 22px 24px 28px;
+  color: rgba(255, 255, 255, 0.4);
+  font-size: calc(12.5px * var(--ui-fs, 1));
+}
+
+/* ===== окна: проекты и настройки (Metro-приложение) ===== */
+.screen {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  display: block;
+  background: var(--panel-2);
+}
+.screen-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 20px;
+  background: var(--panel);
+  border-bottom: 1px solid #dcdcdc;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  flex-wrap: wrap;
+}
+.screen-top .landing-logo { color: var(--text); }
+.screen-top .landing-logo .logo-mark {
+  border-radius: 0;
+  background: var(--metro-blue);
+}
+.screen-top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.screen-top .ghost-btn,
+.screen-top .primary-btn {
+  border-radius: 0;
+  font-size: calc(13px * var(--ui-fs, 1));
+  font-weight: 400;
+  padding: 8px 14px;
+  white-space: nowrap;
+}
+.screen-top .primary-btn {
+  box-shadow: none;
+}
+.screen-body {
+  padding: 22px 20px 36px;
+  max-width: 1120px;
+}
+.screen-head {
+  margin-bottom: 18px;
+}
+.screen-head h1 {
+  font-size: calc(22px * var(--ui-fs, 1));
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  margin: 0 0 6px;
+}
+.screen-head p {
+  margin: 0;
+  font-size: calc(13.5px * var(--ui-fs, 1));
+  line-height: 1.6;
+  color: var(--muted);
+  max-width: 640px;
+}
+.screen-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+.screen-search {
+  flex: 1;
+  min-width: 180px;
+  max-width: 360px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 0;
+  border: 1px solid #c8c8c8;
+  background: var(--panel);
+  font: inherit;
+  font-size: calc(13px * var(--ui-fs, 1));
+  color: var(--text);
+}
+.screen-search:focus {
+  outline: none;
+  border-color: var(--metro-blue);
+}
+.screen-empty {
+  border: 1px solid #d0d0d0;
+  background: var(--panel);
+  border-radius: 0;
+  padding: 36px 24px;
+  text-align: center;
+  color: #555;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.screen-empty p {
+  margin: 0;
+  font-size: calc(13.5px * var(--ui-fs, 1));
+  max-width: 420px;
+  line-height: 1.6;
+}
+
+/* Карточки проектов */
+.screen .project-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 2px;
+}
+.screen .project-card {
+  border: none;
+  border-radius: 0;
+  background: var(--panel);
+  padding: 16px 14px;
+  box-shadow: none;
+  cursor: pointer;
+  color: var(--text);
+  font-family: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  text-align: left;
+  transition: background var(--dur-1) var(--ease-soft);
+}
+.screen .project-card:hover {
+  background: var(--line);
+  transform: none;
+}
+.screen .pc-icon {
+  width: 38px;
+  height: 38px;
+  border-radius: 0;
+  background: var(--metro-blue);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+  flex: none;
+}
+.screen .pc-name {
+  font-size: calc(13.5px * var(--ui-fs, 1));
+  font-weight: 600;
+  display: block;
+  line-height: 1.3;
+}
+.screen .pc-meta {
+  font-size: calc(12px * var(--ui-fs, 1));
+  color: var(--muted);
+  display: block;
+}
+
+/* Настройки — карточки по секциям */
+.settings-body {
+  max-width: 700px;
+}
+.settings-card {
+  background: var(--panel);
+  border: none;
+  border-radius: 0;
+  padding: 20px 20px 22px;
+  margin-bottom: 2px;
+}
+.settings-card h2 {
+  font-size: calc(12px * var(--ui-fs, 1));
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+  color: #555;
+  margin: 0 0 12px;
+}
+.settings-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.settings-row input {
+  flex: 1;
+  min-width: 0;
+}
+.settings-row input[type='range'] {
+  flex: 1;
+  padding: 0;
+}
+.settings-card select {
+  flex: 1;
+  height: 32px;
+  border-radius: 0;
+  border: 1px solid #c8c8c8;
+  background: var(--panel-2);
+  padding: 0 8px;
+  font: inherit;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  color: var(--text);
+}
+.settings-note {
+  margin: 10px 0 0;
+  font-size: calc(12px * var(--ui-fs, 1));
+  line-height: 1.6;
+  color: var(--muted);
+}
+.settings-card .quick-actions {
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 2px;
+  margin-bottom: 8px;
+}
+.settings-card .quick {
+  border-radius: 0;
+  background: var(--panel-2);
+}
+.settings-card .quick:hover {
+  background: var(--line);
+}
+.hint-line.warn {
+  color: var(--danger);
+}
+
+@media (max-width: 760px) {
+  .tiles {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .steps-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .hero {
+    padding: 30px 18px 24px;
+  }
+  .tiles,
+  .steps-row {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+  .landing-foot {
+    padding-left: 18px;
+    padding-right: 18px;
+  }
+  .screen-body {
+    padding: 18px 16px 30px;
+  }
+  .screen-top {
+    padding: 10px 14px;
+  }
+  .screen-top-actions {
+    width: 100%;
+    margin-left: 0;
+  }
+  .screen-top-actions .primary-btn,
+  .screen-top-actions .ghost-btn {
+    flex: 1;
+    justify-content: center;
+  }
+}
+@media (max-width: 480px) {
+  .tiles {
+    grid-template-columns: 1fr;
+  }
+  .steps-row {
+    grid-template-columns: 1fr;
+  }
+}

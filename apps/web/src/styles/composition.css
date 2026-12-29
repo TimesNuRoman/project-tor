@@ -1,0 +1,526 @@
+/* ===== Дизайнерские композиции: окно-студия, галерея, превью ===== */
+.cs-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 110;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(16, 18, 22, 0.42);
+  animation: cs-fade var(--dur-2, 160ms) var(--ease-soft, ease);
+}
+.cs-sheet {
+  width: min(1240px, 96vw);
+  height: min(92vh, 900px);
+  background: var(--panel-2);
+  border-radius: 22px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.28);
+  animation: cs-pop var(--dur-3, 220ms) var(--ease-out, ease);
+}
+
+/* --- шапка --- */
+.cs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 64px;
+  padding: 0 18px;
+  flex: none;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.cs-head-t { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.cs-badge {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--ink-bg);
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+.cs-head-text { min-width: 0; }
+.cs-title {
+  margin: 0;
+  font-size: calc(19px * var(--ui-fs, 1));
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-sub {
+  margin: 2px 0 0;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  line-height: 1.4;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-x {
+  width: 38px;
+  height: 38px;
+  border: none;
+  border-radius: 50%;
+  background: var(--panel-2);
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: none;
+}
+.cs-x:hover { background: var(--line); }
+
+/* --- тело: панель настроек + превью --- */
+.cs-body {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(340px, 430px) 1fr;
+}
+.cs-panel {
+  overflow: auto;
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.cs-view {
+  overflow: auto;
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  background: var(--panel-2);
+}
+
+/* --- поля --- */
+.cs-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.cs-label {
+  font-size: calc(11.5px * var(--ui-fs, 1));
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--gray);
+}
+.cs-input,
+.cs-select {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(13px * var(--ui-fs, 1));
+}
+.cs-select { cursor: pointer; }
+.cs-input:focus,
+.cs-select:focus,
+.cs-search:focus {
+  outline: none;
+  border-color: #ff4d2e;
+  box-shadow: 0 0 0 3px rgba(255, 77, 46, 0.16);
+}
+
+/* --- поиск --- */
+.cs-search-wrap { position: relative; display: block; }
+.cs-search-wrap > svg {
+  position: absolute;
+  left: 11px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--gray);
+  pointer-events: none;
+}
+.cs-search {
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  padding: 0 12px 0 34px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(13px * var(--ui-fs, 1));
+}
+
+/* --- чипы типов композиции --- */
+.cs-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.cs-chip {
+  height: 32px;
+  padding: 7px 13px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(13px * var(--ui-fs, 1));
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: border-color var(--dur-1, 120ms) var(--ease-soft, ease),
+    background var(--dur-1, 120ms) var(--ease-soft, ease),
+    color var(--dur-1, 120ms) var(--ease-soft, ease);
+}
+.cs-chip:hover { border-color: var(--gray); background: var(--panel-2); }
+.cs-chip.is-on { background: var(--ink-bg); border-color: var(--ink); color: #fff; }
+
+/* --- галерея референсов --- */
+.cs-refs {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 10px;
+}
+.cs-ref {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 5px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--dur-1, 120ms) var(--ease-soft, ease),
+    background var(--dur-1, 120ms) var(--ease-soft, ease),
+    box-shadow var(--dur-1, 120ms) var(--ease-soft, ease);
+}
+.cs-ref:hover { border-color: var(--gray); background: var(--panel-3); }
+.cs-ref.is-on { border-color: var(--ink); box-shadow: 0 0 0 2px var(--ink); }
+.cs-ref-name {
+  font-size: calc(12px * var(--ui-fs, 1));
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-ref-label {
+  font-size: calc(11px * var(--ui-fs, 1));
+  line-height: 1.25;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-ref-site {
+  font-size: calc(10px * var(--ui-fs, 1));
+  line-height: 1.3;
+  color: #9a9aa6;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-empty {
+  padding: 22px 12px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel-3);
+  text-align: center;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  color: var(--gray);
+}
+
+/* --- CSS-мини-превью референса --- */
+.cs-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  margin-bottom: 5px;
+  border: 1px solid rgba(15, 18, 24, 0.08);
+  border-radius: 8px;
+  overflow: hidden;
+  isolation: isolate;
+  pointer-events: none;
+}
+.cs-thumb > i {
+  position: absolute;
+  display: block;
+  z-index: 2;
+}
+.cs-thumb[data-hero="cover"]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: rgba(0, 0, 0, 0.42);
+}
+.cs-th-media {
+  position: absolute;
+  display: block;
+  z-index: 0;
+  overflow: hidden;
+  border: 1px solid transparent;
+}
+.cs-th-media > i { position: absolute; display: block; }
+
+.cs-th-mono {
+  top: 6px;
+  left: 7px;
+  z-index: 3;
+  font-size: calc(13px * var(--ui-fs, 1));
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.cs-th-eye { height: 3px; border-radius: 2px; opacity: 0.9; }
+.cs-th-h1 { height: 8px; border-radius: 3px; opacity: 0.92; }
+.cs-th-h2 { height: 8px; border-radius: 3px; opacity: 0.92; }
+.cs-th-p { height: 4px; border-radius: 2px; opacity: 0.55; }
+.cs-th-btn { height: 11px; border-radius: 999px; border: 1px solid transparent; }
+
+/* герой: по центру */
+.cs-thumb[data-hero="center"] .cs-th-eye { top: 18%; left: 41%; width: 18%; }
+.cs-thumb[data-hero="center"] .cs-th-h1 { top: 27%; left: 17%; width: 66%; }
+.cs-thumb[data-hero="center"] .cs-th-h2 { top: 38%; left: 26%; width: 48%; }
+.cs-thumb[data-hero="center"] .cs-th-p { top: 50%; left: 30%; width: 40%; }
+.cs-thumb[data-hero="center"] .cs-th-btn { top: 59%; left: 42%; width: 16%; }
+.cs-thumb[data-hero="center"] .cs-th-media { left: 15%; right: 15%; bottom: -5%; height: 27%; }
+
+/* герой: сплит */
+.cs-thumb[data-hero="split"] .cs-th-eye { top: 19%; left: 8%; width: 14%; }
+.cs-thumb[data-hero="split"] .cs-th-h1 { top: 27%; left: 8%; width: 38%; }
+.cs-thumb[data-hero="split"] .cs-th-h2 { top: 39%; left: 8%; width: 30%; }
+.cs-thumb[data-hero="split"] .cs-th-p { top: 52%; left: 8%; width: 34%; }
+.cs-thumb[data-hero="split"] .cs-th-btn { top: 63%; left: 8%; width: 22%; }
+.cs-thumb[data-hero="split"] .cs-th-media { top: 12%; right: 6%; width: 42%; height: 70%; }
+
+/* герой: кадр во весь экран */
+.cs-thumb[data-hero="cover"] .cs-th-media {
+  inset: 0;
+  border-width: 0;
+  border-radius: 0;
+}
+.cs-thumb[data-hero="cover"] .cs-th-eye { top: 42%; left: 7%; width: 14%; }
+.cs-thumb[data-hero="cover"] .cs-th-h1 { top: 49%; left: 7%; width: 60%; height: 9px; }
+.cs-thumb[data-hero="cover"] .cs-th-h2 { top: 61%; left: 7%; width: 42%; height: 9px; }
+.cs-thumb[data-hero="cover"] .cs-th-p { top: 75%; left: 7%; width: 32%; }
+.cs-thumb[data-hero="cover"] .cs-th-btn { bottom: 4%; left: 7%; width: 24%; height: 10px; }
+
+/* герой: стопка с крупным мокапом */
+.cs-thumb[data-hero="stack"] .cs-th-eye { top: 11%; left: 44%; width: 12%; }
+.cs-thumb[data-hero="stack"] .cs-th-h1 { top: 19%; left: 20%; width: 60%; }
+.cs-thumb[data-hero="stack"] .cs-th-h2 { top: 30%; left: 27%; width: 46%; }
+.cs-thumb[data-hero="stack"] .cs-th-p { top: 42%; left: 30%; width: 40%; }
+.cs-thumb[data-hero="stack"] .cs-th-btn { top: 50%; left: 41%; width: 18%; }
+.cs-thumb[data-hero="stack"] .cs-th-media { left: 8%; right: 8%; bottom: -6%; height: 42%; }
+
+/* медиа: мокап интерфейса */
+.cs-th-ubar { top: 0; left: 0; right: 0; height: 24%; max-height: 9px; opacity: 0.9; }
+.cs-th-udot { top: 8%; left: 5%; width: 6%; aspect-ratio: 1; border-radius: 50%; }
+.cs-th-udot2 { left: 14%; }
+.cs-th-uline { top: 44%; left: 5%; width: 34%; height: 9%; border-radius: 2px; }
+.cs-th-uline2 { top: 64%; width: 24%; }
+.cs-th-ucard { top: 40%; left: 46%; right: 6%; bottom: 12%; border-radius: 2px; border: 1px solid transparent; }
+
+/* медиа: абстрактная графика */
+.cs-th-ab1 { top: -16%; right: -10%; width: 46%; height: 72%; border-radius: 50%; }
+.cs-th-ab2 { bottom: -10%; left: 6%; width: 34%; height: 52%; border-radius: 50%; }
+.cs-th-ab3 { top: 28%; left: 18%; width: 32%; height: 26%; border-radius: 2px; }
+
+/* медиа: фото */
+.cs-th-sun { top: 12%; right: 12%; width: 15%; aspect-ratio: 1; border-radius: 50%; }
+.cs-th-hill { bottom: -26%; left: -10%; width: 72%; height: 62%; border-radius: 50%; }
+.cs-th-hill2 { left: auto; right: -16%; bottom: -20%; width: 62%; height: 52%; }
+
+/* --- счётчик варианта --- */
+.cs-count {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  border: 1px solid var(--panel-2);
+  border-radius: 12px;
+  background: var(--panel-3);
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  line-height: 1.35;
+}
+.cs-count-main { font-weight: 700; color: var(--ink); min-width: 0; }
+.cs-count-n {
+  color: var(--gray);
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* --- акцент --- */
+.cs-accent { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.cs-color {
+  width: 46px;
+  height: 38px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel);
+  cursor: pointer;
+  flex: none;
+}
+.cs-color::-webkit-color-swatch-wrapper { padding: 3px; }
+.cs-color::-webkit-color-swatch { border: none; border-radius: 7px; }
+.cs-accent-hex {
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: calc(12px * var(--ui-fs, 1));
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cs-reset {
+  margin-left: auto;
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cs-reset:hover:not(:disabled) { border-color: var(--gray); background: var(--panel-2); }
+.cs-reset.is-on { border-color: var(--ink); color: var(--ink); }
+.cs-reset:disabled { opacity: 0.4; cursor: default; }
+
+/* --- превью --- */
+.cs-stage {
+  width: 100%;
+  margin: 0 auto;
+  background: var(--panel);
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.14);
+  flex: none;
+}
+.cs-stage svg { display: block; width: 100%; height: 100%; }
+.cs-caption {
+  margin: 0;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  line-height: 1.45;
+  color: var(--muted);
+  text-align: center;
+}
+.cs-caption b { color: var(--ink); font-weight: 700; }
+
+/* --- действия --- */
+.cs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+.cs-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 42px;
+  padding: 0 20px;
+  border: none;
+  border-radius: 12px;
+  background: var(--ink-bg);
+  color: #fff;
+  font: inherit;
+  font-size: calc(14px * var(--ui-fs, 1));
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cs-primary:hover { background: var(--ink-bg); }
+.cs-export {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 40px;
+  padding: 0 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(13px * var(--ui-fs, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.cs-export:hover { border-color: var(--gray); background: var(--panel-2); }
+.cs-note {
+  margin: 0;
+  max-width: 560px;
+  font-size: calc(12px * var(--ui-fs, 1));
+  line-height: 1.45;
+  color: var(--gray);
+  text-align: center;
+}
+
+/* --- фокус --- */
+.cs-x:focus-visible,
+.cs-chip:focus-visible,
+.cs-ref:focus-visible,
+.cs-color:focus-visible,
+.cs-reset:focus-visible,
+.cs-primary:focus-visible,
+.cs-export:focus-visible {
+  outline: 2px solid #ff4d2e;
+  outline-offset: 2px;
+}
+
+/* --- кейфреймы --- */
+@keyframes cs-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes cs-pop {
+  from { opacity: 0; transform: translateY(12px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+
+/* --- адаптив --- */
+@media (max-width: 860px) {
+  .cs-sheet { width: 100%; height: 96vh; }
+  .cs-body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .cs-panel {
+    border-right: none;
+    border-bottom: 1px solid var(--line);
+    max-height: 48vh;
+  }
+  .cs-refs { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); }
+  .cs-view { padding: 14px 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cs-backdrop,
+  .cs-sheet { animation: none; }
+}

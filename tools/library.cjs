@@ -1,0 +1,24 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('http://127.0.0.1:4174/#/app/editor', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(700);
+  await page.getByTitle('Add to context').click();
+  await page.waitForTimeout(350);
+  const menu = await page.locator('.context-pop button').allTextContents();
+  await page.getByRole('button', { name: 'Design library' }).click();
+  await page.waitForTimeout(400);
+  const tabs = await page.locator('.lib-tabs button').allTextContents();
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/library-styles.png' });
+  await page.getByRole('button', { name: 'Шейдеры' }).click();
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/library-shaders.png' });
+  await page.getByRole('button', { name: 'Плагины' }).click();
+  await page.waitForTimeout(300);
+  const plugins = await page.locator('.style-card .style-name').allTextContents();
+  console.log(JSON.stringify({ menu, tabs, plugins, errs }));
+  await browser.close();
+})();

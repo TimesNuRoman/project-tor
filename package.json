@@ -1,0 +1,19 @@
+{
+  "name": "panel",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @panel/web",
+    "build": "npm run build -w @panel/web",
+    "test": "npm run test -w @panel/core",
+    "typecheck": "npm run typecheck -w @panel/core && npm run typecheck -w @panel/web"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}

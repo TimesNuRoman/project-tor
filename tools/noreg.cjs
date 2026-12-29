@@ -1,0 +1,21 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('http://127.0.0.1:4174/#/app', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(500);
+  await page.getByRole('button', { name: /Настройки/ }).click();
+  await page.waitForTimeout(300);
+  const hasMail = await page.getByLabel('Почта').count();
+  const hasReg = await page.getByRole('button', { name: 'Регистрация' }).count();
+  await page.locator('.start-settings input').first().fill('http://127.0.0.1:8788');
+  await page.getByRole('button', { name: /Применить адрес/ }).click();
+  await page.waitForTimeout(1500);
+  const session = await page.locator('.session-state').innerText();
+  const on = await page.locator('.session-state.on').count();
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/no-registration.png' });
+  console.log(JSON.stringify({ hasMail, hasReg, session, on, errs }));
+  await browser.close();
+})();

@@ -1,0 +1,20 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const m = await ctx.newPage();
+  const errs = [];
+  m.on('pageerror', e => errs.push(e.message));
+  await m.goto('https://panel-editor.space.mcode.io/?v=19#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await m.waitForTimeout(1200);
+  await m.mouse.wheel(0, 500);
+  await m.waitForTimeout(300);
+  const scrollY = await m.evaluate(() => window.scrollY);
+  await m.locator('.rail-toggle').click();
+  await m.waitForTimeout(400);
+  await m.screenshot({ path: '/workspace/panel/docs/screenshots/live-mobile-rail.png' });
+  const toggle = await m.locator('.rail-toggle').boundingBox();
+  const col = await m.locator('.rail.mobile-open').boundingBox();
+  console.log(JSON.stringify({ scrollY, toggle, col, errs }));
+  await browser.close();
+})();

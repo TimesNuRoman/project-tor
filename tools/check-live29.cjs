@@ -1,0 +1,23 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=28#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1100);
+  const plus = page.locator('[data-pick="context"]');
+  await plus.click();
+  await page.waitForTimeout(300);
+  const open1 = await page.locator('.context-pop').count();
+  await plus.click();
+  await page.waitForTimeout(300);
+  const open2 = await page.locator('.context-pop').count();
+  await plus.click();
+  await page.waitForTimeout(250);
+  await page.mouse.click(1000, 300);
+  await page.waitForTimeout(300);
+  const open3 = await page.locator('.context-pop').count();
+  console.log(JSON.stringify({ open1, closedOnSecondClick: open2 === 0, closedByOutsideClick: open3 === 0, errs }));
+  await browser.close();
+})();

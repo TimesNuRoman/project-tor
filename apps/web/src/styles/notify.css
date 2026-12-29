@@ -1,0 +1,513 @@
+/* Уведомления и звонок от агента: карточка поверх интерфейса + переключатели в настройках */
+.ntf-card {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 3200;
+  width: min(380px, calc(100vw - 24px));
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 18px 48px rgba(18, 22, 28, 0.18), 0 2px 6px rgba(18, 22, 28, 0.08);
+  padding: 14px 16px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: ntf-in 0.22s ease-out;
+}
+@keyframes ntf-in {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.ntf-card.is-call {
+  border-color: var(--accent);
+  box-shadow: 0 18px 48px rgba(255, 77, 46, 0.22), 0 2px 8px rgba(18, 22, 28, 0.1);
+}
+.ntf-head { display: flex; align-items: flex-start; gap: 12px; }
+.ntf-ico {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.ntf-card.is-call .ntf-ico { animation: ntf-pulse 1.1s ease-in-out infinite; }
+@keyframes ntf-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 77, 46, 0.35); }
+  50% { box-shadow: 0 0 0 9px rgba(255, 77, 46, 0); }
+}
+.ntf-text { flex: 1; min-width: 0; }
+.ntf-title { font-weight: 700; font-size: 15px; line-height: 1.3; }
+.ntf-body { margin-top: 3px; color: var(--muted); font-size: 13.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.ntf-close {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.ntf-close:hover { background: var(--panel-2); color: var(--ink); }
+.ntf-actions { display: flex; gap: 8px; }
+.ntf-btn {
+  flex: 1;
+  height: 38px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.ntf-btn:hover { background: var(--panel-2); }
+.ntf-btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.ntf-btn.primary:hover { filter: brightness(0.96); }
+
+@media (max-width: 720px) {
+  .ntf-card { right: 12px; left: 12px; bottom: 12px; width: auto; }
+}
+
+/* Переключатели в настройках */
+.st-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  padding: 13px 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.st-toggle + .st-toggle { border-top: 1px solid var(--line); }
+.st-toggle-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.st-toggle-title { font-weight: 600; font-size: 14.5px; }
+.st-toggle-sub { color: var(--muted); font-size: 12.5px; line-height: 1.4; }
+.st-toggle-knob {
+  flex: none;
+  width: 44px;
+  height: 26px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  position: relative;
+  transition: background 0.18s ease;
+}
+.st-toggle-knob::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--panel);
+  box-shadow: 0 1px 3px rgba(18, 22, 28, 0.2);
+  transition: transform 0.18s ease;
+}
+.st-toggle[aria-checked="true"] .st-toggle-knob { background: var(--accent); }
+.st-toggle[aria-checked="true"] .st-toggle-knob::after { transform: translateX(18px); }
+
+/* Группы голосов в настройках: женские и мужские */
+.st-voice-group { display: flex; flex-direction: column; }
+.st-voice-group + .st-voice-group { margin-top: 6px; }
+.st-voice-head {
+  padding: 10px 0 4px;
+  font-size: calc(11.5px * var(--ui-fs, 1));
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.st-voice-group .st-toggle + .st-toggle { border-top: 1px solid var(--line); }
+
+/* Скорость речи и установка локального голоса/распознавания */
+.st-range {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin: 10px 0 4px;
+}
+.st-progress {
+  position: relative;
+  margin-top: 12px;
+  height: 28px;
+  border-radius: 999px;
+  background: var(--panel-2, var(--panel-2));
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+.st-progress-bar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: color-mix(in srgb, var(--accent) 26%, transparent);
+  transition: width 0.25s ease;
+}
+.st-progress-text {
+  position: relative;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--ink, var(--text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.st-note-bad { color: var(--danger, #d92d20); }
+
+
+/* ── «Свой голос»: шестиугольник с перетягиваемыми точками ── */
+.vh {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.vh-svg {
+  display: block;
+  width: 100%;
+  max-width: 320px;
+  height: auto;
+  overflow: visible;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.vh-ring {
+  fill: none;
+  stroke: var(--line, #e6e9ed);
+  stroke-width: 1;
+}
+.vh-ring.is-outer { stroke: #d3d8df; }
+.vh-spoke {
+  stroke: var(--line, #e6e9ed);
+  stroke-width: 1;
+}
+.vh-shape {
+  fill: rgba(255, 77, 46, 0.16);
+  stroke: var(--accent, #ff4d2e);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+.vh-labels { pointer-events: none; }
+.vh-axis-label {
+  font-family: 'Golos Text', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--ink, #12161c);
+}
+.vh-axis-value {
+  font-family: 'Golos Text', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  font-size: 10px;
+  fill: var(--muted, #7a828e);
+  font-variant-numeric: tabular-nums;
+}
+.vh-handle { outline: none; cursor: grab; }
+.vh-handle.is-drag { cursor: grabbing; }
+.vh-hit { fill: transparent; }
+.vh-dot {
+  fill: #ffffff;
+  stroke: var(--accent, #ff4d2e);
+  stroke-width: 2;
+  filter: drop-shadow(0 1px 2px rgba(18, 22, 28, 0.18));
+  transition: fill 0.12s, stroke-width 0.12s;
+}
+.vh-core {
+  fill: var(--accent, #ff4d2e);
+  pointer-events: none;
+  transition: fill 0.12s;
+}
+.vh-handle:hover .vh-dot,
+.vh-handle.is-drag .vh-dot { fill: var(--accent, #ff4d2e); }
+.vh-handle:hover .vh-core,
+.vh-handle.is-drag .vh-core { fill: #ffffff; }
+.vh-handle:focus-visible .vh-dot { stroke-width: 3.5; }
+.vh-cap {
+  min-height: 18px;
+  font-size: calc(12px * var(--ui-fs, 1));
+  line-height: 1.35;
+  color: var(--muted, #7a828e);
+  text-align: center;
+}
+.vh-cap b { color: var(--ink, #12161c); }
+.vh-cap-hint { color: var(--muted-2, #9aa1ac); }
+.vh-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.vh-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #e6e9ed);
+  background: var(--panel);
+  color: var(--ink, #12161c);
+  font-family: inherit;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.14s, color 0.14s, background 0.14s;
+}
+.vh-btn:hover { border-color: var(--accent, #ff4d2e); color: var(--accent-ink, #b8371f); }
+.vh-btn.is-main {
+  background: var(--accent, #ff4d2e);
+  border-color: var(--accent, #ff4d2e);
+  color: #ffffff;
+}
+.vh-btn.is-main:hover { background: #e8431f; color: #ffffff; }
+.vh-btn:disabled { opacity: 0.45; cursor: default; }
+.vh-btn:disabled:hover { border-color: var(--line, #e6e9ed); color: var(--ink, #12161c); }
+
+/* Шторка «Свой голос» поверх окна мини-чата, звонка и панели агента */
+.mc-voice {
+  position: fixed;
+  inset: 0;
+  z-index: 3600;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  color: var(--ink, var(--text));
+  animation: mc-voice-in 0.18s ease-out;
+}
+@keyframes mc-voice-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+.mc-voice-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 46px;
+  flex: none;
+  padding: 0 8px 0 12px;
+  border-bottom: 1px solid var(--line, var(--line));
+  background: var(--panel);
+}
+.mc-voice-top .mc-call-title { flex: 1; }
+.mc-voice-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 14px calc(18px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+/* Мраморная карточка настроек голоса: материя и фактура в духе светлого мрамора */
+.mc-voice-card,
+.st-card.vh-marble-card {
+  position: relative;
+  border-radius: 26px;
+  border: 1px solid rgba(18, 22, 28, 0.09);
+  background:
+    linear-gradient(162deg, rgba(255, 255, 255, 0.6), rgba(246, 248, 251, 0.46) 46%, rgba(255, 255, 255, 0.64)),
+    url('/brand/voice-marble.webp') center / cover no-repeat,
+    var(--panel-2, #f2f4f7);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -22px 32px -22px rgba(18, 22, 28, 0.12),
+    0 1px 2px rgba(18, 22, 28, 0.08),
+    0 18px 38px -16px rgba(18, 22, 28, 0.26);
+  overflow: hidden;
+}
+.mc-voice-card {
+  width: min(100%, 400px);
+  margin: auto;
+  padding: 14px 12px 16px;
+}
+.st-card.vh-marble-card {
+  margin: 0 16px 10px;
+  max-width: 1088px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-radius: 24px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    inset 0 -22px 32px -22px rgba(18, 22, 28, 0.1),
+    0 8px 22px -12px rgba(18, 22, 28, 0.22);
+}
+.mc-voice-card::before,
+.st-card.vh-marble-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: radial-gradient(120% 85% at 20% 0%, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0) 58%);
+  pointer-events: none;
+}
+.mc-voice-card > *,
+.st-card.vh-marble-card > * {
+  position: relative;
+}
+/* На мраморе сетка шестиугольника чуть контрастнее, кнопки — приподнятые */
+.mc-voice-card .vh-ring,
+.st-card.vh-marble-card .vh-ring { stroke: rgba(18, 22, 28, 0.13); }
+.mc-voice-card .vh-ring.is-outer,
+.st-card.vh-marble-card .vh-ring.is-outer { stroke: rgba(18, 22, 28, 0.24); }
+.mc-voice-card .vh-spoke,
+.st-card.vh-marble-card .vh-spoke { stroke: rgba(18, 22, 28, 0.11); }
+.mc-voice-card .vh-btn:not(.is-main),
+.st-card.vh-marble-card .vh-btn:not(.is-main) {
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    0 4px 12px -7px rgba(18, 22, 28, 0.38);
+}
+.mc-voice-card .vh-btn.is-main,
+.st-card.vh-marble-card .vh-btn.is-main {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.35),
+    0 7px 16px -7px rgba(255, 77, 46, 0.6);
+}
+:root[data-theme="dark"] .mc-voice-card,
+:root[data-theme="dark"] .st-card.vh-marble-card {
+  border-color: rgba(255, 255, 255, 0.08);
+  background:
+    linear-gradient(160deg, rgba(36, 42, 54, 0.86), rgba(22, 26, 34, 0.84) 55%, rgba(32, 37, 48, 0.88)),
+    url('/brand/voice-marble.webp') center / cover no-repeat,
+    var(--panel-2, #1b2029);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.07),
+    inset 0 -22px 32px -22px rgba(0, 0, 0, 0.5),
+    0 1px 2px rgba(0, 0, 0, 0.4),
+    0 18px 38px -16px rgba(0, 0, 0, 0.6);
+}
+:root[data-theme="dark"] .mc-voice-card .vh-ring,
+:root[data-theme="dark"] .st-card.vh-marble-card .vh-ring { stroke: rgba(255, 255, 255, 0.12); }
+:root[data-theme="dark"] .mc-voice-card .vh-ring.is-outer,
+:root[data-theme="dark"] .st-card.vh-marble-card .vh-ring.is-outer { stroke: rgba(255, 255, 255, 0.22); }
+:root[data-theme="dark"] .mc-voice-card .vh-spoke,
+:root[data-theme="dark"] .st-card.vh-marble-card .vh-spoke { stroke: rgba(255, 255, 255, 0.1); }
+:root[data-theme="dark"] .mc-voice-card .vh-btn:not(.is-main),
+:root[data-theme="dark"] .st-card.vh-marble-card .vh-btn:not(.is-main) {
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), 0 4px 12px -7px rgba(0, 0, 0, 0.6);
+}
+
+
+/* В основном чате панель агента плавает внизу — шторку голоса раскрываем на всё окно */
+.agent-float .mc-voice {
+  position: fixed;
+  inset: 0;
+  z-index: 3500;
+}
+.agent-float .mc-voice-body {
+  max-width: 760px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+/* «Свой голос»: мрамор на всю страницу, а за фигурой выбранных параметров его закрывает дым */
+.mc-voice {
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.36), rgba(250, 251, 253, 0.14) 48%, rgba(255, 255, 255, 0.34)),
+    url('/brand/voice-marble.webp') center / cover no-repeat,
+    var(--panel);
+}
+.mc-voice-top {
+  position: relative;
+  z-index: 3;
+  background: rgba(249, 250, 252, 0.55);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  border-bottom-color: rgba(18, 22, 28, 0.08);
+}
+.mc-voice-body {
+  position: relative;
+  z-index: 2;
+  padding: 12px 12px calc(20px + env(safe-area-inset-bottom, 0px));
+}
+.mc-voice .mc-voice-card {
+  position: static;
+  width: min(100%, 420px);
+  margin: auto;
+  padding: 6px 4px 8px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  overflow: visible;
+}
+.mc-voice .mc-voice-card::before { display: none; }
+/* Текст, шестиугольник и кнопки — поверх дыма, дым — над мрамором страницы */
+.mc-voice .vh { position: relative; }
+.mc-voice .vh-svg,
+.mc-voice .vh-cap,
+.mc-voice .vh-actions { position: relative; z-index: 2; }
+.vh-fog { pointer-events: none; }
+.mc-voice .vh-fog { position: fixed; inset: 0; z-index: 0; }
+.vh-fog svg { display: block; width: 100%; height: 100%; }
+.vh-fog-veil { fill: rgba(224, 230, 239, 0.4); }
+.vh-fog-cloud {
+  opacity: 0.82;
+  filter: blur(5px) saturate(0.25) brightness(0.9);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: vh-fog-drift 22s ease-in-out infinite alternate;
+}
+.vh-fog-cloud.is-b {
+  opacity: 0.58;
+  filter: blur(11px) saturate(0.2) brightness(0.92);
+  animation-duration: 31s;
+  animation-direction: alternate-reverse;
+}
+@keyframes vh-fog-drift {
+  from { transform: translate3d(-1.5%, -1%, 0) scale(1.02); }
+  to { transform: translate3d(1.5%, 1.1%, 0) scale(1.05); }
+}
+:root[data-theme="dark"] .mc-voice {
+  background:
+    linear-gradient(160deg, rgba(16, 20, 26, 0.44), rgba(22, 26, 34, 0.3) 50%, rgba(16, 20, 26, 0.48)),
+    url('/brand/voice-marble.webp') center / cover no-repeat,
+    var(--panel);
+}
+:root[data-theme="dark"] .mc-voice .mc-voice-card {
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+:root[data-theme="dark"] .mc-voice-top {
+  background: rgba(22, 26, 34, 0.6);
+  border-bottom-color: rgba(255, 255, 255, 0.08);
+}
+:root[data-theme="dark"] .vh-fog-veil { fill: rgba(12, 15, 21, 0.5); }
+:root[data-theme="dark"] .vh-fog-cloud {
+  opacity: 0.72;
+  filter: blur(5px) brightness(0.26) saturate(0.4);
+}
+:root[data-theme="dark"] .vh-fog-cloud.is-b {
+  opacity: 0.52;
+  filter: blur(11px) brightness(0.22) saturate(0.35);
+}
+@media (prefers-reduced-motion: reduce) {
+  .vh-fog-cloud { animation: none; }
+}

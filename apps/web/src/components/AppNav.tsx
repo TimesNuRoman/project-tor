@@ -1,0 +1,80 @@
+import Icon from './Icon';
+
+export type NavKey = 'home' | 'projects' | 'storage' | 'forum' | 'integrations' | 'settings' | 'library';
+
+interface Props {
+  current: NavKey;
+  onHome: () => void;
+  onProjects: () => void;
+  onStorage: () => void;
+  onForum: () => void;
+  onIntegrations: () => void;
+  onSettings: () => void;
+  onLibrary: () => void;
+}
+
+const ITEMS: { key: NavKey; label: string; icon: string }[] = [
+  { key: 'home', label: 'Главная', icon: 'grid' },
+  { key: 'projects', label: 'Проекты', icon: 'layers' },
+  { key: 'storage', label: 'Хранилище', icon: 'folder' },
+  { key: 'forum', label: 'Форум', icon: 'chat' },
+  { key: 'integrations', label: 'Интеграции', icon: 'link' },
+  { key: 'settings', label: 'Настройки', icon: 'settings' },
+  { key: 'library', label: 'Библиотека', icon: 'library' }
+];
+
+/**
+ * Навигация: на телефоне — обычная нижняя панель вкладок (семь равных колонок,
+ * иконка над подписью, активная — тёмным жирным), на ПК — стеклянный рельс
+ * с раскрытыми разделами (стили в desktop.css).
+ */
+export default function AppNav({
+  current,
+  onHome,
+  onProjects,
+  onStorage,
+  onForum,
+  onIntegrations,
+  onSettings,
+  onLibrary
+}: Props) {
+  const go: Record<NavKey, () => void> = {
+    home: onHome,
+    projects: onProjects,
+    storage: onStorage,
+    forum: onForum,
+    integrations: onIntegrations,
+    settings: onSettings,
+    library: onLibrary
+  };
+  const renderItem = (it: { key: NavKey; label: string; icon: string }) => {
+    const cur = it.key === current;
+    return (
+      <button
+        key={it.key}
+        type="button"
+        className={'pm-nav-btn' + (cur ? ' is-current' : '')}
+        aria-current={cur ? 'page' : undefined}
+        aria-label={it.label}
+        title={it.label}
+        onClick={cur ? undefined : go[it.key]}
+      >
+        <i className="pm-nav-ic" aria-hidden="true">
+          <Icon name={it.icon} size={22} />
+        </i>
+        <span>{it.label}</span>
+      </button>
+    );
+  };
+  return (
+    <nav className="pm-nav" aria-label="Разделы">
+      <div className="pm-nav-group">
+        {ITEMS.slice(0, 4).map(renderItem)}
+      </div>
+      <div className="pm-nav-sep" aria-hidden="true" />
+      <div className="pm-nav-group">
+        {ITEMS.slice(4).map(renderItem)}
+      </div>
+    </nav>
+  );
+}

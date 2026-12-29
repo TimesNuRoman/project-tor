@@ -1,0 +1,15 @@
+{
+  "name": "@panel/mcp-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "panel-mcp": "./bin/panel-mcp.mjs"
+  },
+  "scripts": {
+    "start": "node bin/panel-mcp.mjs"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

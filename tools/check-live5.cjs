@@ -1,0 +1,22 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=4', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(800);
+  const hero = await page.locator('.hero h1').count();
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-landing.png' });
+  await page.goto('https://panel-editor.space.mcode.io/?v=4#/app', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(600);
+  const projects = await page.locator('.projects-head h2').count();
+  await page.goto('https://panel-editor.space.mcode.io/?v=4#/app/editor', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(700);
+  const compact = await page.locator('.chat.compact').count();
+  const icons = await page.locator('.icon-btn svg').count();
+  const theme = await page.evaluate(() => document.documentElement.dataset.theme);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-editor-light.png' });
+  console.log(JSON.stringify({ hero, projects, compact, icons, theme, errs }));
+  await browser.close();
+})();

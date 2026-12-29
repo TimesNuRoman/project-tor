@@ -1,0 +1,281 @@
+/**
+ * Инструмент агента «computer» — компьютер пользователя: снимок экрана, мышь и
+ * клавиатура, запуск программ, список окон и терминал. Живёт вне TOOLS / toolContract()
+ * (отдельная схема, как dev, kit, browser), поэтому контракт ядра не растёт.
+ * Работает, когда Project Tor запущен на компьютере (личный сервер); из облака
+ * инструмент честно отвечает, что компьютер не на связи.
+ */
+import type { ShownFile, ToolSchema } from '@panel/core';
+import { computerAction, computerStatus } from './wsApi';
+
+export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
+  name: 'computer',
+  description:
+    'Компьютер пользователя, быстрые действия. launch — мгновенно открыть программу, сайт или файл по обычному названию: app «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само; ' +
+    'args — аргументы программы; apps — найти установленные программы по слову (q) и посмотреть, что есть; ' +
+    'screenshot — снимок экрана (x, y для click/move бери в пикселях снимка); click/move/scroll/type/key — мышь и клавиатура (key: "ctrl+c", "enter"); ' +
+    'windows — открытые окна; exec — команда в терминале (cmd; если команда начинается с powershell -Command, скрипт выполняется напрямую — кавычки можно писать как "…" или \"…\"). steps — несколько действий ввода подряд одним вызовом.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      action: {
+        type: 'string',
+        description: 'launch | apps | screenshot | click | move | scroll | type | key | steps | windows | exec'
+      },
+      x: { type: 'number', description: 'Координата X по снимку экрана' },
+      y: { type: 'number', description: 'Координата Y по снимку экрана' },
+      button: { type: 'string', description: 'left | right | middle (click)' },
+      double: { type: 'boolean', description: 'Двойной клик (click)' },
+      dir: { type: 'string', description: 'up | down (scroll)' },
+      amount: { type: 'number', description: 'Щелчков колеса (scroll)' },
+      text: { type: 'string', description: 'Текст для набора (type)' },
+      key: { type: 'string', description: 'Сочетание: ctrl+c, enter (key)' },
+      app: { type: 'string', description: 'Программа, файл или ссылка (launch): «хром», «телеграм», «калькулятор», «ютуб», путь' },
+      args: { type: 'array', items: { type: 'string' }, description: 'Аргументы программы (launch)' },
+      q: { type: 'string', description: 'Слово для поиска установленных программ (apps)' },
+      cmd: { type: 'string', description: 'Команда терминала (exec)' },
+      timeoutMs: { type: 'number', description: 'Лимит времени, мс (exec)' },
+      steps: {
+        type: 'array',
+        description: 'Действия ввода подряд: [{action:"click",x,y}]',
+        items: { type: 'object' }
+      }
+    },
+    required: ['action']
+  }
+};
+
+export interface ComputerHooks {
+  onShow?: (item: ShownFile) => void;
+}
+
+export interface ComputerOut {
+  summary: string;
+  /** data URL снимка экрана — уходит модели, чтобы она видела экран. */
+  image?: string;
+  /** launch: программа найдена и запущена. */
+  opened?: boolean;
+  /** launch: название программы, которую открыли (или разрешили). */
+  name?: string;
+  /** launch: похожие программы, если название неоднозначное. */
+  candidates?: string[];
+}
+
+/** Масштаб последнего снимка: пиксели снимка → пиксели экрана (для кликов). */
+let shotScale = { x: 1, y: 1 };
+
+function num(v: unknown): number | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function scaledX(v: unknown): number | undefined {
+  const n = num(v);
+  return n === undefined ? undefined : Math.round(n * shotScale.x);
+}
+
+function scaledY(v: unknown): number | undefined {
+  const n = num(v);
+  return n === undefined ? undefined : Math.round(n * shotScale.y);
+}
+
+function normAct(a: string): string {
+  const s = a.toLowerCase();
+  if (s === 'rightclick' || s === 'right-click') return 'rightclick';
+  if (s === 'doubleclick' || s === 'double-click' || s === 'dblclick') return 'doubleclick';
+  if (s === 'wheel') return 'wheel';
+  if (s === 'type' || s === 'text' || s === 'input') return 'type';
+  if (s === 'key' || s === 'press' || s === 'hotkey') return 'key';
+  if (s === 'open' || s === 'start' || s === 'run' || s === 'program' || s === 'launchapp' || s === 'launch_app' || s === 'quickopen' || s === 'quick_open') return 'launch';
+  if (s === 'apps' || s === 'applications' || s === 'programs' || s === 'installed' || s === 'find' || s === 'find_apps' || s === 'findapps' || s === 'search_apps' || s === 'list_apps' || s === 'listapps') return 'apps';
+  if (s === 'cmd' || s === 'terminal' || s === 'shell') return 'exec';
+  if (s === 'shot' || s === 'screen') return 'screenshot';
+  return s;
+}
+
+/** Одно действие ввода из аргументов модели → шаг для сервера (координаты уже в пикселях экрана). */
+function toStep(input: Record<string, unknown>): Record<string, unknown> | null {
+  const act = normAct(String(input.action ?? input.type ?? ''));
+  if (act === 'click' || act === 'rightclick' || act === 'doubleclick') {
+    const step: Record<string, unknown> = { action: 'click' };
+    if (act === 'rightclick') step.button = 'right';
+    else if (input.button) step.button = String(input.button);
+    if (act === 'doubleclick' || input.double) step.double = true;
+    const x = scaledX(input.x);
+    const y = scaledY(input.y);
+    if (x !== undefined && y !== undefined) {
+      step.x = x;
+      step.y = y;
+    }
+    return step;
+  }
+  if (act === 'move') {
+    const x = scaledX(input.x);
+    const y = scaledY(input.y);
+    if (x === undefined || y === undefined) return null;
+    return { action: 'move', x, y };
+  }
+  if (act === 'scroll' || act === 'wheel') {
+    const d = String(input.dir ?? input.direction ?? 'down').toLowerCase();
+    const amt = num(input.amount);
+    return { action: 'scroll', dir: d === 'up' ? 'up' : 'down', ...(amt !== undefined ? { amount: amt } : {}) };
+  }
+  if (act === 'type') {
+    const text = String(input.text ?? input.value ?? input.content ?? '');
+    if (!text) return null;
+    return { action: 'type', text };
+  }
+  if (act === 'key') {
+    const key = String(input.key ?? input.combo ?? input.keys ?? '').trim();
+    if (!key) return null;
+    return { action: 'key', key };
+  }
+  return null;
+}
+
+function stepText(step: Record<string, unknown>): string {
+  const a = String(step.action ?? '');
+  if (a === 'click') {
+    const b = String(step.button ?? 'left');
+    const what = b === 'right' ? 'клик правой кнопкой' : b === 'middle' ? 'клик средней кнопкой' : step.double ? 'двойной клик' : 'клик';
+    return step.x !== undefined ? what + ' в (' + step.x + ', ' + step.y + ')' : what;
+  }
+  if (a === 'move') return 'мышь в (' + step.x + ', ' + step.y + ')';
+  if (a === 'scroll') return 'прокрутка ' + (step.dir === 'up' ? 'вверх' : 'вниз') + ' ×' + (step.amount ?? 3);
+  if (a === 'type') {
+    const t = String(step.text ?? '');
+    return 'набран текст «' + (t.length > 60 ? t.slice(0, 60) + '…' : t) + '»';
+  }
+  if (a === 'key') return 'нажаты клавиши ' + String(step.key ?? '');
+  return a;
+}
+
+function isOffline(msg: string): boolean {
+  return /not found|404|Неверный ответ сервера|Сервер не отвечает|Failed to fetch|Load failed/i.test(msg);
+}
+
+export async function runComputerAction(input: Record<string, unknown>, hooks?: ComputerHooks): Promise<ComputerOut> {
+  const action = normAct(String(input.action ?? '').trim());
+  try {
+    if (action === 'screenshot') {
+      const r = await computerAction({ action: 'screenshot' });
+      if (!r.ok) return { summary: 'Снимок экрана не получился: ' + String(r.error ?? 'ошибка') };
+      const image = String(r.image ?? '');
+      const mime = String(r.mime ?? 'image/jpeg');
+      const w = Number(r.width) || 0;
+      const h = Number(r.height) || 0;
+      const sw = Number(r.screenWidth) || w;
+      const sh = Number(r.screenHeight) || h;
+      shotScale = { x: w > 0 && sw > 0 ? sw / w : 1, y: h > 0 && sh > 0 ? sh / h : 1 };
+      const name = mime === 'image/png' ? 'Снимок экрана.png' : 'Снимок экрана.jpg';
+      hooks?.onShow?.({ kind: 'image', name, mime, url: image, caption: 'Снимок экрана' });
+      const scaled = Math.abs(shotScale.x - 1) > 0.01 || Math.abs(shotScale.y - 1) > 0.01;
+      const size = w && h ? ' Снимок ' + w + '×' + h + (scaled ? ' (экран ' + sw + '×' + sh + ')' : '') + '.' : '';
+      return {
+        summary:
+          'Снимок экрана показан в чате и приложен тебе.' +
+          size +
+          ' Координаты x, y для click/move указывай в пикселях этого снимка — на экран они пересчитываются сами.',
+        image
+      };
+    }
+    if (action === 'click' || action === 'rightclick' || action === 'doubleclick' || action === 'move' || action === 'type' || action === 'key' || action === 'scroll' || action === 'wheel') {
+      const step = toStep(input);
+      if (!step) {
+        return { summary: 'Не хватает параметров для ' + action + ': move — нужны x и y; type — text; key — key.' };
+      }
+      const r = await computerAction({ action: 'input', steps: [step] });
+      if (!r.ok) return { summary: 'Компьютер не выполнил действие: ' + String(r.error ?? 'ошибка') };
+      return { summary: 'Готово: ' + stepText(step) + '.' };
+    }
+    if (action === 'steps') {
+      const raw = Array.isArray(input.steps) ? (input.steps as Record<string, unknown>[]) : [];
+      const steps: Record<string, unknown>[] = [];
+      for (const s of raw) {
+        const st = toStep((s ?? {}) as Record<string, unknown>);
+        if (st) steps.push(st);
+      }
+      if (!steps.length) {
+        return { summary: 'В steps нет понятных действий — нужны move, click, scroll, type или key.' };
+      }
+      const r = await computerAction({ action: 'input', steps });
+      if (!r.ok) return { summary: 'Компьютер не выполнил действия: ' + String(r.error ?? 'ошибка') };
+      return { summary: 'Выполнено действий: ' + steps.length + ' — ' + steps.map(stepText).join('; ') + '.' };
+    }
+    if (action === 'launch') {
+      const app = String(input.app ?? input.program ?? input.target ?? input.name ?? input.query ?? '').trim();
+      if (!app) {
+        return { summary: 'Не указано, что запустить: передай app — название программы («хром», «телеграм», «калькулятор», «ютуб»), путь к файлу или ссылку.' };
+      }
+      const args = Array.isArray(input.args) ? (input.args as unknown[]).map((a) => String(a)) : [];
+      const r = await computerAction({ action: 'launch', app, args });
+      if (!r.ok) {
+        const cand = Array.isArray(r.candidates) ? (r.candidates as unknown[]).map((c) => String(c)).filter(Boolean) : [];
+        if (cand.length) {
+          return {
+            summary:
+              'Не понял точно, что открыть из «' + app + '». Похожие программы: ' + cand.slice(0, 6).join(', ') + '. Уточни название и вызови launch снова.',
+            candidates: cand.slice(0, 6)
+          };
+        }
+        return { summary: 'Не удалось запустить «' + app + '»: ' + String(r.error ?? 'ошибка') };
+      }
+      const opened = String(r.name ?? app);
+      return { summary: 'Запустил: ' + opened + '.', opened: true, name: opened };
+    }
+    if (action === 'apps') {
+      const q = String(input.q ?? input.query ?? input.app ?? input.name ?? '').trim();
+      const r = await computerAction({ action: 'apps', q });
+      if (!r.ok) return { summary: 'Список программ не получен: ' + String(r.error ?? 'ошибка') };
+      const list = Array.isArray(r.apps) ? (r.apps as { name?: string }[]) : [];
+      if (!list.length) {
+        return { summary: q ? 'Среди установленных программ нет похожих на «' + q + '».' : 'Установленные программы не найдены.' };
+      }
+      const lines = list.slice(0, 24).map((a) => '- ' + String(a.name ?? '?'));
+      return { summary: (q ? 'Похожие программы на «' + q + '»' : 'Установленные программы') + ' (' + list.length + '):\n' + lines.join('\n') };
+    }
+    if (action === 'windows' || action === 'list' || action === 'list_windows' || action === 'listwindows') {
+      const r = await computerAction({ action: 'windows' });
+      if (!r.ok) return { summary: 'Список окон не получен: ' + String(r.error ?? 'ошибка') };
+      const list = Array.isArray(r.windows) ? (r.windows as { name?: string; title?: string }[]) : [];
+      if (!list.length) return { summary: 'Открытых окон не видно' + (r.note ? ' (' + String(r.note) + ')' : '') + '.' };
+      const lines = list.slice(0, 20).map((w) => {
+        const title = String(w.title ?? '').trim();
+        const nm = String(w.name ?? '').trim();
+        return '- ' + (title || nm || '?') + (title && nm ? ' — ' + nm : '');
+      });
+      return { summary: 'Открытые окна (' + list.length + '):\n' + lines.join('\n') };
+    }
+    if (action === 'exec') {
+      const cmd = String(input.cmd ?? input.command ?? '').trim();
+      if (!cmd) return { summary: 'Пустая команда: передай cmd — что выполнить в терминале.' };
+      const r = await computerAction({ action: 'exec', cmd, ...(input.timeoutMs ? { timeoutMs: Number(input.timeoutMs) } : {}) });
+      const code = r.code;
+      const dur = Number(r.durationMs) || 0;
+      const out = (String(r.stdout ?? '') + (r.stderr ? '\n' + String(r.stderr) : '')).trim();
+      const label = cmd.length > 90 ? cmd.slice(0, 90) + '…' : cmd;
+      const failed = !r.timedOut && code !== 0;
+      const head = r.timedOut
+        ? 'Терминал: ' + label + ' — не уложилась в отведённое время и остановлена'
+        : 'Терминал: ' + label + (failed ? ' — ОШИБКА' : '') + ', код ' + (code === null || code === undefined ? '—' : String(code)) + ', за ' + (dur / 1000).toFixed(1) + ' с';
+      return { summary: head + (out ? ':\n' + out.slice(0, 6000) : ' — вывода нет') };
+    }
+    if (action === 'status') {
+      const r = await computerStatus();
+      return { summary: 'Компьютер на связи: ' + JSON.stringify(r) };
+    }
+    return {
+      summary:
+        'Неизвестное действие computer: ' +
+        action +
+        '. Доступно: launch, apps, screenshot, click, move, scroll, type, key, steps, windows, exec.'
+    };
+  } catch (e) {
+    const msg = String((e as Error)?.message ?? e);
+    if (isOffline(msg)) {
+      return { summary: 'Компьютер не на связи: управление доступно, когда Project Tor запущен на компьютере (личный сервер).' };
+    }
+    return { summary: 'Компьютер не ответил: ' + msg.slice(0, 300) };
+  }
+}

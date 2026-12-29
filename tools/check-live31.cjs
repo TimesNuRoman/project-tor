@@ -1,0 +1,20 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=30#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1200);
+  await page.locator('.chat-collapse').click();
+  await page.waitForTimeout(400);
+  const strip = await page.locator('.agent-float').count();
+  const fab = await page.locator('.agent-fab').count();
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-fab.png' });
+  await page.locator('.agent-fab').click();
+  await page.waitForTimeout(400);
+  const reopened = await page.locator('.agent-float').count();
+  console.log(JSON.stringify({ stripAfterCollapse: strip, fabShown: fab, reopened, errs }));
+  await browser.close();
+})();

@@ -1,0 +1,25 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=44#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1200);
+  await page.evaluate(() => { localStorage.removeItem('panel.minimaxKey'); localStorage.removeItem('panel.token'); localStorage.removeItem('panel.serverUrl'); });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(1000);
+  await page.getByTitle('Ключ MiniMax').click();
+  await page.waitForTimeout(400);
+  const modal = await page.locator('.key-modal').count();
+  await page.locator('.key-modal input').fill('MINIMAX_API_KEY_FROM_ENV');
+  await page.getByRole('button', { name: 'Сохранить' }).click();
+  await page.waitForTimeout(600);
+  await page.locator('.composer .pick-model').click();
+  await page.waitForTimeout(300);
+  const models = await page.locator('.pick-menu button').allTextContents();
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-key-modal.png' });
+  console.log(JSON.stringify({ modal, models: models.slice(0, 3), errs }));
+  await browser.close();
+})();

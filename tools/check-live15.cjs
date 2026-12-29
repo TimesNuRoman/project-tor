@@ -1,0 +1,21 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=14#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1000);
+  await page.locator('.rail-toggle').click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-mobile-tools.png' });
+  await page.locator('.rail-toggle').click();
+  await page.getByTitle('Развернуть переписку').click();
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-mobile-chat.png' });
+  const expanded = await page.locator('.app.chat-expanded').count();
+  const toggleHidden = !(await page.locator('.rail-toggle').isVisible());
+  console.log(JSON.stringify({ expanded, toggleHidden, errs }));
+  await browser.close();
+})();

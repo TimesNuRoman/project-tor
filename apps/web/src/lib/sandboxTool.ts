@@ -1,0 +1,191 @@
+/**
+ * Инструмент агента «sandbox»: изолированная рабочая папка на личном сервере
+ * (файлы и команды только внутри неё, окружение без секретов). Схема отдельная
+ * (как github/hosting/telegram).
+ */
+import type { ToolSchema } from '@panel/core';
+import { sandboxRun, sandboxStatus, type SandboxEntry, type SandboxStatus } from './sandbox';
+
+export const SANDBOX_TOOL_SCHEMA: ToolSchema = {
+  name: 'sandbox',
+  description:
+    'Изолированная песочница агента на сервере: своя папка и команды только внутри неё, без доступа к системе и секретам. ' +
+    'action: status, list (path), read (path), write (path, content, append), mkdir, delete (recursive), move (path, to), ' +
+    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset. Пример: exec node script.js.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', description: 'status | list | read | write | append | mkdir | delete | move | search | exec | reset' },
+      path: { type: 'string', description: 'Путь внутри песочницы (относительный, например src/app.js)' },
+      to: { type: 'string', description: 'Новый путь для move' },
+      content: { type: 'string', description: 'Содержимое файла для write/append' },
+      append: { type: 'boolean', description: 'Дописать в конец файла (write)' },
+      recursive: { type: 'boolean', description: 'Удалить папку со всем содержимым (delete)' },
+      query: { type: 'string', description: 'Текст или регулярное выражение для search' },
+      regex: { type: 'boolean', description: 'Считать query регулярным выражением' },
+      limit: { type: 'number', description: 'Сколько совпадений вернуть (search)' },
+      cmd: { type: 'string', description: 'Команда оболочки внутри папки песочницы (exec)' },
+      timeoutMs: { type: 'number', description: 'Таймаут команды в мс (exec, до 120000)' }
+    },
+    required: ['action']
+  }
+};
+
+export interface SandboxOut {
+  summary: string;
+}
+
+const MAX_OUT = 7000;
+const ACTIONS = 'status, list, read, write, append, mkdir, delete, move, search, exec, reset';
+
+function cap(s: string): string {
+  return s.length > MAX_OUT ? s.slice(0, MAX_OUT) + '\n… (обрезано)' : s;
+}
+function tr(s: unknown, n: number): string {
+  const t = String(s ?? '');
+  return t.length > n ? t.slice(0, n) + '…' : t;
+}
+function humanBytes(n: number): string {
+  const v = Number(n) || 0;
+  if (v < 1024) return v + ' Б';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' КБ';
+  return (v / 1024 / 1024).toFixed(1) + ' МБ';
+}
+function stamp(sec: number): string {
+  const n = Number(sec) || 0;
+  if (!n) return '';
+  const d = new Date(n * 1000);
+  const p = (x: number) => String(x).padStart(2, '0');
+  return p(d.getDate()) + '.' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+
+function fmtStatus(st: SandboxStatus): string {
+  if (!st || st.error) return 'Песочница: ' + tr(st?.error || 'нет ответа', 200);
+  const rt = st.runtimes ?? {};
+  const tools: string[] = [];
+  if (rt.node) tools.push('node ' + rt.node);
+  if (rt.python) tools.push('python ' + rt.python);
+  return (
+    'Песочница готова: изолированная папка на сервере (sandbox). ' +
+    'Файлов: ' + (Number(st.files) || 0) + ', папок: ' + (Number(st.dirs) || 0) + ', занято: ' + humanBytes(Number(st.bytes) || 0) +
+    (st.limits ? ' из ' + humanBytes(Number(st.limits.bytes) || 0) : '') + '.' +
+    (tools.length ? ' Доступно: ' + tools.join(', ') + '.' : '') +
+    ' Действия: ' + ACTIONS + '; команды и файлы только внутри папки, окружение без секретов.'
+  );
+}
+
+function fmtList(r: Record<string, unknown>): string {
+  const entries = Array.isArray(r.entries) ? (r.entries as SandboxEntry[]) : [];
+  const path = String(r.path ?? '.');
+  if (!entries.length) return 'В песочнице папка «' + path + '» пуста.';
+  const total = Number(r.total) || entries.length;
+  const lines = entries.map((e) =>
+    e.kind === 'dir'
+      ? '- ' + e.name + '/'
+      : '- ' + e.name + ' · ' + humanBytes(e.size) + (e.mtime ? ' · ' + stamp(e.mtime) : '')
+  );
+  return cap('Песочница, папка «' + path + '» (' + total + '):\n' + lines.join('\n') + (total > entries.length ? '\n… показаны первые ' + entries.length : ''));
+}
+
+function fmtSearch(r: Record<string, unknown>): string {
+  const matches = Array.isArray(r.matches) ? (r.matches as { path: string; line: number; text: string }[]) : [];
+  const q = String(r.query ?? '');
+  if (!matches.length) return 'В песочнице ничего не найдено по «' + q + '» (просмотрено файлов: ' + (Number(r.scanned) || 0) + ').';
+  return cap(
+    'Поиск по «' + q + '»: найдено ' + matches.length + (r.truncated ? '+' : '') + ' (файлов просмотрено ' + (Number(r.scanned) || 0) + ')\n' +
+      matches.map((m) => m.path + ':' + m.line + ': ' + tr(m.text, 200)).join('\n')
+  );
+}
+
+function fmtExec(r: Record<string, unknown>): string {
+  const code = r.code === null || r.code === undefined ? 0 : Number(r.code);
+  const head =
+    'Команда: ' + tr(r.cmd ?? '', 200) + '\n' +
+    (r.timedOut ? 'Прервана по таймауту' : 'Код выхода: ' + code) +
+    (r.durationMs !== undefined ? ' · ' + (Number(r.durationMs) / 1000).toFixed(1) + ' с' : '');
+  const parts = [head];
+  const out = String(r.stdout ?? '').trimEnd();
+  const err = String(r.stderr ?? '').trimEnd();
+  if (out) parts.push('Вывод:\n' + tr(out, 4500));
+  if (err) parts.push('Ошибки:\n' + tr(err, 2000));
+  if (!out && !err) parts.push('(вывода нет)');
+  if (r.truncated) parts.push('… вывод обрезан');
+  return cap(parts.join('\n'));
+}
+
+function fmtResult(action: string, r: Record<string, unknown>): SandboxOut {
+  if (!r.ok) {
+    const err = String(r.error ?? '');
+    return { summary: 'Песочница: ' + tr(err || 'действие не выполнено', 400) };
+  }
+  if (action === 'status') return { summary: fmtStatus(r as unknown as SandboxStatus) };
+  if (action === 'list') return { summary: fmtList(r) };
+  if (action === 'read') {
+    const text = String(r.text ?? '');
+    const path = String(r.path ?? '');
+    return {
+      summary: cap('Файл «' + path + '» (' + humanBytes(Number(r.size) || 0) + ')' + (r.truncated ? ', показано начало' : '') + ':\n' + text)
+    };
+  }
+  if (action === 'write' || action === 'append') {
+    return { summary: 'Файл сохранён в песочнице: ' + String(r.path ?? '') + ' (' + humanBytes(Number(r.size) || 0) + (r.appended ? ', дописан' : '') + ').' };
+  }
+  if (action === 'mkdir') return { summary: 'Папка создана в песочнице: ' + String(r.path ?? '') + '.' };
+  if (action === 'delete') {
+    return { summary: 'Удалено из песочницы: ' + String(r.path ?? '') + (Number(r.removed) > 1 ? ' (файлов внутри: ' + Number(r.removed) + ')' : '') + '.' };
+  }
+  if (action === 'move') return { summary: 'Перемещено в песочнице: ' + String(r.path ?? '') + ' → ' + String(r.to ?? '') + '.' };
+  if (action === 'search') return { summary: fmtSearch(r) };
+  if (action === 'reset') {
+    return { summary: 'Песочница очищена: удалено файлов ' + (Number(r.removedFiles) || 0) + ', освобождено ' + humanBytes(Number(r.removedBytes) || 0) + '.' };
+  }
+  if (action === 'exec') return { summary: fmtExec(r) };
+  return { summary: 'Песочница: действие выполнено.' };
+}
+
+/** Сервер отвечает по нормализованному действию — подставляем его для форматирования. */
+function normalizeForFmt(action: string, r: Record<string, unknown>): string {
+  if (Array.isArray(r.entries)) return 'list';
+  if (r.text !== undefined && r.truncated !== undefined && r.matches === undefined) return 'read';
+  if (r.matches !== undefined) return 'search';
+  if (r.removedFiles !== undefined) return 'reset';
+  if (r.to !== undefined && r.path !== undefined) return 'move';
+  if (r.appended !== undefined) return 'write';
+  if (r.removed !== undefined) return 'delete';
+  if (r.size !== undefined && r.path !== undefined) return 'write';
+  if (r.path !== undefined) return 'mkdir';
+  return action;
+}
+
+/** Выполнить действие инструмента «sandbox». */
+export async function runSandboxAction(input: Record<string, unknown>): Promise<SandboxOut> {
+  const raw = String(input.action ?? '').trim().toLowerCase();
+  try {
+    if (!raw || raw === 'status' || raw === 'info' || raw === 'state') {
+      return { summary: fmtStatus(await sandboxStatus()) };
+    }
+    const params: Record<string, unknown> = {};
+    const str = (v: unknown) => String(v ?? '').trim();
+    if (input.path !== undefined && input.path !== null) params.path = str(input.path);
+    if (input.to !== undefined && input.to !== null) params.to = str(input.to);
+    if (input.query !== undefined && input.query !== null) params.query = str(input.query);
+    if (input.cmd !== undefined || input.command !== undefined) params.cmd = String(input.cmd ?? input.command ?? '');
+    if (input.content !== undefined) params.content = String(input.content ?? '');
+    if (input.text !== undefined && params.content === undefined) params.content = String(input.text ?? '');
+    if (input.append !== undefined) params.append = !!input.append;
+    if (input.recursive !== undefined) params.recursive = !!input.recursive;
+    if (input.regex !== undefined) params.regex = !!input.regex;
+    if (input.limit !== undefined) params.limit = Number(input.limit);
+    if (input.timeoutMs !== undefined) params.timeoutMs = Number(input.timeoutMs);
+    const action = raw === 'sh' || raw === 'shell' || raw === 'run' || raw === 'bash' || raw === 'cmd' ? 'exec' : raw;
+    const step = action === 'exec' ? Math.min(120000, Math.max(1000, Number(params.timeoutMs) || 30000)) + 15000 : 45000;
+    const r = await sandboxRun(action, params, step);
+    return fmtResult(r.ok ? normalizeForFmt(action, r) : action, r);
+  } catch (e) {
+    const msg = String((e as Error)?.message || e || '');
+    if (/не отвечает|только на нём/i.test(msg)) {
+      return { summary: 'Песочница: личный сервер Project Tor не отвечает — ' + tr(msg, 200) };
+    }
+    return { summary: 'Песочница: ' + tr(msg || 'ошибка', 300) };
+  }
+}
