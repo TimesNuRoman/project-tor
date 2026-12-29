@@ -2,22 +2,29 @@
  * Инструмент агента «telegram» — Telegram пользователя (режим аккаунта): диалоги,
  * чтение и поиск сообщений, отправка и пересылка, вложения. Схема отдельная
  * (как github/hosting), сессию и код входа хранит только личный сервер.
+ *
+ * Аккаунтов может быть несколько: без поля account работа идёт с основным,
+ * с полем account — с указанным (по подписи, id, @username или телефону),
+ * action: accounts — список подключённых аккаунтов.
  */
 import type { ToolSchema } from '@panel/core';
-import { TG_NEED_SETUP, telegramRun, telegramStatus, type TelegramStatus } from './telegram';
+import { TG_NEED_SETUP, telegramRun, telegramStatus, type TelegramStatus, type TgAccountView } from './telegram';
 
 export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   name: 'telegram',
   description:
     'Telegram пользователя (его аккаунт, вход Интеграции → Телеграм): чаты и сообщения от его имени. ' +
-    'action: status|test|chats|chat_info|members|read|search|send|forward|delete|mark_read|download. ' +
+    'action: status|accounts|test|chats|chat_info|members|read|search|send|forward|delete|mark_read|download. ' +
+    'Аккаунтов может быть несколько: без account — основной, с account — указанный (подпись, id, @username, телефон), ' +
+    'accounts — список всех подключённых. ' +
     'chat — имя, @username, id, t.me/…; chats — filter all|unread|archive, query; read — offsetId, topic; ' +
     'search — query, chat; send — text, replyTo; forward — from, to, ids; delete — ids; download — id. ' +
     'Не подключён — войти на my.telegram.org.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | test | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' },
+      action: { type: 'string', description: 'status | accounts | test | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' },
+      account: { type: 'string', description: 'Аккаунт: подпись, id, @username или телефон. Пусто — основной' },
       chat: { type: 'string', description: 'Чат: имя, @username, id или ссылка t.me/…' },
       to: { type: 'string', description: 'Чат-получатель для forward' },
       from: { type: 'string', description: 'Чат-источник для forward' },
@@ -103,8 +110,40 @@ function msgLine(m: Record<string, unknown>, withChat?: string): string {
 
 function failOf(r: Record<string, unknown>, fallback = 'Телеграм не выполнил действие'): TelegramOut {
   const err = String(r.error ?? '');
-  if (/не подключён|войди в аккаунт/i.test(err)) return { summary: TG_NEED_SETUP };
+  if (/не подключён|войди в аккаунт/i.test(err)) return { summary: err && /Аккаунт «/.test(err) ? 'Телеграм: ' + err : TG_NEED_SETUP };
   return { summary: 'Телеграм: ' + (err || fallback) };
+}
+
+function acctName(a: Record<string, unknown>): string {
+  const t = (a.account ?? {}) as Record<string, unknown>;
+  const label = String(t.label ?? '').trim();
+  const un = String(t.username ?? '').trim();
+  if (label) return label;
+  if (un) return '@' + un;
+  return String(t.id ?? '');
+}
+
+function fmtAccounts(list: TgAccountView[]): string {
+  if (!list.length) return TG_NEED_SETUP;
+  const lines = list.map((a) => {
+    const me = a.me;
+    const name = me ? [me.firstName, me.lastName].filter(Boolean).join(' ') : '';
+    const who = [name, me?.username ? '@' + me.username : ''].filter(Boolean).join(' ');
+    const tags = [
+      a.id,
+      a.isDefault ? 'основной' : '',
+      a.configured ? (a.connected ? 'на связи' : 'подключён') : 'не завершён вход',
+      who,
+      a.phone ? 'тел. ' + a.phone : ''
+    ].filter(Boolean);
+    return '- ' + (a.label || a.id) + ' · ' + tags.join(' · ');
+  });
+  const def = list.find((a) => a.isDefault);
+  return (
+    'Аккаунты Телеграм (' + list.length + '):\n' + lines.join('\n') + '\n' +
+    'По умолчанию агент работает с основным' + (def ? ' («' + (def.label || def.id) + '»)' : '') + '. ' +
+    'Чтобы взять другой — укажи account: подпись, id, @username или телефон.'
+  );
 }
 
 function fmtStatus(st: TelegramStatus): string {
@@ -112,14 +151,24 @@ function fmtStatus(st: TelegramStatus): string {
   const me = st.me;
   const name = [me.firstName, me.lastName].filter(Boolean).join(' ') || 'аккаунт';
   const who = me.username ? name + ' (@' + me.username + ')' : name;
+  const total = st.accounts?.length ?? 1;
+  const others = (st.accounts ?? []).filter((a) => a.configured && !a.isDefault);
+  const multi =
+    total > 1
+      ? '\nАккаунтов подключено: ' + total + (others.length ? ' (ещё: ' + others.map((a) => '«' + (a.label || a.id) + '»').join(', ') + ')' : '') +
+        '. Другой аккаунт — полем account (подпись, id, @username или телефон), список — action: accounts.'
+      : '\nМожно подключить ещё один аккаунт в Интеграции → Телеграм; тогда аккаунт выбирается полем account.';
   return (
-    'Телеграм подключён: ' + who + '.\n' +
+    'Телеграм подключён: ' + who + '.' + multi + '\n' +
     'Доступно: chats, chat_info, members — чаты и участники; read, search — сообщения и поиск; send, forward, delete, mark_read — отправка и порядок; download — вложения.'
   );
 }
 
 function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
   if (!r.ok) return failOf(r);
+  if (action === 'accounts') {
+    return { summary: fmtAccounts(Array.isArray(r.accounts) ? (r.accounts as TgAccountView[]) : []) };
+  }
   if (action === 'test') return { summary: 'Телеграм на связи: ' + String(r.summary ?? 'вход работает') + '.' };
   if (action === 'chats') {
     const list = Array.isArray(r.chats) ? (r.chats as Record<string, unknown>[]) : [];
@@ -202,9 +251,15 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const st = await telegramStatus();
       return { summary: fmtStatus(st) };
     }
+    if (action === 'accounts' || action === 'list_accounts' || action === 'аккаунты') {
+      const st = await telegramStatus();
+      return { summary: fmtAccounts(st.accounts ?? []) };
+    }
     const params: Record<string, unknown> = {};
     const str = (v: unknown) => String(v ?? '').trim();
     const num = (v: unknown) => (v === undefined || v === null || v === '' ? undefined : Number(v));
+    const acct = str(input.account ?? input.accountId ?? input.tgAccount);
+    if (acct) params.account = acct;
     if (action === 'chats' || action === 'list_chats' || action === 'dialogs') {
       if (input.query !== undefined) params.query = str(input.query);
       if (input.chat !== undefined && input.query === undefined) params.query = str(input.chat);
@@ -233,7 +288,12 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       if (input.maxId !== undefined) params.maxId = num(input.maxId);
     }
     const r = await telegramRun(action, params);
-    return fmtResult(action, r);
+    const out = fmtResult(action, r);
+    const name = acctName(r);
+    const isDef = !!((r.account ?? {}) as Record<string, unknown>).isDefault;
+    // Действие шло не по основному аккаунту — подписываем ответ, чтобы агент не путал аккаунты.
+    if (name && r.ok && !isDef) return { summary: '[' + name + '] ' + out.summary };
+    return out;
   } catch (e) {
     const msg = String((e as Error)?.message || e || '');
     if (/не отвечает|настраивается только на нём/i.test(msg)) {
