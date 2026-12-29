@@ -1,0 +1,31 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('http://127.0.0.1:4174/', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(500);
+  const box = await page.locator('svg.canvas').boundingBox();
+  const drag = async (x1,y1,x2,y2) => {
+    await page.mouse.move(box.x+x1, box.y+y1);
+    await page.mouse.down();
+    await page.mouse.move(box.x+x2, box.y+y2, { steps: 10 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+  };
+  await page.getByRole('button', { name: /Прямоугольник/ }).click();
+  await drag(180, 120, 470, 300);
+  await page.getByRole('button', { name: /Эллипс/ }).click();
+  await drag(540, 130, 760, 300);
+  await page.getByRole('button', { name: /Текст/ }).click();
+  await drag(200, 360, 520, 400);
+  await page.getByRole('button', { name: /Выбор/ }).click();
+  await page.mouse.click(box.x + 300, box.y + 200);
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/ux-new-layout.png' });
+  const drawer = await page.locator('.agent-drawer').count();
+  const bubbles = await page.locator('.preset').count();
+  console.log(JSON.stringify({ drawer, presets: bubbles, errs }));
+  await browser.close();
+})();

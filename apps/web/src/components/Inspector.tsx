@@ -1,0 +1,819 @@
+import { duplicateNode, evalExpr, moveNodesToSheet, removeNode, updateNode, type SceneNode } from '@panel/core';
+import { useRef, useState } from 'react';
+import { useEditor } from '../state';
+import { copyNodes, readNodes, cloneForPaste } from '../lib/clipboard';
+import { fitImage } from '../lib/imageSize';
+import Icon from './Icon';
+import PhotoTools from './PhotoTools';
+import StyleTools from './StyleTools';
+import ColorTools from './ColorTools';
+import LayoutSection from './LayoutSection';
+import { FontGen, FrameGen } from './GenTools';
+import { AnimTools } from './AnimTools';
+import CodeBlocks from './CodeBlocks';
+
+const FONTS = [
+  'Helvetica Neue, Helvetica, Arial, sans-serif',
+  'Inter, system-ui, sans-serif',
+  'Golos Text, system-ui, sans-serif',
+  'Unbounded, system-ui, sans-serif',
+  'Russo One, sans-serif',
+  'Oswald, system-ui, sans-serif',
+  'Pacifico, cursive',
+  'Lobster, cursive',
+  "'Press Start 2P', ui-monospace, monospace",
+  'Playfair Display, Georgia, serif',
+  'Yeseva One, Georgia, serif',
+  'Georgia, serif',
+  'ui-monospace, monospace'
+];
+
+const FILTERS: { label: string; value: string | null }[] = [
+  { label: 'Оригинал', value: null },
+  { label: 'Ч/Б', value: 'grayscale(1)' },
+  { label: 'Сепия', value: 'sepia(0.85)' },
+  { label: 'Блюр', value: 'blur(4px)' },
+  { label: 'Ярче', value: 'brightness(1.25) saturate(1.15)' },
+  { label: 'Темнее', value: 'brightness(0.8)' },
+  { label: 'Контраст', value: 'contrast(1.35)' },
+  { label: 'Насыщенность', value: 'saturate(1.6)' },
+  { label: 'Тёплый', value: 'sepia(0.45) saturate(1.3) hue-rotate(-15deg)' }
+];
+
+function num(value: string, fallback: number): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+export default function Inspector() {
+  const doc = useEditor((s) => s.doc);
+  const selection = useEditor((s) => s.selection);
+  const commit = useEditor((s) => s.commit);
+  const select = useEditor((s) => s.select);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+  const [formula, setFormula] = useState('');
+  const [formulaField, setFormulaField] = useState('w');
+  const [sheetsOpen, setSheetsOpen] = useState(false);
+  const [gradFrom, setGradFrom] = useState('#EDE82B');
+  const [gradTo, setGradTo] = useState('#FF6B4A');
+  const [gradAngle, setGradAngle] = useState(135);
+
+  const node = doc.nodes.find((n) => n.id === selection[0]) as
+    | (SceneNode & Record<string, unknown>)
+    | undefined;
+  // Настоящие другие листы (канвас без листов сюда не попадает).
+  const activeSheetId = doc.activeSheetId ?? doc.sheets?.[0]?.id ?? '';
+  const otherSheets = (doc.sheets ?? []).filter((s) => s.id !== activeSheetId);
+
+  if (!node) {
+    return (
+      <>
+        <div className="panel-title">Документ</div>
+        <div className="panel-body">
+          <div className="empty">Ничего не выбрано</div>
+          <CodeBlocks />
+          <div className="row">
+            <div className="field">
+              <label>Ширина холста</label>
+              <input
+                type="number"
+                value={doc.size.w}
+                onChange={(e) =>
+                  commit({ ...doc, size: { ...doc.size, w: Math.max(1, num(e.target.value, doc.size.w)) } }, 'size')
+                }
+              />
+            </div>
+            <div className="field">
+              <label>Высота холста</label>
+              <input
+                type="number"
+                value={doc.size.h}
+                onChange={(e) =>
+                  commit({ ...doc, size: { ...doc.size, h: Math.max(1, num(e.target.value, doc.size.h)) } }, 'size')
+                }
+              />
+            </div>
+          </div>
+          <div className="field">
+            <label>Фон документа</label>
+            <input
+              type="color"
+              value={doc.background}
+              onChange={(e) => commit({ ...doc, background: e.target.value }, 'background')}
+            />
+          </div>
+          <FrameGen ids={[]} />
+        </div>
+      </>
+    );
+  }
+
+  const set = (patch: Record<string, unknown>, label = 'edit') =>
+    commit(updateNode(doc, node.id, patch as Partial<SceneNode>), label);
+
+  const text = node as unknown as {
+    text: string;
+    fontSize: number;
+    fontWeight: number;
+    fontFamily: string;
+    align: string;
+    lineHeight: number;
+  };
+
+  const image = node as unknown as { src: string; fit?: 'cover' | 'contain' };
+
+  const move = (dir: 'front' | 'back' | 'up' | 'down') => {
+    const idx = doc.nodes.findIndex((n) => n.id === node.id);
+    if (idx < 0) return;
+    const list = doc.nodes.slice();
+    const [item] = list.splice(idx, 1);
+    if (dir === 'front') list.push(item);
+    else if (dir === 'back') list.unshift(item);
+    else if (dir === 'up') list.splice(Math.min(list.length, idx + 1), 0, item);
+    else list.splice(Math.max(0, idx - 1), 0, item);
+    commit({ ...doc, nodes: list }, 'order');
+  };
+
+  const duplicate = () => {
+    const res = duplicateNode(doc, node.id, 16);
+    if (!res) return;
+    commit(res.doc, 'duplicate');
+    select([res.id]);
+  };
+
+  const doCopy = () => copyNodes(doc.nodes.filter((n) => selection.includes(n.id)));
+
+  const doPaste = async () => {
+    const nodes = await readNodes();
+    if (!nodes.length) return;
+    const copies = cloneForPaste(nodes);
+    commit({ ...doc, nodes: [...doc.nodes, ...copies] }, 'paste');
+    select(copies.map((n) => n.id));
+  };
+
+
+  const setGradient = (from: string, to: string, angle: number) => {
+    setGradFrom(from);
+    setGradTo(to);
+    setGradAngle(angle);
+    set({ fill: 'linear-gradient(' + angle + 'deg, ' + from + ', ' + to + ')' }, 'gradient');
+  };
+
+  const applyFormula = () => {
+    const expr = formula.trim();
+    if (!expr) return;
+    const vars = {
+      w: node.w,
+      h: node.h,
+      x: node.x,
+      y: node.y,
+      r: node.radius,
+      a: node.rotation,
+      o: node.opacity,
+      fs: (node as unknown as { fontSize?: number }).fontSize ?? 16
+    };
+    const value = evalExpr(expr, vars);
+    const patch: Record<string, unknown> = {};
+    if (formulaField === 'w') patch.w = Math.max(1, value);
+    else if (formulaField === 'h') patch.h = Math.max(1, value);
+    else if (formulaField === 'x') patch.x = value;
+    else if (formulaField === 'y') patch.y = value;
+    else if (formulaField === 'radius') patch.radius = Math.max(0, value);
+    else if (formulaField === 'rotation') patch.rotation = value;
+    else if (formulaField === 'opacity') patch.opacity = Math.max(0, Math.min(1, value));
+    else if (formulaField === 'fontSize') patch.fontSize = Math.max(6, value);
+    set(patch, 'formula');
+  };
+
+  const replaceImage = async (file: File) => {
+    const src = await new Promise<string>((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.onerror = () => reject(fr.error);
+      fr.readAsDataURL(file);
+    });
+    set({ src, name: file.name }, 'replace image');
+  };
+
+  const ToolBtn = ({
+    icon,
+    title,
+    onClick,
+    active
+  }: {
+    icon: Parameters<typeof Icon>[0]['name'];
+    title: string;
+    onClick: () => void;
+    active?: boolean;
+  }) => (
+    <button
+      className={'insp-btn' + (active ? ' active' : '')}
+      title={title}
+      onClick={onClick}
+      type="button"
+    >
+      <Icon name={icon} size={18} />
+    </button>
+  );
+
+  return (
+    <>
+      <div className="panel-title">Свойства</div>
+      <div className="panel-body">
+        <div className="field">
+          <label>Имя</label>
+          <input value={node.name} onChange={(e) => set({ name: e.target.value }, 'rename')} />
+        </div>
+
+        <div className="row">
+          <div className="field">
+            <label>X</label>
+            <input
+              type="number"
+              value={Math.round(node.x)}
+              onChange={(e) => set({ x: num(e.target.value, node.x) })}
+            />
+          </div>
+          <div className="field">
+            <label>Y</label>
+            <input
+              type="number"
+              value={Math.round(node.y)}
+              onChange={(e) => set({ y: num(e.target.value, node.y) })}
+            />
+          </div>
+        </div>
+        <div className="row">
+          <div className="field">
+            <label>Ш</label>
+            <input
+              type="number"
+              value={Math.round(node.w)}
+              onChange={(e) => set({ w: Math.max(1, num(e.target.value, node.w) ) })}
+            />
+          </div>
+          <div className="field">
+            <label>В</label>
+            <input
+              type="number"
+              value={Math.round(node.h)}
+              onChange={(e) => set({ h: Math.max(1, num(e.target.value, node.h) ) })}
+            />
+          </div>
+        </div>
+        <div className="row">
+          <div className="field">
+            <label>Поворот</label>
+            <input
+              type="number"
+              value={Math.round(node.rotation)}
+              onChange={(e) => set({ rotation: num(e.target.value, node.rotation) })}
+            />
+          </div>
+          <div className="field">
+            <label>Прозрачность</label>
+            <input
+              type="number"
+              step="0.05"
+              min="0"
+              max="1"
+              value={node.opacity}
+              onChange={(e) => set({ opacity: num(e.target.value, node.opacity) })}
+            />
+          </div>
+        </div>
+
+        {node.type === 'frame' || node.type === 'group' ? (
+          <LayoutSection node={node} onChange={set} />
+        ) : null}
+
+        <div className="field">
+          <label>Инструменты</label>
+          <div className="insp-tools">
+            <ToolBtn icon="copy" title="Дублировать (Ctrl+D)" onClick={duplicate} />
+            <ToolBtn icon="file" title="Копировать (Ctrl+C)" onClick={doCopy} />
+            <ToolBtn icon="replace" title="Вставить (Ctrl+V)" onClick={() => void doPaste()} />
+            <ToolBtn icon="flipH" title="Зеркало по горизонтали" onClick={() => set({ flipX: !node.flipX }, 'flip')} active={!!node.flipX} />
+            <ToolBtn icon="flipV" title="Зеркало по вертикали" onClick={() => set({ flipY: !node.flipY }, 'flip')} active={!!node.flipY} />
+            <ToolBtn icon="toFront" title="На передний план" onClick={() => move('front')} />
+            <ToolBtn icon="toBack" title="На задний план" onClick={() => move('back')} />
+            <ToolBtn icon="eyeOff" title="Скрыть" onClick={() => set({ visible: !node.visible }, 'visibility')} />
+            <ToolBtn icon={node.locked ? 'lock' : 'unlock'} title={node.locked ? 'Разблокировать' : 'Заблокировать'} onClick={() => set({ locked: !node.locked }, 'lock')} />
+            {otherSheets.length > 0 ? (
+              <ToolBtn
+                icon="layers"
+                title="Перенести на другой лист"
+                onClick={() => setSheetsOpen((v) => !v)}
+              />
+            ) : null}
+            <ToolBtn
+              icon="trash"
+              title="Удалить (Del)"
+              onClick={() => {
+                commit(removeNode(doc, node.id), 'delete');
+                select([]);
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="field">
+          <label>Заливка</label>
+          <div className="row">
+            <input
+              type="color"
+              value={normalizeColor(node.fill)}
+              onChange={(e) => set({ fill: e.target.value })}
+            />
+            <input
+              value={node.fill ?? ''}
+              placeholder="none"
+              onChange={(e) => set({ fill: e.target.value || null })}
+            />
+          </div>
+        </div>
+        <div className="field">
+          <label>Обводка</label>
+          <div className="row">
+            <input
+              type="color"
+              value={normalizeColor(node.stroke)}
+              onChange={(e) => set({ stroke: e.target.value })}
+            />
+            <input
+              value={node.stroke ?? ''}
+              placeholder="none"
+              onChange={(e) => set({ stroke: e.target.value || null })}
+            />
+          </div>
+        </div>
+        <div className="row">
+          <div className="field">
+            <label>Толщина</label>
+            <input
+              type="number"
+              value={node.strokeWidth}
+              onChange={(e) => set({ strokeWidth: num(e.target.value, node.strokeWidth) })}
+            />
+          </div>
+          <div className="field">
+            <label>Радиус</label>
+            <input
+              type="number"
+              value={node.radius}
+              onChange={(e) => set({ radius: num(e.target.value, node.radius) })}
+            />
+          </div>
+        </div>
+        <div className="row">
+          <div className="field">
+            <label>Стекло (размытие)</label>
+            <input
+              type="number"
+              min={0}
+              max={60}
+              value={node.glass ?? 0}
+              onChange={(e) => set({ glass: Math.max(0, num(e.target.value, node.glass ?? 0)) })}
+            />
+          </div>
+        </div>
+
+        {node.type === 'polygon' || node.type === 'star' ? (
+          <div className="field">
+            <label>Геометрия</label>
+            <div className="row">
+              {node.type === 'polygon' ? (
+                <div className="field">
+                  <label>Сторон</label>
+                  <input
+                    type="number"
+                    min={3}
+                    max={20}
+                    value={node.sides ?? 6}
+                    onChange={(e) => set({ sides: Math.max(3, Math.min(20, Math.round(num(e.target.value, 6)))) }, 'shape')}
+                  />
+                </div>
+              ) : null}
+              {node.type === 'star' ? (
+                <>
+                  <div className="field">
+                    <label>Лучей</label>
+                    <input
+                      type="number"
+                      min={3}
+                      max={20}
+                      value={node.points ?? 5}
+                      onChange={(e) => set({ points: Math.max(3, Math.min(20, Math.round(num(e.target.value, 5)))) }, 'shape')}
+                    />
+                  </div>
+                  <div className="field">
+                    <label>Глубина</label>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min={0.05}
+                      max={0.95}
+                      value={node.innerRatio ?? 0.45}
+                      onChange={(e) => set({ innerRatio: Math.max(0.05, Math.min(0.95, num(e.target.value, 0.45))) }, 'shape')}
+                    />
+                  </div>
+                </>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="field">
+          <label>Деформация</label>
+          <div className="row">
+            <div className="field">
+              <label>Сдвиг X</label>
+              <input
+                type="number"
+                min={-80}
+                max={80}
+                value={node.skewX ?? 0}
+                onChange={(e) => set({ skewX: num(e.target.value, 0) }, 'skew')}
+              />
+            </div>
+            <div className="field">
+              <label>Сдвиг Y</label>
+              <input
+                type="number"
+                min={-80}
+                max={80}
+                value={node.skewY ?? 0}
+                onChange={(e) => set({ skewY: num(e.target.value, 0) }, 'skew')}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="field">
+          <label>Формула</label>
+          <div className="row">
+            <div className="field">
+              <select value={formulaField} onChange={(e) => setFormulaField(e.target.value)}>
+                <option value="w">Ширина</option>
+                <option value="h">Высота</option>
+                <option value="x">X</option>
+                <option value="y">Y</option>
+                <option value="radius">Радиус</option>
+                <option value="rotation">Поворот</option>
+                <option value="opacity">Прозрачность</option>
+                <option value="fontSize">Кегль</option>
+              </select>
+            </div>
+            <div className="field">
+              <input
+                placeholder="w * 1.5"
+                value={formula}
+                onChange={(e) => setFormula(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') applyFormula();
+                }}
+              />
+            </div>
+            <button className="insp-btn" type="button" onClick={applyFormula}>
+              <Icon name="check" size={16} />
+            </button>
+          </div>
+          <div className="hint-line">
+            Переменные: w, h, x, y, r, a, o, fs. Функции: min, max, abs, round, sqrt, sin, cos.
+          </div>
+        </div>
+
+        {sheetsOpen ? (
+          <div className="field">
+            <label>Перенести на лист</label>
+            <div className="chip-row">
+              {otherSheets.map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="chip"
+                    onClick={() => {
+                      commit(moveNodesToSheet(doc, selection, s.id, 'move'), 'move sheet');
+                      setSheetsOpen(false);
+                    }}
+                  >
+                    {s.name} ({s.nodes.length})
+                  </button>
+                ))}
+              {otherSheets.length === 0 ? (
+                <span className="hint-line">Других листов пока нет</span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        <div className="field">
+          <label>Градиент</label>
+          <div className="row">
+            <input
+              type="color"
+              value={gradFrom}
+              onChange={(e) => setGradient(e.target.value, gradTo, gradAngle)}
+            />
+            <input
+              type="color"
+              value={gradTo}
+              onChange={(e) => setGradient(gradFrom, e.target.value, gradAngle)}
+            />
+            <div className="field">
+              <label>Угол</label>
+              <input
+                type="number"
+                value={gradAngle}
+                onChange={(e) => setGradient(gradFrom, gradTo, num(e.target.value, 135))}
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="row">
+          <div className="field">
+            <label>Тень</label>
+            <input
+              type="checkbox"
+              checked={!!node.shadow}
+              onChange={(e) =>
+                set(
+                  { shadow: e.target.checked ? '0px 8px 24px rgba(16,24,40,0.16)' : undefined },
+                  'shadow'
+                )
+              }
+            />
+          </div>
+          <div className="field">
+            <label>Пунктир</label>
+            <input
+              value={node.dash ?? ''}
+              placeholder="6 4"
+              onChange={(e) => set({ dash: e.target.value || undefined }, 'dash')}
+            />
+          </div>
+        </div>
+
+        {node.type === 'text' ? (
+          <>
+            <div className="field">
+              <label>Текст</label>
+              <textarea
+                rows={4}
+                value={text.text}
+                onChange={(e) => set({ text: e.target.value }, 'text')}
+              />
+            </div>
+            <div className="row">
+              <div className="field">
+                <label>Размер</label>
+                <input
+                  type="number"
+                  value={text.fontSize}
+                  onChange={(e) => set({ fontSize: num(e.target.value, text.fontSize) })}
+                />
+              </div>
+              <div className="field">
+                <label>Вес</label>
+                <input
+                  type="number"
+                  step="100"
+                  value={text.fontWeight}
+                  onChange={(e) => set({ fontWeight: num(e.target.value, text.fontWeight) })}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label>Шрифт</label>
+              <select value={text.fontFamily} onChange={(e) => set({ fontFamily: e.target.value }, 'font')}>
+                {!FONTS.includes(text.fontFamily) && (
+                  <option value={text.fontFamily}>{text.fontFamily.split(',')[0].replace(/['"]/g, '')}</option>
+                )}
+                {FONTS.map((f) => (
+                  <option key={f} value={f}>
+                    {f.split(',')[0].replace(/['"]/g, '')}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <FontGen ids={selection} />
+            <div className="row">
+              <div className="field">
+                <label>Межбуквенный</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  value={(node as unknown as { letterSpacing?: number }).letterSpacing ?? 0}
+                  onChange={(e) =>
+                    set({ letterSpacing: num(e.target.value, 0) }, 'typography')
+                  }
+                />
+              </div>
+              <div className="field">
+                <label>Капс</label>
+                <input
+                  type="checkbox"
+                  checked={!!(node as unknown as { uppercase?: boolean }).uppercase}
+                  onChange={(e) => set({ uppercase: e.target.checked }, 'typography')}
+                />
+              </div>
+            </div>
+            <div className="row">
+              <div className="field">
+                <label>Интерлиньяж</label>
+                <input
+                  type="number"
+                  step="0.05"
+                  min="0.6"
+                  max="3"
+                  value={text.lineHeight}
+                  onChange={(e) => set({ lineHeight: num(e.target.value, text.lineHeight) })}
+                />
+              </div>
+              <div className="field">
+                <label>Выравнивание</label>
+                <select value={text.align} onChange={(e) => set({ align: e.target.value }, 'text')}>
+                  <option value="left">По левому краю</option>
+                  <option value="center">По центру</option>
+                  <option value="right">По правому краю</option>
+                </select>
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        {node.type === 'image' ? (
+          <>
+            <div className="field">
+              <label>Картинка</label>
+              <div className="insp-tools">
+                <button className="insp-btn wide" type="button" onClick={() => fileRef.current?.click()}>
+                  <Icon name="replace" size={18} />
+                  Заменить
+                </button>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*"
+                  hidden
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) void replaceImage(file);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <label>Стиль и маски</label>
+              <StyleTools
+                src={image.src}
+                onResult={(nextSrc, note) => {
+                  set({ src: nextSrc }, note || 'стиль');
+                }}
+              />
+            </div>
+            <div className="field">
+              <label>Фильтры и цвет</label>
+              <ColorTools
+                src={image.src}
+                onResult={(nextSrc, note) => {
+                  set({ src: nextSrc }, note || 'фильтр');
+                }}
+              />
+            </div>
+            <div className="field">
+              <label>Работа с фото</label>
+              <PhotoTools
+                src={image.src}
+                onResult={(nextSrc, note, dims) => {
+                  if (dims && dims.fromW > 0 && dims.fromH > 0 && (dims.w !== dims.fromW || dims.h !== dims.fromH)) {
+                    const nw = Math.round((node.w * dims.w) / dims.fromW);
+                    const nh = Math.round((node.h * dims.h) / dims.fromH);
+                    set(
+                      {
+                        src: nextSrc,
+                        w: nw,
+                        h: nh,
+                        x: Math.round((node.x - (nw - node.w) / 2) * 100) / 100,
+                        y: Math.round((node.y - (nh - node.h) / 2) * 100) / 100
+                      },
+                      note || 'фото'
+                    );
+                    return;
+                  }
+                  set({ src: nextSrc }, note || 'фото');
+                }}
+              />
+            </div>
+            <div className="field">
+              <label>Фильтры</label>
+              <div className="chip-row">
+                {FILTERS.map((f) => (
+                  <button
+                    key={f.label}
+                    type="button"
+                    className={'chip' + ((node.filters ?? null) === f.value ? ' active' : '')}
+                    onClick={() => set({ filters: f.value }, 'filter')}
+                  >
+                    {f.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field">
+              <label>Вписать</label>
+              <div className="insp-tools">
+                <button
+                  type="button"
+                  className={'insp-btn wide' + ((image.fit ?? 'cover') === 'cover' ? ' active' : '')}
+                  onClick={() => set({ fit: 'cover' }, 'fit')}
+                >
+                  Заполнить
+                </button>
+                <button
+                  type="button"
+                  className={'insp-btn wide' + (image.fit === 'contain' ? ' active' : '')}
+                  onClick={() => set({ fit: 'contain' }, 'fit')}
+                >
+                  Вписать
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label>Кадрирование</label>
+              <div className="row">
+                <div className="field">
+                  <label>Масштаб</label>
+                  <input
+                    type="number"
+                    step="0.05"
+                    min="0.1"
+                    max="8"
+                    value={node.zoom ?? 1}
+                    onChange={(e) => set({ zoom: num(e.target.value, 1) }, 'crop')}
+                  />
+                </div>
+                <div className="field">
+                  <label>Сдвиг X</label>
+                  <input
+                    type="number"
+                    value={Math.round(node.offsetX ?? 0)}
+                    onChange={(e) => set({ offsetX: num(e.target.value, 0) }, 'crop')}
+                  />
+                </div>
+              </div>
+              <div className="row">
+                <div className="field">
+                  <label>Сдвиг Y</label>
+                  <input
+                    type="number"
+                    value={Math.round(node.offsetY ?? 0)}
+                    onChange={(e) => set({ offsetY: num(e.target.value, 0) }, 'crop')}
+                  />
+                </div>
+                <div className="field">
+                  <label>&nbsp;</label>
+                  <button
+                    type="button"
+                    className="insp-btn wide"
+                    onClick={() => set({ zoom: 1, offsetX: 0, offsetY: 0 }, 'crop')}
+                  >
+                    Сбросить кадрирование
+                  </button>
+                </div>
+              </div>
+            </div>
+          </>
+        ) : null}
+        <AnimTools ids={selection} />
+        <FrameGen ids={selection} />
+      </div>
+    </>
+  );
+}
+
+function parseGradientColors(fill: string | null): { from: string; to: string; angle: number } {
+  if (!fill || !fill.startsWith('linear-gradient')) {
+    return { from: '#EDE82B', to: '#FF6B4A', angle: 135 };
+  }
+  const m = fill.match(/linear-gradient\(([^)]*)\)/);
+  const parts = (m?.[1] ?? '').split(',').map((p) => p.trim());
+  const angle = parts[0]?.match(/(-?\d+(?:\.\d+)?)deg/)?.[1];
+  const colors = parts.filter((p) => p.startsWith('#'));
+  return {
+    from: colors[0] ?? '#EDE82B',
+    to: colors[1] ?? '#FF6B4A',
+    angle: angle ? Number(angle) : 135
+  };
+}
+
+function normalizeColor(v: string | null): string {
+  if (!v) return '#000000';
+  if (/^#[0-9a-f]{6}$/i.test(v)) return v;
+  if (/^#[0-9a-f]{3}$/i.test(v)) {
+    return '#' + v.slice(1).split('').map((c) => c + c).join('');
+  }
+  return '#000000';
+}

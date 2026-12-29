@@ -1,0 +1,2417 @@
+import {
+  addCodeImage,
+  applyCodeImage,
+  applyAutoLayout,
+  applyOps,
+  codeFromPage,
+  codeSummary,
+  isCodeSheet,
+  isLocalModel,
+  normalizeLocalMessages,
+  isBridgeModel,
+  bridgeProvider,
+  bridgeNeedsTextProtocol,
+  setSheetCode,
+  sheetCode,
+  buildStrokes,
+  exportHtml,
+  exportSvg,
+  findOnAnySheet,
+  parseToolCalls,
+  runTool,
+  showMime,
+  shownTextFile,
+  storageFileName,
+  stripToolBlocks,
+  toolContract,
+  toolSchemas,
+  toolSchemasCompact,
+  compactSchema,
+  makeStepKeeper,
+  trimOldSteps,
+  fitContextWindow,
+  CONTEXT_WINDOW_TOKENS,
+  estimateToolsTokens,
+  fitToolName,
+  pickTools,
+  type FitToolLike,
+  wsNormPath,
+  type ToolSchema,
+  type CodeImageRef,
+  type Document,
+  type PanelOp,
+  type SceneNode,
+  type ShownFile
+} from '@panel/core';
+import { api, getLocalKey, type AnthropicBlock } from './api';
+import { fetchPage } from './webFetch';
+import { callVoiceHint } from './notify';
+import { analyzeReference, paintFromRaster } from './reference';
+import { runKnowledgeAction } from './knowledgeTool';
+import { runSearchAction } from './searchTool';
+import { runSkillAction } from './skillTool';
+import { runPipelineAction } from './pipelineTool';
+import { runProjectAction } from './projectTool';
+import { runPluginAction } from './pluginTool';
+import type { ReasoningLevel } from './reasoning';
+import { runForumAction } from './forumTool';
+import { trackToolUse } from './usageStats';
+import { LIVE_TOOL_SCHEMA, runLiveAction } from './liveProjects';
+import { BROWSER_TOOL_SCHEMA, runBrowserAction } from './liveDev';
+import { KIT_TOOL_SCHEMA, runKitAction } from './kitTool';
+import { DEV_TOOL_SCHEMA, runDevAction } from './devTool';
+import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
+import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
+import { GITHUB_TOOL_SCHEMA, runGithubAction } from './githubTool';
+import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
+import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
+import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
+import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
+import { readPageSmart, runWeather, runWebSearch, WEATHER_TOOL_SCHEMA, WEB_SEARCH_TOOL_SCHEMA } from './webTools';
+import { APP_TOOL_SCHEMA, runAppAction } from './appTool';
+import { openSite } from './siteBrowser';
+import {
+  customContract,
+  customSchemas,
+  findCustomTool,
+  loadCustomTools,
+  runCustomTool,
+  runToolDefAction
+} from './customTools';
+import { runPhotoAction } from './photoTool';
+import { useDevStudio } from './devStudio';
+import { toDataUrl } from './imageLoad';
+import { PERSONAS } from './agents';
+import { ctxNodesCap, isContextOverflowError, localContextWindow, packContext } from './contextFit';
+
+export { PERSONAS };
+
+/** Регион снимка из аргументов инструмента. */
+function shotRegion(input: Record<string, unknown>): { x: number; y: number; w: number; h: number } | undefined {
+  const num = (v: unknown): number => (typeof v === 'number' && isFinite(v) ? v : NaN);
+  const x = num(input.x);
+  const y = num(input.y);
+  const w = num(input.w);
+  const h = num(input.h);
+  if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h)) return undefined;
+  if (w <= 0 || h <= 0) return undefined;
+  return { x, y, w, h };
+}
+
+export interface AgentStep {
+  tool: string;
+  args: Record<string, unknown>;
+  summary: string;
+  target?: { x: number; y: number };
+}
+
+export interface Persona {
+  name: string;
+  /** Короткая роль агента — влияет на то, что он делает. */
+  brief: string;
+}
+
+export interface AgentRunResult {
+  agents: { name: string; text: string; steps: AgentStep[] }[];
+  doc: Document;
+  fallback?: string | null;
+  /** Полный слепок переписки с шагами инструментов — основа для кэшированного префикса следующей реплики. */
+  trace?: { role: string; content: string | AnthropicBlock[] }[];
+}
+
+/** Модели без зрения не примут картинку — запоминаем это один раз. */
+const imageChannel = new Map<string, boolean>();
+
+/** Часть сообщения пользователя: текст или прикреплённая картинка (Anthropic-формат). */
+export type UserPart =
+  | { type: 'text'; text: string }
+  | { type: 'image'; source: { type: 'base64'; media_type: string; data: string } };
+
+/** Сообщение на входе агента: просто текст или текст с прикреплёнными картинками. */
+export interface AgentMessage {
+  role: string;
+  content: string | UserPart[];
+}
+
+/** Текст сообщения для протоколов без картинок (картинка заменяется пометкой). */
+export function plainContent(content: string | UserPart[]): string {
+  if (typeof content === 'string') return content;
+  return content
+    .map((p) => {
+      const b = p as { type?: string; text?: string; name?: string; content?: unknown };
+      if (b.type === 'text') return b.text ?? '';
+      if (b.type === 'image') return '[К сообщению прикреплено изображение]';
+      if (b.type === 'tool_use') return '[вызов ' + (b.name ?? '') + ']';
+      if (b.type === 'tool_result') {
+        return '[результат: ' + (typeof b.content === 'string' ? b.content : '').slice(0, 400) + ']';
+      }
+      return '';
+    })
+    .filter(Boolean)
+    .join(' ')
+    .trim();
+}
+
+export interface AgentNotifyPayload {
+  kind: 'call' | 'note';
+  text: string;
+  title?: string;
+}
+
+/** Идёт голосовой звонок: ответы озвучиваются, значит стиль и род — под выбранный голос. */
+let voiceCallActive = false;
+export function setVoiceCallActive(on: boolean): void {
+  voiceCallActive = on;
+}
+function callHint(tools = true): string {
+  return voiceCallActive ? callVoiceHint(tools) : '';
+}
+
+export interface AgentRunOptions {
+  messages: AgentMessage[];
+  model: string;
+  doc: Document;
+  /** Сколько агентов и какие роли. По умолчанию один дизайнер. */
+  personas?: Persona[];
+  onDelta?: (agent: string, text: string) => void;
+  onReasoning?: (agent: string, text: string) => void;
+  onTool?: (agent: string, step: AgentStep, doc: Document) => void;
+  /** Модель перед вызовом инструментов сказала короткую фразу — что делает между шагами. */
+  onTurnText?: (agent: string, text: string) => void;
+  /** Сигнал остановки — агент прерывает работу на текущем шаге. */
+  /** Агент закончил свою часть работы. */
+  onAgentDone?: (agent: string) => void;
+  /** Сообщение о сбое протокола — показываем пользователю. */
+  onIssue?: (text: string) => void;
+  /** Тихая пометка агента в ленте (например, история сжата под контекст). */
+  onNotice?: (agent: string, text: string) => void;
+  /** Актуальная доска — чтобы параллельные агенты не затирали друг друга. */
+  getDoc?: () => Document;
+  /** Снимок доски для агента (PNG data URL). */
+  captureShot?: (region?: { x: number; y: number; w: number; h: number }) => Promise<string | null>;
+  /** Агент сделал снимок — покажем его в чате. */
+  onImage?: (agent: string, dataUrl: string) => void;
+  /** Агент показал фото или файл (инструмент show) — карточка в чате. */
+  onShow?: (agent: string, item: ShownFile) => void;
+  /** Агент позвал пользователя (инструмент notify): звонок или уведомление в браузере. */
+  onNotify?: (agent: string, payload: AgentNotifyPayload) => void;
+  shouldStop?: () => boolean;
+  /** Отмена текущего запроса к модели (кнопка «Остановить», «Выполнить сейчас»). */
+  signal?: AbortSignal;
+  /** Ожидание снятия паузы перед следующим шагом. */
+  waitResume?: () => Promise<void>;
+  /** Форум и свои инструменты: что агенту видно перед задачей. */
+  /** Сила мышления модели: минимальная — по умолчанию. */
+  reasoning?: ReasoningLevel;
+  maxSteps?: number;
+  /** Не сворачивать короткие реплики («Привет…») в болтовню без инструментов. */
+  noChitChat?: boolean;
+  /** Мультитаск: основной агент держит окно 80k и может запускать сабагентов (окно 200k). */
+  multitask?: boolean;
+  /** Предел окна контекста в токенах (по умолчанию 200k). */
+  windowTokens?: number;
+  /** Это уже сабагент — вложенных сабагентов не запускает. */
+  isSubagent?: boolean;
+  /** Готовый системный промпт основного агента: сабагент повторяет тот же префикс ради кэша. */
+  systemOverride?: string;
+  /** Готовый набор схем инструментов основного агента. */
+  schemasOverride?: AgentToolSchema[];
+  /** Запуск сабагента (инструмент subagent): задача + роль → отчёт и обновлённый документ. */
+  runSubagent?: (task: string, role: string) => Promise<{ summary: string; doc?: Document }>;
+}
+
+/** Окно основного агента в режиме мультитаска (разговор) и окно сабагента. */
+export const MAIN_CONTEXT_TOKENS = 80000;
+export const SUBAGENT_CONTEXT_TOKENS = 200000;
+
+type AgentToolSchema = ReturnType<typeof agentToolSchemas>[number];
+
+
+/** Болтовня (привет, спасибо, вопрос) — рисуть нечего. */
+export function isChitChat(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  if (!t || t.length > 60) return false;
+  const GREETINGS = [
+    'привет',
+    'здоров',
+    'здравствуй',
+    'хай',
+    'hi',
+    'hello',
+    'hey',
+    'тест',
+    'test',
+    'ок',
+    'окей',
+    'okay',
+    'спасибо',
+    'thanks',
+    'спс',
+    'пока',
+    'bye',
+    'до свидания',
+    'помощь',
+    'help',
+    'понял'
+  ];
+  const first = t.split(/[\s,.!?,;:\u2014-]+/)[0];
+  return GREETINGS.includes(first);
+}
+
+/** Слова-реакции, из которых состоит короткая реплика-болтовня («Круто!», «Спасибо»). */
+const PHATIC_WORDS = new Set([
+  'круто', 'супер', 'классно', 'класс', 'отлично', 'здорово', 'вау', 'ого', 'ух', 'огонь', 'топ', 'бомба',
+  'идеально', 'прекрасно', 'замечательно', 'чудесно', 'красиво', 'молодец', 'молодцы', 'спасибо', 'спс',
+  'благодарю', 'приятно', 'нравится', 'понравилось', 'рад', 'рада', 'хорошо', 'ок', 'окей', 'ага', 'угу',
+  'ясно', 'понятно', 'понял', 'поняла', 'принято', 'ладно', 'хм', 'хех', 'ха', 'аха', 'ужас', 'плохо', 'не',
+  'нет', 'да', 'точно', 'верно', 'согласен', 'согласна', 'получилось', 'вышло', 'выглядит', 'очень', 'прям',
+  'реально', 'всё', 'все', 'так', 'держим', 'продолжай', 'тебе', 'вам', 'это', 'было', 'ты', 'вы', 'и', 'а'
+]);
+
+/**
+ * Короткая реплика-болтовня: приветствие, благодарность, оценка («Круто»), «ок».
+ * Такие ответы не требуют ни инструментов, ни состояния доски, ни инструкций —
+ * запрос уходит крошечным (только свежая переписка). Согласие («ок», «хорошо»)
+ * после вопроса-предложения считается командой действовать, а не болтовнёй.
+ */
+export function isSmallTalk(text: string, prevAssistant = ''): boolean {
+  const t = String(text ?? '').trim().toLowerCase();
+  if (!t || t.length > 40) return false;
+  const bare = t.replace(/[.!,…\s]+$/g, '');
+  const p = String(prevAssistant ?? '').trim().toLowerCase();
+  const actionPending = p.endsWith('?') || /начать|сделать|поправ|продолж|приступить|измен|замен|добав|убрать|согласен\?|делаем\?/.test(p.slice(-220));
+  if (isChitChat(t)) {
+    if (actionPending && /^(ок|окей|okay|ok|да|хорошо|давай|ага|угу|поехали|го)$/.test(bare)) return false;
+    return true;
+  }
+  if (actionPending && /^(да|ок|окей|хорошо|ага|угу)$/.test(bare)) return false;
+  const words = t.replace(/[^\p{L}\p{N}\s]+/gu, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length || words.length > 5) return false;
+  return words.every((w) => PHATIC_WORDS.has(w));
+}
+
+/** Факт о живых страницах: инструмент live и блок ```html в ответе. */
+const LIVE_PAGE_HINT =
+  '\nЖивые страницы в чате: инструмент live; страница показывается блоком ```html … ``` в ответе.';
+
+/** Простой ответ без инструментов — для болтовни. */
+async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
+  const last = opts.messages[opts.messages.length - 1];
+  const system = 'Ты помощник дизайнера в редакторе Project Tor.' + callHint(false);
+  // Только свежая переписка (для контекста реплики) — без инструментов, доски и инструкций.
+  const hist = opts.messages
+    .slice(-6)
+    .map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: plainContent(m.content).slice(0, 1200) }))
+    .filter((m) => m.content.trim());
+  const errors: string[] = [];
+  const aborted = () => !!opts.signal?.aborted;
+  const partial = (): AgentRunResult => ({
+    agents: [{ name: 'Дизайнер', text: '', steps: [] }],
+    doc: opts.doc,
+    fallback: null
+  });
+
+  // 0. мосты Antigravity и Zed — бесплатные квоты, ключ не нужен
+  if (isBridgeModel(opts.model)) {
+    try {
+      const reply = await api.directBridgeToolsChat(
+        [{ role: 'system', content: system }, ...hist],
+        opts.model,
+        [],
+        (d) => opts.onDelta?.('Дизайнер', d),
+        undefined,
+        { signal: opts.signal, agent: 'Дизайнер' }
+      );
+      return {
+        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply.text), steps: [] }],
+        doc: opts.doc,
+        fallback: null
+      };
+    } catch (err) {
+      if (aborted()) return partial();
+      errors.push('Мост: ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+  }
+
+  // 0.1 локальная модель — свой движок, ключ не нужен
+  if (isLocalModel(opts.model)) {
+    try {
+      const reply = await api.directLocalToolsChat(
+        [{ role: 'system', content: system }, ...hist],
+        opts.model,
+        [],
+        (d) => opts.onDelta?.('Дизайнер', d),
+        undefined,
+        { signal: opts.signal, agent: 'Дизайнер' }
+      );
+      return {
+        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply.text), steps: [] }],
+        doc: opts.doc,
+        fallback: null
+      };
+    } catch (err) {
+      if (aborted()) return partial();
+      errors.push('Локальная модель: ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+  }
+
+  // 1. Anthropic-совместимый эндпоинт MiniMax (без инструментов)
+  if (!opts.model.startsWith('pollinations/') && !isBridgeModel(opts.model)) {
+    try {
+      const reply = await api.directAnthropicChat(
+        hist,
+        system,
+        opts.model,
+        getLocalKey(),
+        [],
+        (d) => opts.onDelta?.('Дизайнер', d),
+        (r) => opts.onReasoning?.('Дизайнер', r),
+        { signal: opts.signal, agent: 'Дизайнер' }
+      );
+      return {
+        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply.text), steps: [] }],
+        doc: opts.doc,
+        fallback: null
+      };
+    } catch (err) {
+      if (aborted()) return partial();
+      errors.push('Anthropic: ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+  }
+
+  // 2. нативный эндпоинт MiniMax
+  if (!opts.model.startsWith('pollinations/') && !isBridgeModel(opts.model)) {
+    try {
+      const reply = await api.directMiniMaxChat(
+        [{ role: 'system', content: system }, ...hist],
+        opts.model,
+        getLocalKey(),
+        (d) => opts.onDelta?.('Дизайнер', d),
+        (r) => opts.onReasoning?.('Дизайнер', r),
+        { signal: opts.signal, agent: 'Дизайнер' }
+      );
+      return {
+        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply), steps: [] }],
+        doc: opts.doc,
+        fallback: null
+      };
+    } catch (err) {
+      if (aborted()) return partial();
+      errors.push('МиниMax: ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+  }
+
+  // 3. бесплатная модель
+  try {
+    const text = await api.directPollinationsChat(
+      [{ role: 'system', content: system }, ...hist],
+      'pollinations/openai-fast',
+      (d) => opts.onDelta?.('Дизайнер', d),
+      { signal: opts.signal, agent: 'Дизайнер' }
+    );
+    return {
+      agents: [{ name: 'Дизайнер', text: stripToolBlocks(text), steps: [] }],
+      doc: opts.doc,
+      fallback: null
+    };
+  } catch (err) {
+    if (aborted()) return partial();
+    errors.push('Pollinations: ' + ((err as Error)?.message ?? 'ошибка'));
+    throw new Error(errors.join(' → '));
+  }
+}
+
+async function callModel(
+  messages: { role: string; content: string }[],
+  model: string,
+  onDelta?: (t: string) => void,
+  onReasoning?: (t: string) => void,
+  reasoning?: ReasoningLevel,
+  signal?: AbortSignal,
+  agent?: string
+): Promise<string> {
+  if (isLocalModel(model)) {
+    const reply = await api.directLocalToolsChat(messages, model, [], onDelta, onReasoning, { signal, agent });
+    return reply.text;
+  }
+  if (isBridgeModel(model)) {
+    const reply = await api.directBridgeToolsChat(messages, model, [], onDelta, onReasoning, { signal, agent });
+    return reply.text;
+  }
+  if (model.startsWith('pollinations/')) {
+    return api.directPollinationsChat(messages, model, (d) => onDelta?.(d), { signal, agent });
+  }
+  const key = getLocalKey();
+  return api.directMiniMaxChat(
+    messages,
+    model,
+    key,
+    (d) => onDelta?.(d),
+    (r) => onReasoning?.(r),
+    { reasoning, signal, agent }
+  );
+}
+
+/** Системная подсказка мини-чата: агент с инструментами, но без холста редактора. */
+const MINI_AGENT_SYSTEM =
+  'Ты — агент Project Tor в мини-чате: окно поверх всех программ, доски редактора здесь нет — макеты и холст не рисуй,' +
+  ' не вызывай инструменты листа и кода (code, html, css, part, add_frame и подобные).' +
+  ' Зато у тебя есть компьютер пользователя и рабочие инструменты: computer — снимок экрана, мышь, клавиатура,' +
+  ' быстрый запуск программ (launch: «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само),' +
+  ' поиск установленных программ (apps), список окон и терминал (exec); replay — реплеи, сохранённые сценарии типовых' +
+  ' задач компьютера (список шагов; выполняются быстро без тебя, а итог сверяется по снимку экрана с целью реплея);' +
+  ' github — GitHub пользователя (профиль, репозитории, issues, pull request, коммиты, файлы, поиск, уведомления),' +
+  ' а если он не подключён — скажи открыть Настройки → GitHub и подключить аккаунт;' +
+  ' hosting — хостинг пользователя (SSH/SFTP: команды на сервере, файлы и выкладка папки сайта; ISPmanager: сайты и базы данных;' +
+  ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Настройки → Хостинг, выбрать платформу и авторизоваться;' +
+  ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Настройки → Телеграм и войти по api_id и api_hash с my.telegram.org;' +
+  ' sandbox — изолированная песочница агента: своя рабочая папка на сервере и команды только внутри неё, без доступа к системе и секретам (файлы, поиск, скрипты, тесты); сам пиши туда код и запускай, если нужно что-то проверить или посчитать;' +
+  ' planner — календарь и список дел пользователя (Настройки → Календарь и дела): сам записывай события и задачи, отмечай сделанное и смотри повестку;' +
+  ' schedule — отложенные задания агента: по расписанию Project Tor запускает тебя с заданием (один раз, каждый день или с интервалом) и присылает итог пользователю;' +
+  ' dev — файлы, поиск по коду, терминал и команды, тесты, git, сборка;' +
+  ' browser — открыть сайт, консоль и логи страницы, ошибки JS, DOM, клики и eval; live — живые страницы;' +
+  ' search — поиск по памяти, библиотеке, навыкам и проектам; web_search — быстрый поиск в интернете (факты, новости, сайты, статьи);' +
+  ' read_page — прочитать найденную страницу целиком; weather — погода в городе на дни вперёд; notify — позвать пользователя звонком или уведомлением;' +
+  ' show — показать пользователю отчёт, страницу, картинку или файл: действие page (html в content) открывает страницу, а window:true — снимок, картинку или файл в отдельном окне рядом с мини-чатом, его видно даже во время звонка; отчёты и собранные html-страницы показывай так, а не просто текстом;' +
+  ' subagent — запустить сабагента для крупной отдельной задачи; forum и заметки — форум и память;' +
+  ' app — само приложение Project Tor через его ядро: экран и кнопки (screen), нажатия (click), ввод в поля (fill),' +
+  ' переходы по разделам (nav) и проекты (projects: list, current, get, open, create, rename, duplicate, delete).' +
+  ' Если просят посмотреть на экран, сделать скриншот, нажать, напечатать, открыть программу, выполнить команду в терминале' +
+  ' или запустить сабагента — сразу делай это инструментом, не переспрашивай, а потом коротко скажи, что сделал.' +
+  ' Повторяющиеся задачи на компьютере («каждое утро открыть почту и проверить…», «включи музыку и рабочий чат») сохраняй' +
+  ' реплеем (replay save: name, goal, steps) и в следующий раз запускай его (replay run), а не делай шаги заново; после run' +
+  ' внимательно сверь приложенный снимок экрана с целью реплея, честно скажи, получилось ли, и если нет — поправь шаги и сохрани.' +
+  ' А если просят открыть, создать или переименовать проект, перейти в раздел приложения или нажать кнопку в самом' +
+  ' Project Tor (настройки, проекты, библиотека, хранилище, форум) — делай это инструментом app, а не компьютером.' +
+  ' Когда спрашивают о свежих событиях, ценах, курсах, погоде или фактах, которых не знаешь наверняка, — сначала ищи' +
+  ' (web_search / weather / read_page), а не отвечай по памяти. В ответе коротко ссылайся на источник: название и ссылка.' +
+  ' Если поиск не дал результатов — честно скажи это и предложи другой запрос, не выдумывай ссылки и факты.' +
+  ' После каждого вызова инструмента проверяй его результат: если инструмент вернул ошибку или пустой ответ,' +
+  ' не говори «готово», а честно скажи, что не вышло, и попробуй другой способ.';
+
+/** Что доступно мини-чату: всё, что не требует доски и редактора. */
+const MINI_AGENT_TOOLS = new Set([
+  'computer',
+  'dev',
+  'browser',
+  'live',
+  'search',
+  'replay',
+  'github',
+  'hosting',
+  'telegram',
+  'sandbox',
+  'planner',
+  'schedule',
+  'web_search',
+  'weather',
+  'read_page',
+  'show',
+  'notify',
+  'subagent',
+  'forum',
+  'write_note',
+  'list_notes'
+]);
+
+export interface MiniAgentHooks {
+  onDelta?: (text: string) => void;
+  onStep?: (step: AgentStep) => void;
+  /** Короткая фраза агента перед вызовом инструмента — озвучиваем её между шагами. */
+  onTurnText?: (text: string) => void;
+  onNotice?: (text: string) => void;
+  onShow?: (item: ShownFile) => void;
+  onImage?: (dataUrl: string) => void;
+  onNotify?: (payload: AgentNotifyPayload) => void;
+  onIssue?: (text: string) => void;
+  signal?: AbortSignal;
+  multitask?: boolean;
+  reasoning?: ReasoningLevel;
+  /** Голосовой звонок из мини-чата: короткие разговорные ответы и подсказка про компьютер. */
+  call?: boolean;
+}
+
+export interface MiniAgentResult {
+  text: string;
+  steps: AgentStep[];
+  fallback?: string | null;
+}
+
+/**
+ * Мгновенное открытие программ без круга к модели: «открой хром», «запусти
+ * калькулятор», «открой ютуб». Компьютер сам находит программу по названию,
+ * понимает синонимы и ссылки. Если не уверен (несколько похожих или компьютер
+ * не на связи) — возвращаем null, и дальше отвечает обычный агент.
+ */
+const QUICK_OPEN_RE =
+  /^(?:плиз\s+|пожалуйста\s+|may\s+)?(?:открой(?:те)?|открыть|запусти(?:те)?|запустить|включи(?:те)?|вруби|стартуй|open|start|launch|run)\s+(.+)$/i;
+const QUICK_OPEN_SKIP_RE =
+  /проект|доск|лист|холст|вкладк|форум|библиотек|хранилищ|настройк[иа] приложен|истори|сесси|мини-?чат|редактор|репл|сценар|github|гитхаб|\bissue|issues|репозитор|пулл|pull request|\bpr\b|коммит|хостинг|\bssh\b|sftp|cloudflare|клаудфлейр|телеграм|\btelegram\b|песочниц|sandbox|календар|\bplanner\b|расписан|отложенн|напомин|\bschedule\b|список дел|сделать на завтра/i;
+
+function quickOpenTarget(text: string): string | null {
+  const raw = String(text ?? '').trim();
+  if (raw.length > 80 || /[\n?]/.test(raw)) return null;
+  const m = raw.match(QUICK_OPEN_RE);
+  if (!m) return null;
+  const target = m[1]
+    .replace(/\s+(?:пожалуйста|плиз|пж)$/i, '')
+    .replace(/[.!?,;:]+$/g, '')
+    .trim();
+  if (target.length < 2 || QUICK_OPEN_SKIP_RE.test(target)) return null;
+  return target;
+}
+
+async function quickOpen(text: string, hooks: MiniAgentHooks): Promise<MiniAgentResult | null> {
+  const target = quickOpenTarget(text);
+  if (!target) return null;
+  const out = await runComputerAction({ action: 'launch', app: target });
+  const ambiguous = !!(out.candidates && out.candidates.length && !out.opened);
+  if (!out.opened && !ambiguous) return null;
+  const step: AgentStep = { tool: 'computer', args: { action: 'launch', app: target }, summary: out.summary };
+  hooks.onStep?.(step);
+  hooks.onDelta?.(out.summary);
+  return { text: out.summary, steps: [step], fallback: null };
+}
+
+/**
+ * Ответ мини-чата (окно поверх всех программ): полноценный агент с инструментами —
+ * компьютер, терминал и файлы, браузер и консоль, сабагенты, уведомления. Холст
+ * редактора мини-чату не виден, поэтому инструменты доски и кода ему не выдаются.
+ */
+export async function miniAgentReply(
+  messages: { role: string; content: string }[],
+  model: string,
+  hooks: MiniAgentHooks = {}
+): Promise<MiniAgentResult> {
+  const history: AgentMessage[] = messages
+    .filter((m) => m.role === 'user' || m.role === 'assistant')
+    .map((m): AgentMessage => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }));
+  // Быстрый путь: «открой хром» открывается сразу, без запроса к модели.
+  const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
+  const quick = lastUserText ? await quickOpen(String(lastUserText), hooks) : null;
+  if (quick) return quick;
+  const multitask = hooks.multitask !== false;
+  const schemas = [
+    ...agentToolSchemas(multitask)
+      .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
+      .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46) : s)),
+    compactSchema(APP_TOOL_SCHEMA, 580, 68)
+  ];
+  const systemText = MINI_AGENT_SYSTEM + (hooks.call ? callVoiceHint(true) : '');
+  const res = await runAgent({
+    messages: history,
+    model,
+    doc: { version: 1, size: { w: 1200, h: 800 }, background: '#FFFFFF', nodes: [] },
+    personas: [PERSONAS[0]],
+    multitask,
+    reasoning: hooks.reasoning ?? 'minimal',
+    maxSteps: hooks.call ? 24 : 48,
+    noChitChat: true,
+    signal: hooks.signal,
+    systemOverride: systemText,
+    schemasOverride: schemas,
+    onDelta: (_agent, text) => hooks.onDelta?.(text),
+    onTool: (_agent, step) => hooks.onStep?.(step),
+    onTurnText: (_agent, text) => hooks.onTurnText?.(text),
+    onNotice: (_agent, text) => hooks.onNotice?.(text),
+    onShow: (_agent, item) => hooks.onShow?.(item),
+    onImage: (_agent, url) => hooks.onImage?.(url),
+    onNotify: (_agent, payload) => hooks.onNotify?.(payload),
+    onIssue: (text) => hooks.onIssue?.(text)
+  });
+  const text = res.agents
+    .map((a) => (a.text || '').trim())
+    .filter(Boolean)
+    .join('\n\n')
+    .trim();
+  const steps = res.agents.flatMap((a) => a.steps);
+  return { text, steps, fallback: res.fallback };
+}
+
+/** Общая доска команды: правки разных агентов встают в очередь, а не затирают друг друга. */
+interface SwarmBoard {
+  read(): Document;
+  set(doc: Document): void;
+  /** Выполнить шаг под мьютексом: LLM-вызовы идут параллельно, правки — по очереди. */
+  lock<T>(fn: () => Promise<T>): Promise<T>;
+}
+
+/**
+ * Один вызов инструмента: применяет его к актуальной доске и сообщает панели.
+ * В команде шаги разных агентов встают в очередь (board.lock): каждый видит свежую доску.
+ */
+async function runToolStep(
+  board: SwarmBoard | undefined,
+  doc: Document,
+  persona: Persona,
+  name: string,
+  args: Record<string, unknown>,
+  opts: Pick<AgentRunOptions, 'model' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent'>,
+  steps: AgentStep[],
+  autoLayout: boolean,
+  stepArgs: Record<string, unknown> = args,
+  summaryText?: string
+): Promise<{ doc: Document; summary: string; target?: { x: number; y: number }; image?: string }> {
+  const exec = async () => {
+    const base = board ? board.read() : doc;
+    const applied = await applyCall(base, name, args, persona, opts.model, board ? () => base : opts.getDoc, {
+      onShow: opts.onShow ? (item) => opts.onShow!(persona.name, item) : undefined,
+      captureShot: opts.captureShot,
+      onNotify: opts.onNotify ? (payload) => opts.onNotify!(persona.name, payload) : undefined,
+      subagent: opts.runSubagent
+    });
+    const nextDoc = autoLayout ? applyAutoLayout(applied.doc) : applied.doc;
+    const summary = capToolSummary(summaryText ?? applied.summary);
+    const st: AgentStep = { tool: name, args: stepArgs, summary, target: applied.target };
+    steps.push(st);
+    if (board) board.set(nextDoc);
+    opts.onTool?.(persona.name, st, nextDoc);
+    if (board) {
+      // редактор после commit нормализует документ — берём его, чтобы все агенты видели одно и то же
+      const synced = opts.getDoc?.();
+      if (synced) board.set(synced);
+    }
+    return { doc: nextDoc, summary, target: applied.target, ...(applied.image ? { image: applied.image } : {}) };
+  };
+  return board ? board.lock(exec) : exec();
+}
+
+
+/** Сколько символов результата инструмента максимум уходит в модель (дальше — с пометкой). */
+const TOOL_RESULT_CHAR_LIMIT = 14000;
+
+/** Аргументы вызова инструмента в истории: длинные строки ужимаем сразу при записи шага,
+ *  а не задним числом. Прошлый шаг больше никогда не меняется — префикс запроса
+ *  совпадает с предыдущим, и провайдер отдаёт историю из кэша. */
+const CALL_ARG_STRING_MAX = 2000;
+function compactArgValue(v: unknown, max: number): unknown {
+  if (typeof v === 'string') {
+    return v.length > max ? v.slice(0, max) + '… (сокращено: было ' + v.length + ' симв.)' : v;
+  }
+  if (Array.isArray(v)) return v.map((x) => compactArgValue(x, max));
+  if (v && typeof v === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v as Record<string, unknown>)) out[k] = compactArgValue(val, max);
+    return out;
+  }
+  return v;
+}
+function compactCallArgs(input: Record<string, unknown>, max = CALL_ARG_STRING_MAX): Record<string, unknown> {
+  return compactArgValue(input ?? {}, max) as Record<string, unknown>;
+}
+
+/** Ограничивает большой ответ инструмента, чтобы он не раздувал следующие шаги. */
+function capToolSummary(s: string): string {
+  const text = String(s ?? '');
+  if (text.length <= TOOL_RESULT_CHAR_LIMIT) return text;
+  return text.slice(0, TOOL_RESULT_CHAR_LIMIT) + '\n… (сокращено: было ' + text.length + ' симв.)';
+}
+
+/** Роль агента. */
+const AGENT_ROLE =
+  'Ты агент-дизайнер в редакторе Project Tor.' +
+  ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
+  ' а повод сказать, что не вышло, и попробовать иначе.';
+
+/** Факты о среде: активный лист и инструменты, доступные в этом запросе. */
+function envFacts(doc: Document, toolNames: string[]): string {
+  const sheet = isCodeSheet(doc)
+    ? 'Активный лист: кодовый (HTML + CSS + JS, части страницы).'
+    : 'Активный лист: блоки.';
+  const tools = toolNames.length ? ' Доступные инструменты: ' + toolNames.join(', ') + '.' : '';
+  return '\n' + sheet + tools;
+}
+
+/** Текст всех реплик пользователя: набор инструментов должен зависеть от всего чата, а не от одной последней фразы. */
+function historyQueryOf(messages: AgentMessage[]): string {
+  return messages
+    .filter((m) => m.role === 'user')
+    // Служебные реплики с результатами инструментов — не запрос пользователя: их слова
+    // (из кода, ответов инструментов) не должны менять набор инструментов.
+    .filter((m) => typeof m.content === 'string' || !m.content.some((p) => (p as { type?: string }).type === 'tool_result'))
+    .map((m) => plainContent(m.content))
+    .join('\n');
+}
+
+/**
+ * Системная часть агента: роль, факты о листе и инструментах, подсказка о живых страницах.
+ * Одинакова на каждом шаге и на каждой реплике чата: провайдер кэширует запрос по префиксу
+ * (сначала инструменты, потом система, потом переписка), и любая правка в начале
+ * сбрасывает кэш для всей переписки.
+ */
+function systemPromptFor(persona: Persona, doc: Document, toolNames: string[], prevReport = '', localHint = ''): string {
+  return AGENT_ROLE + ' ' + persona.brief + envFacts(doc, toolNames) + LIVE_PAGE_HINT + prevReport + localHint + callHint();
+}
+
+/** Инструмент запуска сабагента: он получает контекст основного агента и своё окно 200k. */
+const SUBAGENT_TOOL_SCHEMA: ToolSchema = {
+  name: 'subagent',
+  description:
+    'Запустить сабагента: он получит твой контекст и задачу, поработает в отдельном окне 200k и вернёт отчёт. ' +
+    'Бери, когда задача крупная и отдельная (изучить, написать, проверить) — свой контекст не засоряется.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      task: { type: 'string', description: 'Задача сабагенту: что сделать и что вернуть в отчёте.' },
+      role: { type: 'string', description: 'Кем быть: дизайнер, копирайтер, инженер, критик.' }
+    },
+    required: ['task']
+  }
+};
+
+/** Все схемы инструментов агента (до отбора под задачу). */
+function agentToolSchemas(includeSubagent = true) {
+  return [
+    ...toolSchemasCompact(160, 36),
+    ...customSchemas().map((s) => compactSchema(s, 160, 36)),
+    compactSchema(LIVE_TOOL_SCHEMA, 160, 36),
+    compactSchema(BROWSER_TOOL_SCHEMA, 160, 36),
+    compactSchema(KIT_TOOL_SCHEMA, 200, 26),
+    compactSchema(DEV_TOOL_SCHEMA, 160, 36),
+    compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46),
+    compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
+    compactSchema(GITHUB_TOOL_SCHEMA, 460, 46),
+    compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
+    compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
+    compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
+    compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
+    compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
+    compactSchema(WEB_SEARCH_TOOL_SCHEMA, 300, 44),
+    compactSchema(WEATHER_TOOL_SCHEMA, 200, 36),
+    ...(includeSubagent ? [compactSchema(SUBAGENT_TOOL_SCHEMA, 200, 56)] : [])
+  ];
+}
+
+/**
+ * Инструменты, которые у агента есть всегда. Остальные схемы подбираются под задачу:
+ * полный список из 80+ инструментов занимает ~14 тыс. токенов на каждом шаге.
+ */
+const AGENT_CORE_TOOLS = [
+  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify',
+  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'subagent'
+];
+
+/**
+ * Инструменты блоков и кита: нужны только на листе блоков. На кодовом листе
+ * они всё равно откажут, поэтому в запрос не попадают — агент не тратит шаги.
+ */
+const AGENT_BLOCK_TOOLS = new Set([
+  'add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout', 'kit', 'photo',
+  'read_canvas', 'list_nodes', 'get_node', 'view_node', 'inspect_node'
+]);
+
+/** Сколько токенов могут занимать схемы инструментов в запросе (ядро + нужные под задачу). */
+const AGENT_TOOLS_BUDGET = 3400;
+
+/**
+ * Какие ещё инструменты подключать к запросу по словам задачи: остальные
+ * (не из ядра) не уходят в запрос, пока о них не попросят делом.
+ */
+const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
+  [/блок|кит|kit|компонент|фрейм|секци|лендинг|подвал|баннер|карточк|галере|отзыв|тариф|меню|навбар|форм|график|таблиц|видео|3d|ar\b|шейдер|прокрутк|hero|navbar|footer|шапк|хедер|кнопк|попап|модал|слайдер|карусел|аккордеон|щит/i, ['kit', 'add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
+  [/жив(ая|ую|ый|ое|ые|ой)|страниц|сайт|демо|прототип|мини-?прилож|калькулятор|игр|html/i, ['live', 'browser']],
+  [/браузер|консол|логи|devtools|ошибк|ссылк|сайт/i, ['browser']],
+  [/\bdev\b|файл|репозитор|сервер|тест|git|сборк|запуст|деплой|npm|терминал|разработк/i, ['dev']],
+  [/скриншот|снимок экрана|экран|клик|мышк|мышь|блокнот|калькулятор|проводник|рабочий стол|курсор/i, ['computer']],
+  [/открой|открыть|запусти|запустить|включи|приложени|программу|ярлык|exe\b|браузер|ютуб|youtube|телеграм/i, ['computer']],
+  [/репл|сценар|макрос|однотипн|повторя|каждый (день|раз|утро|вечер)|автоматиз|запомни как/i, ['replay', 'computer']],
+  [/github|гитхаб|репозитор|\bissues?\b|\bpr\b|пулл|pull request|коммит|\bstars?\b|форк|мерж|git push/i, ['github']],
+  [/хостинг|\bssh\b|sftp|ispmanager|хостера?|днс|\bdns\b|поддомен|выложи|залей|опубликуй|vps|облачн\w* сервер|файл\w* на сервер|сайт на хостинг|cloudflare|клаудфлейр|оранжев\w* облак|очист\w* кэш|кэш cloudflare/i, ['hosting']],
+  [/телеграм|\btelegram\b|\bтг\b|в телегу|непрочитанн|перешл[иё]|сообщени\w* в чат/i, ['telegram']],
+  [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
+  [/календар|\bplanner\b|список дел|дела на|добавь дело|задач[аи] на|событи|встреч|напомин|\bschedule\b|расписан|отложенн|каждый день|регулярн/i, ['planner', 'schedule']],
+  [/seo|метатег|ключев|поисков|индексац/i, ['seo']],
+  [/покажи|показать|скриншот|экспорт|отч[её]т|страниц|html|в окн|окне/i, ['show']],
+  [/найди|поиск|истори|проект|открой/i, ['search', 'project', 'list_sheets', 'switch_sheet']],
+  [/интернет|новост|погод|курс|валют|что такое|кто такой|кто такая|сколько стоит|стать[яи]|википед|справк|событ|факт|поищи|загугл/i, ['web_search', 'read_page', 'weather']],
+  [/лист|страниц/i, ['list_sheets', 'switch_sheet']],
+  [/заметк|запомни/i, ['write_note', 'list_notes']],
+  [/слой|узел|элемент|доск|дерев/i, ['read_canvas', 'list_nodes', 'get_node', 'view_canvas', 'update_node', 'delete_node', 'apply_ops']],
+  [/удал|измен|подвин|передвин|раскладк|леяут|[фигур]|прямоугольник|стрелк|связ/i, ['add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
+  [/картинк|изображен|нарисуй|нарисовать|сгенерир|иллюстрац|обложк|flux/i, ['add_image', 'replace_image']],
+  [/фото|ретуш|фильтр|цветокор|удали фон/i, ['photo']],
+  [/плагин|скилл|агент|знани|форум|запомни/i, ['plugin', 'skill', 'knowledge', 'forum', 'use_skill']]
+];
+
+/** Ядро инструментов + подобранные под задачу (по словам и подсказкам) в пределах бюджета. */
+function pickAgentSchemas<T extends FitToolLike>(
+  all: T[],
+  query: string,
+  withBlocks = true
+): T[] {
+  const core = new Set(AGENT_CORE_TOOLS);
+  const usable = withBlocks ? all : all.filter((s) => !AGENT_BLOCK_TOOLS.has(fitToolName(s)));
+  const names = new Set(usable.map((s) => fitToolName(s)));
+  const must = new Set<string>();
+  for (const n of core) if (names.has(n)) must.add(n);
+  // Голосовой звонок: терминал и управление компьютером доступны всегда, без особых слов.
+  if (voiceCallActive) {
+    if (names.has('computer')) must.add('computer');
+    if (names.has('dev')) must.add('dev');
+  }
+  for (const [re, list] of AGENT_TOOL_HINTS) {
+    if (!re.test(query)) continue;
+    for (const n of list) if (names.has(n)) must.add(n);
+  }
+  const essential = usable.filter((s) => must.has(fitToolName(s)));
+  const rest = usable.filter((s) => !must.has(fitToolName(s)));
+  const budget = Math.max(0, AGENT_TOOLS_BUDGET - estimateToolsTokens(essential));
+  // Добор до бюджета — по порядку схем, без опоры на слова запроса: иначе новая фраза
+  // пользователя меняла бы набор инструментов, а с ним и весь кэшируемый префикс запроса.
+  const picked = budget > 0 ? pickTools(rest, { query: '', budgetTokens: budget, essential: [], recent: [], onlyMatched: false }) : [];
+  const chosen = new Set<T>([...essential, ...picked]);
+  return usable.filter((s) => chosen.has(s));
+}
+
+/** Сколько узлов на активном листе (дерево блоков). */
+function countDocNodes(doc: Document): number {
+  let n = 0;
+  const walk = (arr: SceneNode[] | undefined): void => {
+    for (const x of arr ?? []) {
+      n++;
+      const kids = (x as { children?: SceneNode[] }).children;
+      if (Array.isArray(kids)) walk(kids);
+    }
+  };
+  walk(doc?.nodes);
+  return n;
+}
+
+/**
+ * Нужны ли блочные инструменты. По умолчанию макет — код листа, поэтому на кодовом
+ * и пустом листе блоки скрыты; они возвращаются, если на листе уже есть блоки
+ * или пользователь прямо просит блоки/кит.
+ */
+function wantsBlockTools(doc: Document, query: string): boolean {
+  const wantsKit = /кит\b|kit\b|компонент|фрейм|add_frame|apply_ops/i.test(query);
+  // На кодовом листе блоки подключаем только по явной просьбе работать блоками:
+  // слово «блок» в обычной правке («в блоке галереи…») не повод показывать read_canvas.
+  if (isCodeSheet(doc)) return wantsKit || /блоками|на блок|режим блок|code clear|выйти из кода|без кода/i.test(query);
+  return wantsKit || /блок/i.test(query) || countDocNodes(doc) > 0;
+}
+
+/**
+ * Один агент работает с доской через инструменты: читает результат вызова,
+ * применяет его к документу и продолжает — пока не закончит.
+ */
+async function runOne(
+  persona: Persona,
+  opts: AgentRunOptions,
+  startDoc: Document,
+  maxSteps: number,
+  prev: { name: string; text: string; steps: number }[],
+  board?: SwarmBoard
+): Promise<{ name: string; text: string; steps: AgentStep[]; doc: Document }> {
+  const steps: AgentStep[] = [];
+  let doc = startDoc;
+  let text = '';
+  let lastRaw = '';
+  let lastSignature = '';
+  let repeatCount = 0;
+  // Локальная модель: окно знаем с сервера — под него ужимаем контекст доски и историю.
+  const win = isLocalModel(opts.model) ? await localContextWindow(opts.model) : 0;
+  const nodesCap = win ? ctxNodesCap(win) : 160;
+  // если движок всё же не принял запрос (окно меньше, чем мы думали) — ужимаем и повторяем
+  let packCtx = win;
+  const taskQuery = historyQueryOf(opts.messages);
+
+  const prevReport = prev.length
+    ? '\n\nУже сделали другие агенты:\n' +
+      prev
+        .map((p) => '- ' + p.name + ': ' + (p.text ? p.text.slice(0, 300) : 'выполнил ' + p.steps + ' правок'))
+        .join('\n')
+    : '';
+
+  const localHint = isLocalModel(opts.model)
+    ? '\nВызов инструмента (JSON): {"tool":"имя","args":{...}} — можно блоком tool.'
+    : '';
+  const windowTokens = opts.windowTokens ?? CONTEXT_WINDOW_TOKENS;
+  const runSchemas =
+    opts.schemasOverride ??
+    pickAgentSchemas(
+      agentToolSchemas(!opts.isSubagent && opts.multitask !== false),
+      taskQuery,
+      wantsBlockTools(doc, taskQuery)
+    );
+  const toolNames = runSchemas.map((s) => fitToolName(s));
+  // Система одна на весь чат и на все шаги запуска: префикс запроса кэшируется провайдером.
+  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames, prevReport, localHint);
+  const convo: { role: string; content: string }[] = [
+    { role: 'system', content: systemText },
+    ...opts.messages.map((m) => ({ role: m.role, content: plainContent(m.content) }))
+  ];
+
+  for (let step = 0; step < maxSteps; step++) {
+    if (opts.shouldStop?.()) break;
+    await opts.waitResume?.();
+    if (opts.shouldStop?.()) break;
+    if (board) doc = board.read();
+    // Окно контекста: приблизились к пределу — старая половина переписки отбрасывается.
+    const fit = fitContextWindow(convo.slice(1), { system: String(convo[0]?.content ?? ''), maxTokens: windowTokens });
+    if (fit.trimmed) {
+      convo.splice(1, convo.length - 1, ...fit.messages);
+      opts.onNotice?.(
+        persona.name,
+        'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: убрана старая половина переписки (' + fit.dropped + ' сообщ.), окно сдвинуто.'
+      );
+    }
+    if (win) {
+      // История длиннее окна — сжимаем её в сводку и подрезаем хвосты.
+      const packed = await packContext({
+        ctx: packCtx,
+        messages: convo,
+        tools: [],
+        query: taskQuery,
+        model: opts.model,
+        signal: opts.signal,
+        onNotice: opts.onNotice ? (t) => opts.onNotice!(persona.name, t) : undefined
+      });
+      if (packed.changed) {
+        const flat = packed.messages.map((m) => ({
+          role: m.role,
+          content: typeof m.content === 'string' ? m.content : plainContent(m.content as UserPart[])
+        }));
+        convo.splice(0, convo.length, ...flat);
+      }
+    }
+    // Шаблоны слабых моделей требуют ровно одно системное сообщение в начале.
+    if (isLocalModel(opts.model)) convo.splice(0, convo.length, ...normalizeLocalMessages(convo));
+    let raw = '';
+    let thinking = '';
+    try {
+      raw = await callModel(
+        convo,
+        opts.model,
+        (d) => opts.onDelta?.(persona.name, d),
+        (r) => {
+          thinking += r;
+          opts.onReasoning?.(persona.name, r);
+        },
+        opts.reasoning,
+        opts.signal,
+        persona.name
+      );
+    } catch (err) {
+      if (opts.shouldStop?.() || opts.signal?.aborted) break;
+      if (isLocalModel(opts.model) && packCtx > 2048 && isContextOverflowError(err)) {
+        packCtx = Math.max(2048, Math.floor(packCtx * 0.7));
+        continue;
+      }
+      if (opts.model.startsWith('pollinations/') && step === 0) {
+        try {
+          raw = await callModel(
+            convo,
+            'pollinations/openai-fast',
+            (d) => opts.onDelta?.(persona.name, d),
+            (r) => opts.onReasoning?.(persona.name, r),
+            opts.reasoning,
+            opts.signal,
+            persona.name
+          );
+        } catch {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+    if (opts.shouldStop?.() || opts.signal?.aborted) break;
+    lastRaw = raw;
+
+    let calls = parseToolCalls(raw);
+    if (!calls.length && thinking) calls = parseToolCalls(thinking);
+    if (!calls.length) {
+      const legacy = parseLegacyOps(raw);
+      if (legacy.length) {
+        for (const op of legacy) {
+          const applyLegacy = async (): Promise<Document> => {
+            const base = board ? board.read() : doc;
+            const nextDoc = applyOps(base, [op]);
+            const st: AgentStep = { tool: op.op, args: {}, summary: describeLegacy(op) };
+            steps.push(st);
+            if (board) board.set(nextDoc);
+            opts.onTool?.(persona.name, st, nextDoc);
+            return nextDoc;
+          };
+          doc = board ? await board.lock(applyLegacy) : await applyLegacy();
+        }
+        convo.push({ role: 'assistant', content: raw });
+        convo.push({
+          role: 'user',
+          content:
+            'Операции применены. Состояние доски обновлено (см. системное сообщение).' +
+            '\n\nПродолжай: следующий вызов инструмента или короткий итог.'
+        });
+        continue;
+      }
+      text = stripToolBlocks(raw);
+      if (!text && raw.trim()) {
+        text = 'Не удалось разобрать ответ модели — попробуй переформулировать задачу или выбрать модель посильнее.';
+      }
+      break;
+    }
+
+    const signature = calls.map((c) => c.tool + ':' + JSON.stringify(c.args)).join('|');
+    const repeats = signature === lastSignature ? repeatCount + 1 : 0;
+    lastSignature = signature;
+    repeatCount = repeats;
+    // Третий раз подряд тот же вызов — выходим: слабая модель иначе крутит
+    // один шаг до maxSteps («Продолжай…» без конца), а макет не меняется.
+    if (repeats >= 2) {
+      const visible = stripToolBlocks(raw);
+      text =
+        visible ||
+        'Модель повторяет один и тот же вызов без изменений — остановился, чтобы не зациклиться. Попробуй переформулировать задачу.';
+      break;
+    }
+
+    const results: string[] = [];
+    for (const call of calls) {
+      const withAgent =
+        call.tool === 'write_note' && !call.args.agent
+          ? { ...call, args: { agent: persona.name, ...call.args } }
+          : call;
+      const shotNote =
+        'В этом режиме картинку показать нельзя. Структуру смотри через read_canvas / view_canvas / get_node, а макет оценивай через render_preview (map/outline/text/sizes) и inspect_layout.';
+      const applied = await runToolStep(
+        board,
+        doc,
+        persona,
+        withAgent.tool,
+        withAgent.args,
+        opts,
+        steps,
+        !!board,
+        call.args,
+        withAgent.tool === 'take_screenshot' ? shotNote : undefined
+      );
+      doc = applied.doc;
+      results.push(call.tool + ' → ' + applied.summary);
+    }
+
+    convo.push({ role: 'assistant', content: raw });
+    convo.push({
+      role: 'user',
+      content:
+        'Результаты вызовов:\n' +
+        results.join('\n') +
+        '\n\nСостояние доски обновлено (см. системное сообщение).' +
+        '\n\nПродолжай работу: следующий вызов инструмента или короткий итог без JSON.' +
+        (repeats >= 1
+          ? '\n\nВнимание: ты уже вызывал это с теми же аргументами. Результат выше — не повторяй вызов, измени аргументы или закончи работу коротким итогом.'
+          : '')
+    });
+  }
+
+  // Цикл упёрся в лимит шагов без итоговой реплики — покажем последний ответ модели.
+  if (!text && lastRaw) text = stripToolBlocks(lastRaw);
+  return { name: persona.name, text, steps, doc };
+}
+
+/** Что нужно инструменту show от интерфейса: отдать вложение в чат и снять лист. */
+interface ShowHooks {
+  onShow?: (item: ShownFile) => void;
+  captureShot?: AgentRunOptions['captureShot'];
+  onNotify?: (payload: AgentNotifyPayload) => void;
+  subagent?: AgentRunOptions['runSubagent'];
+}
+
+/**
+ * Инструмент show: агент показывает пользователю фото или файл прямо в чате.
+ * screenshot — снимок листа; image — картинка узла; file — файл проекта или
+ * новый текст; export — выгрузка листа (html, svg, png).
+ */
+async function runShowAction(
+  doc: Document,
+  input: Record<string, unknown>,
+  hooks?: ShowHooks
+): Promise<{ summary: string }> {
+  const action = String(input.action ?? 'screenshot').trim().toLowerCase();
+  const caption = String(input.caption ?? '').trim().slice(0, 200);
+  const cap = (c: string): { caption?: string } => (c ? { caption: c } : {});
+  const rawWin = input.window;
+  const win = rawWin === true || rawWin === 1 || /^(1|true|yes|да|окно)$/i.test(String(rawWin ?? '').trim());
+  const put = (item: ShownFile): void => {
+    hooks?.onShow?.(win ? { ...item, win: true } : item);
+  };
+  const where = win ? ' в отдельном окне.' : '';
+  if (action === 'page' || action === 'report' || action === 'html') {
+    // Готовая html-страница или отчёт: всегда открывается страницей в отдельном окне.
+    let html = typeof input.content === 'string' ? input.content : '';
+    if (!html.trim()) {
+      const path = wsNormPath(String(input.path ?? ''));
+      const entry = path && /\.html?$/i.test(path) ? useDevStudio.getState().project.entries[path] : undefined;
+      if (entry && entry.kind === 'file') html = entry.content;
+    }
+    if (!html.trim()) {
+      return { summary: 'Пустая страница: передай html в content или path html-файла проекта.' };
+    }
+    if (html.length > 400000) return { summary: 'Страница больше 400 000 знаков — сократи html.' };
+    const base = storageFileName(input.name ? String(input.name) : 'report.html', 'report.html');
+    const name = /\.html?$/i.test(base) ? base : base + '.html';
+    const item = shownTextFile(name, html, caption || undefined);
+    hooks?.onShow?.({ ...item, page: html, win: true });
+    return { summary: 'Страница ' + name + ' открыта у пользователя в отдельном окне.' };
+  }
+  if (action === 'screenshot' || action === 'shot' || action === 'screen') {
+    if (!hooks?.captureShot) return { summary: 'Снимок показать не вышло: захват листа недоступен.' };
+    const shot = await hooks.captureShot(shotRegion(input));
+    if (!shot) return { summary: 'Снимок не получился — лист пуст или захват не сработал.' };
+    const name = storageFileName(input.name ? String(input.name) : 'Снимок листа.png', 'Снимок листа.png');
+    put({ kind: 'image', name, mime: 'image/png', url: shot, ...cap(caption || 'Снимок листа') });
+    return { summary: 'Снимок листа показан пользователю' + (where || ' в чате.') };
+  }
+  if (action === 'image' || action === 'photo') {
+    const id = String(input.id ?? input.node ?? '').trim();
+    const node = id ? findOnAnySheet(doc, id) : null;
+    const src = node ? (node as unknown as { src?: unknown }).src : undefined;
+    if (typeof src !== 'string' || !src) {
+      return { summary: 'Картинка не найдена: нужен id узла с картинкой (тип image) — посмотри read_canvas или list_nodes.' };
+    }
+    const inline = src.startsWith('data:') ? src : await toDataUrl(src);
+    const url = inline ?? src;
+    const mime = url.startsWith('data:')
+      ? url.slice(5, url.indexOf(';')) || 'image/png'
+      : showMime(String(input.name ?? 'image.png'));
+    const name = storageFileName(input.name ? String(input.name) : 'image.png', 'image.png');
+    put({ kind: 'image', name, mime, url, ...cap(caption) });
+    return {
+      summary:
+        'Картинка показана пользователю' + (where || ' в чате') + (name !== 'image.png' ? ' (' + name + ')' : '') + '.'
+    };
+  }
+  if (action === 'file') {
+    const content = input.content;
+    if (typeof content === 'string' && content.length) {
+      if (content.length > 200000) return { summary: 'Текст файла слишком большой для чата (больше 200 000 знаков) — сократи его.' };
+      const item = shownTextFile(input.name ? String(input.name) : 'file.txt', content, cap(caption).caption);
+      put(item);
+      return { summary: 'Файл ' + item.name + ' показан пользователю' + (where || ' в чате') + ' — его можно скачать.' };
+    }
+    const norm = wsNormPath(String(input.path ?? ''));
+    const entry = norm ? useDevStudio.getState().project.entries[norm] : undefined;
+    if (!norm || !entry || entry.kind !== 'file') {
+      return { summary: 'Файл не найден: укажи path файла проекта (например index.html) или name и content для нового текстового файла.' };
+    }
+    if (entry.content.length > 200000) {
+      return { summary: 'Файл ' + norm + ' слишком большой для чата — покажи фрагмент через name и content.' };
+    }
+    const item = shownTextFile(input.name ? String(input.name) : norm, entry.content, cap(caption).caption);
+    put(item);
+    return { summary: 'Файл проекта ' + norm + ' показан пользователю' + (where || ' в чате') + ' — его можно скачать.' };
+  }
+  if (action === 'export') {
+    const fmt = String(input.format ?? 'html').trim().toLowerCase().replace(/^\./, '');
+    if (fmt === 'png' || fmt === 'screenshot') {
+      if (!hooks?.captureShot) return { summary: 'PNG показать не вышло: захват листа недоступен.' };
+      const shot = await hooks.captureShot();
+      if (!shot) return { summary: 'Снимок не получился — лист пуст.' };
+      const name = storageFileName(input.name ? String(input.name) : 'design.png', 'design.png');
+      put({ kind: 'image', name, mime: 'image/png', url: shot, ...cap(caption || name) });
+      return { summary: 'PNG листа (' + name + ') показан пользователю' + (where || ' в чате.') };
+    }
+    const svg = fmt === 'svg';
+    const content = svg ? exportSvg(doc) : exportHtml(doc, { title: 'Project Tor' });
+    if (!content.trim()) return { summary: 'Выгрузка пустая — лист пуст.' };
+    const def = svg ? 'design.svg' : 'design.html';
+    const name = storageFileName(input.name ? String(input.name) : def, def);
+    const item = shownTextFile(name, content, cap(caption).caption);
+    put(item);
+    return { summary: 'Файл ' + item.name + ' (выгрузка листа) показан пользователю' + (where || ' в чате') + ' — его можно скачать.' };
+  }
+  return { summary: 'Неизвестное действие show: ' + action + '. Доступно: screenshot, image, file, export, page.' };
+}
+
+/** Применяет вызов инструмента: обычные операции, картинки и код. */
+async function applyCall(
+  doc: Document,
+  name: string,
+  input: Record<string, unknown>,
+  persona: Persona,
+  model: string,
+  getDoc?: () => Document,
+  hooks?: ShowHooks
+): Promise<{ doc: Document; summary: string; target?: { x: number; y: number }; nodeId?: string; image?: string }> {
+  // Считаем каждый вызов инструмента агента — для сводки на главной.
+  trackToolUse(name);
+  const base = getDoc ? getDoc() : doc;
+  // Сабагент: получает задачу от основного агента, работает в своём окне 200k.
+  if (name === 'subagent') {
+    const task = String(input?.task ?? '').trim();
+    if (!task) return { doc: base, summary: 'Сабагенту нужна задача: укажи task.' };
+    if (!hooks?.subagent) {
+      return { doc: base, summary: 'Сабагенты недоступны: мультитаск выключен или это уже сабагент.' };
+    }
+    const out = await hooks.subagent(task.slice(0, 6000), String(input?.role ?? '').slice(0, 80));
+    return { doc: out.doc ?? base, summary: out.summary };
+  }
+  // Свой инструмент движка: агент дописал его сам — выполняем его шаги.
+  const custom = findCustomTool(name);
+  if (custom) {
+    const out = await runCustomTool(custom, input ?? {}, async (toolName, toolArgs) => {
+      const r = await applyCall(base, toolName, toolArgs, persona, model);
+      return { doc: r.doc, summary: r.summary };
+    });
+    return {
+      doc: (out.doc as Document) ?? base,
+      summary: 'Инструмент ' + custom.name + ': ' + out.summary
+    };
+  }
+  // Поиск информации в интернете и погода.
+  if (name === 'web_search') {
+    const summary = await runWebSearch(input ?? {});
+    return { doc: base, summary };
+  }
+  if (name === 'weather') {
+    const summary = await runWeather(input ?? {});
+    return { doc: base, summary };
+  }
+  // Живые проекты (страницы из чата) — хранилище, оценки, форум.
+  if (name === 'live') {
+    const summary = await runLiveAction(String(input?.action ?? 'list'), input ?? {}, persona.name);
+    return { doc: base, summary };
+  }
+  // Дев-инструменты живой страницы: консоль, ошибки JS, DOM, клики, eval.
+  if (name === 'browser') {
+    const act = String(input?.action ?? 'logs').toLowerCase();
+    if (act === 'open') {
+      const res = await openSite(String(input?.url ?? ''), {
+        mode: input?.mode === 'direct' ? 'direct' : 'proxy'
+      });
+      return { doc: base, summary: res.summary };
+    }
+    const summary = await runBrowserAction(act, input ?? {});
+    return { doc: base, summary };
+  }
+  // Среда разработки: файлы проекта, история шагов, терминал, тесты, git.
+  if (name === 'dev') {
+    const summary = await runDevAction(input ?? {});
+    return { doc: base, summary };
+  }
+  // Приложение Project Tor: проекты и интерфейс основного окна через его ядро.
+  if (name === 'app') {
+    const out = await runAppAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Компьютер пользователя: экран, мышь и клавиатура, программы, окна, терминал.
+  if (name === 'computer') {
+    const out = await runComputerAction(input ?? {}, { onShow: hooks?.onShow });
+    return { doc: base, summary: out.summary, ...(out.image ? { image: out.image } : {}) };
+  }
+  // Реплеи компьютера: сохранённые сценарии типовых задач и их выполнение.
+  if (name === 'replay') {
+    const out = await runReplayAction(input ?? {}, { onShow: hooks?.onShow });
+    return { doc: base, summary: out.summary, ...(out.image ? { image: out.image } : {}) };
+  }
+  // GitHub пользователя: репозитории, issues, PR, файлы, поиск.
+  if (name === 'github') {
+    const out = await runGithubAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Хостинг пользователя: SSH-команды и файлы, выкладка сайта, ISPmanager, DNS Hoster.by.
+  if (name === 'hosting') {
+    const out = await runHostingAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Telegram пользователя: чаты, сообщения, поиск, отправка и вложения.
+  if (name === 'telegram') {
+    const out = await runTelegramAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Песочница агента: изолированная папка и команды только внутри неё.
+  if (name === 'sandbox') {
+    const out = await runSandboxAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Календарь и список дел пользователя.
+  if (name === 'planner') {
+    const out = await runPlannerAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Отложенные задания агента по расписанию.
+  if (name === 'schedule') {
+    const out = await runScheduleAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Компоненты макета: смысловые блоки, графики, таблицы, интерактив.
+  if (name === 'kit') {
+    const r = runKitAction(base, String(input?.action ?? 'list'), input ?? {});
+    return { doc: r.doc, summary: r.summary };
+  }
+  // Показать пользователю фото или файл прямо в чате.
+  if (name === 'show') {
+    const shown = await runShowAction(base, input ?? {}, hooks);
+    return { doc: base, summary: shown.summary };
+  }
+  const res = runTool(base, { tool: name, args: input });
+  // select_nodes отбрасывает несуществующие id — синхронизируем аргументы шага,
+  // чтобы панель выделила именно то, что реально нашлось.
+  if (res.selected) input.ids = res.selected;
+  let next = res.doc;
+  let summary = res.summary;
+
+  if (res.needsImage) {
+    try {
+      // Картинка — бесплатный Flux; размеры берём по форме узла (широкий/высокий/квадрат).
+      const target = next.nodes.find((n) => n.id === (res.nodeId ?? String(input.id ?? '')));
+      const ratio = target && target.w > 0 && target.h > 0
+        ? target.w / target.h >= 1.2
+          ? '16:9'
+          : target.w / target.h <= 0.83
+            ? '9:16'
+            : '1:1'
+        : '1:1';
+      const { url } = await api.aiImage(String(input.prompt ?? ''), ratio);
+      const id = res.nodeId ?? String(input.id ?? '');
+      // Ссылка на сгенерированную картинку подписана и живёт недолго:
+      // сохраняем её в документ как data URL, иначе через час фото
+      // перестанет открываться и обработка пикселей будет невозможна.
+      const inline = await toDataUrl(url);
+      const src = inline ?? url;
+      next = {
+        ...next,
+        nodes: next.nodes.map((n) =>
+          n.id === id ? ({ ...n, src } as unknown as typeof n) : n
+        )
+      };
+      summary =
+        summary +
+        ' Картинка готова (бесплатный Flux).' +
+        (inline ? ' Сохранена в документе.' : ' Ссылка временная — сохрани картинку в документ.');
+    } catch {
+      summary = summary + ' Картинку сгенерировать не удалось.';
+    }
+  }
+
+  if (res.codeImage) {
+    // Кодовый лист: Flux-ссылка постоянная, поэтому вставляем её прямо в код —
+    // в <img src> или url(...) нужной части (или в конец части для add_image).
+    const ci = res.codeImage;
+    const prompt = String(input.prompt ?? '').trim();
+    try {
+      const bw = Number(ci.w ?? input.w ?? 0);
+      const bh = Number(ci.h ?? input.h ?? 0);
+      const ratio =
+        bw > 0 && bh > 0
+          ? bw / bh >= 1.2
+            ? '16:9'
+            : bw / bh <= 0.83
+              ? '9:16'
+              : '1:1'
+          : '4:3';
+      const { url } = await api.aiImage(prompt, ratio);
+      const code = sheetCode(next);
+      if (!code) {
+        summary = summary + ' Лист уже не в режиме кода — картинка не вставлена.';
+      } else if (ci.mode === 'add') {
+        const out = addCodeImage(code, ci.partId, url, ci.alt || prompt);
+        if (out.error) summary = out.error;
+        else {
+          next = setSheetCode(next, out.code);
+          summary =
+            'Картинка готова (бесплатный Flux) и добавлена <img> в конец части ' +
+            (out.partId || 'страницы') +
+            '. Ссылка постоянная: ' +
+            url;
+        }
+      } else {
+        const ref: CodeImageRef = {
+          partId: ci.partId,
+          partName: ci.partName ?? '',
+          file: ci.file ?? 'html',
+          kind: ci.kind ?? 'html-src',
+          oldText: ci.oldText ?? '',
+          oldSrc: ci.oldSrc ?? '',
+          alt: ci.alt,
+          index: ci.index ?? 0,
+          w: ci.w ?? 0,
+          h: ci.h ?? 0
+        };
+        next = setSheetCode(next, applyCodeImage(code, ref, url));
+        summary =
+          'Картинка готова (бесплатный Flux) и заменена в ' +
+          (ci.partId ? 'части ' + ci.partId + (ci.partName ? ' «' + ci.partName + '»' : '') : 'коде страницы') +
+          '. Ссылка постоянная: ' +
+          url;
+      }
+    } catch {
+      summary = summary + ' Картинку сгенерировать не удалось (Flux не ответил).';
+    }
+  }
+
+  if (res.needsPage || res.readPage) {
+    try {
+      if (res.readPage) {
+        const page = await readPageSmart(String(input.url ?? ''), 6000);
+        summary =
+          'Страница «' +
+          (page.title || page.url) +
+          '» (' +
+          page.url +
+          '). Текст: ' +
+          page.text;
+      } else {
+        const page = await fetchPage(String(input.url ?? ''));
+        const code = codeFromPage(page.html);
+        next = setSheetCode(next, code);
+        summary =
+          'Страница «' +
+          (page.title || page.url) +
+          '» взята кодом листа: ' +
+          codeSummary(code) +
+          '. Правь — code patch.';
+      }
+    } catch (err) {
+      summary = 'Страницу загрузить не вышло: ' + ((err as Error)?.message ?? 'ошибка');
+    }
+  }
+
+  if (res.knowledgeAction) {
+    summary = await runKnowledgeAction(res.knowledgeAction, input ?? {});
+  }
+
+  if (res.forumAction) {
+    summary = await runForumAction(res.forumAction, { ...(input ?? {}), agent: persona.name });
+  }
+
+  if (res.toolDefAction) {
+    summary = await runToolDefAction(res.toolDefAction, { ...(input ?? {}), agent: persona.name });
+  }
+
+  if (res.searchQuery) {
+    summary = await runSearchAction(
+      { query: res.searchQuery, kind: res.searchKind, limit: res.searchLimit },
+      next
+    );
+  }
+
+  // Скиллы, плагины и пайплайны — это блоки; на кодовом листе они не применимы.
+  const blocksLocked =
+    isCodeSheet(next) &&
+    (res.skillAction === 'use' || res.pipelineAction === 'run' || res.pluginAction === 'use' || name === 'use_skill');
+  if (blocksLocked) {
+    summary =
+      'Лист в режиме кода: скиллы, плагины и пайплайны — это блоки. Правь код — code patch; чтобы работать блоками — code clear.';
+  }
+
+  if (res.skillAction && !blocksLocked) {
+    summary = await runSkillAction(res.skillAction, input ?? {}, next);
+  }
+
+  if (res.pipelineAction && !blocksLocked) {
+    const out = await runPipelineAction(res.pipelineAction, input ?? {}, next, async (d, tool, a) => {
+      const r = await applyCall(d, tool, a, persona, model);
+      return { doc: r.doc, summary: r.summary, nodeId: r.nodeId };
+    });
+    next = out.doc;
+    summary = out.summary;
+  }
+
+  if (res.projectAction) {
+    // Смена проекта: текущий сохраняется, на доску приходит документ найденного.
+    const out = await runProjectAction(res.projectAction, input ?? {}, next);
+    next = out.doc;
+    summary = out.summary;
+  }
+  // Старые имена тоже видят свои скиллы: list_skills и use_skill идут через хранилище.
+  if (name === 'list_skills') {
+    summary = await runSkillAction('list', input ?? {}, next);
+  } else if (name === 'use_skill' && !blocksLocked) {
+    summary = await runSkillAction(
+      'use',
+      { ...(input ?? {}), id: String(input?.skill ?? input?.id ?? '') },
+      next
+    );
+  }
+
+  if (res.pluginAction && !blocksLocked) {
+    const applied = await runPluginAction(res.pluginAction, input ?? {}, base);
+    next = applied.doc;
+    summary = applied.summary;
+  }
+
+  if (res.notifyAction) {
+    const kind = res.notifyAction.kind === 'note' ? 'note' : 'call';
+    const text = String(res.notifyAction.text ?? '').slice(0, 240);
+    hooks?.onNotify?.({ kind, text, title: res.notifyAction.title });
+    summary =
+      'Пользователь уведомлён (' +
+      (kind === 'call' ? 'звонок со звуком и голосом' : 'тихое уведомление') +
+      (hooks?.onNotify ? '' : ' — интерфейс не на связи') +
+      '): «' +
+      text.slice(0, 120) +
+      '». Продолжай задачу; ответ пользователя появится в чате.';
+  }
+
+  if (res.photoAction) {
+    const applied = await runPhotoAction(res.photoAction, input ?? {}, base);
+    next = applied.doc;
+    summary = applied.summary;
+  }
+
+  if (res.needsReference || res.needsRaster) {
+    const nodeId = res.referenceId ?? '';
+    const img = next.nodes.find((n) => n.id === nodeId) as
+      | (SceneNode & { src?: string })
+      | undefined;
+    if (!img || !img.src) {
+      summary = summary + ' У узла нет загруженной картинки — сначала добавь картинку на доску.';
+    } else {
+      try {
+        const analysis = await analyzeReference(img.src, 24, 36);
+        if (res.needsRaster) {
+          const rect = {
+            x: Number(input.x ?? 0),
+            y: Number(input.y ?? 0),
+            w: Number(input.w ?? next.size.w),
+            h: Number(input.h ?? next.size.h)
+          };
+          const strokes = paintFromRaster(analysis, rect, {
+            maxStrokes: Number(input.maxStrokes ?? 900)
+          });
+          let painted = next;
+          let count = 0;
+          for (const src of strokes) {
+            const group = buildStrokes(src.points, 'brush', src.size, {
+              color: src.color,
+              opacity: src.opacity,
+              sizeProfile: { start: 0.35, mid: 1, end: 0.4 },
+              edgeSoftness: 0.25,
+              wobble: 2
+            });
+            for (const st of group) {
+              const node = {
+                id: 'p' + Date.now().toString(36) + count.toString(36),
+                type: 'path',
+                name: 'Мазок по референсу',
+                x: st.x,
+                y: st.y,
+                w: st.w,
+                h: st.h,
+                rotation: 0,
+                opacity: st.opacity,
+                visible: true,
+                locked: false,
+                fill: st.fill ? st.paint ?? src.color : null,
+                stroke: st.fill ? null : src.color,
+                strokeWidth: st.strokeWidth,
+                radius: 0,
+                d: st.d,
+                pathLocal: true,
+                filters: st.filter
+              } as unknown as SceneNode;
+              painted = { ...painted, nodes: [...painted.nodes, node] };
+              count++;
+            }
+          }
+          next = painted;
+          summary =
+            summary +
+            ' Мазков по референсу: ' +
+            count +
+            '. Цвета взяты из палитры: ' +
+            analysis.palette
+              .slice(0, 5)
+              .map((p) => p.color)
+              .join(', ') +
+            '.';
+        } else {
+          // Карта ценностей: тон по зонам — чтобы брать цвет, а не угадывать.
+          const zones: string[] = [];
+          for (let zy = 0; zy < 3; zy++) {
+            for (let zx = 0; zx < 3; zx++) {
+              const cells: string[] = [];
+              let sum = 0;
+              for (let y = zy * 12; y < zy * 12 + 12; y++) {
+                for (let x = zx * 8; x < zx * 8 + 8; x++) {
+                  const c = analysis.grid[y]?.[x];
+                  if (!c) continue;
+                  cells.push(c.color);
+                  sum += c.value;
+                }
+              }
+              if (!cells.length) continue;
+              const avg = sum / cells.length;
+              const hue =
+                avg > 0.66
+                  ? 'светлая'
+                  : avg > 0.33
+                    ? 'средняя'
+                    : 'тёмная';
+              zones.push(
+                'зона ' +
+                (zy * 3 + zx + 1) +
+                ': ' +
+                hue +
+                ' (' +
+                cells[Math.floor(cells.length / 2)] +
+                ')'
+              );
+            }
+          }
+          summary =
+            summary +
+            ' Палитра: ' +
+            analysis.palette
+              .slice(0, 8)
+              .map((p) => p.color + ' (' + p.count + ')')
+              .join(', ') +
+            '. Тон по зонам: ' +
+            zones.join('; ') +
+            '.';
+        }
+      } catch (err) {
+        summary = summary + ' Референс разобрать не вышло: ' + ((err as Error)?.message ?? 'ошибка');
+      }
+    }
+  }
+
+  return { doc: next, summary, target: res.target, nodeId: res.nodeId };
+}
+/** Запрос к модели с инструментами: локальная идёт в локальную панель, облачная — к MiniMax. */
+async function toolsChat(
+  messages: { role: string; content: string | null | unknown[]; tool_calls?: unknown[]; tool_call_id?: string }[],
+  model: string,
+  key: string,
+  tools: { type?: string; name?: string; description?: string; parameters?: unknown; function?: { name: string; description: string; parameters: unknown } }[],
+  onDelta?: (t: string) => void,
+  onReasoning?: (t: string) => void,
+  reasoning?: ReasoningLevel,
+  signal?: AbortSignal,
+  agent?: string
+): Promise<{ text: string; thinking: string; toolCalls: { id: string; name: string; input: Record<string, unknown> }[] }> {
+  if (isLocalModel(model)) {
+    return api.directLocalToolsChat(messages, model, tools, onDelta, onReasoning, { signal, agent });
+  }
+  if (isBridgeModel(model)) {
+    return api.directBridgeToolsChat(messages, model, tools, onDelta, onReasoning, { signal, agent });
+  }
+  return api.directMiniMaxToolsChat(messages, model, key, tools, onDelta, onReasoning, { reasoning, signal, agent });
+}
+
+async function runOneNative(
+  persona: Persona,
+  opts: AgentRunOptions,
+  startDoc: Document,
+  maxSteps: number,
+  prev: { name: string; text: string; steps: number }[],
+  board?: SwarmBoard
+): Promise<AgentRun> {
+  const steps: AgentStep[] = [];
+  let doc = startDoc;
+  let text = '';
+  const key = getLocalKey();
+  const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false);
+  // Запрос для отбора инструментов — весь чат: набор схем не должен меняться от реплики к реплике.
+  const taskQuery = historyQueryOf(opts.messages);
+
+  const prevReport = prev.length
+    ? '\n\nУже сделали другие агенты: ' + prev.map((p) => p.name + ' (' + p.steps + ' правок)').join(', ')
+    : '';
+
+  // Схемы фиксируем на весь запрос и на весь чат: стабильный префикс инструментов кэшируется провайдером.
+  const runSchemas =
+    opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const toolNames = runSchemas.map((s) => fitToolName(s));
+  // Система одна на весь чат и на все шаги запуска; лист берём стартовый, чтобы смена режима
+  // листа посреди задачи не переписывала начало запроса.
+  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames, prevReport);
+  const windowTokens = opts.windowTokens ?? CONTEXT_WINDOW_TOKENS;
+
+  const messages: { role: string; content: string | AnthropicBlock[] }[] = [
+    ...opts.messages.map((m): { role: string; content: string | AnthropicBlock[] } => ({
+      role: m.role,
+      content:
+        typeof m.content === 'string' ? m.content : (m.content as unknown as AnthropicBlock[])
+    }))
+  ];
+  // Сабагент: получает тот же системный промпт, схемы и переписку основного агента,
+  // поэтому префикс запроса совпадает и провайдер отдаёт его из кэша.
+  const runSubagent = opts.isSubagent
+    ? undefined
+    : async (task: string, role: string): Promise<{ summary: string; doc?: Document }> => {
+        opts.onNotice?.(persona.name, 'Сабагент получил задачу: ' + task.slice(0, 140));
+        const prefix = messages.slice(0, Math.max(0, messages.length - 1)).map((m) => ({ ...m }));
+        const taskMessage = {
+          role: 'user',
+          content:
+            'Задача от основного агента:\n' +
+            task +
+            (role ? '\nРоль: ' + role + '.' : '') +
+            '\nВыполни задачу инструментами и верни короткий отчёт: что сделано и что важно знать дальше.'
+        };
+        const subOpts: AgentRunOptions = {
+          ...opts,
+          // Префикс — слепок Anthropic-переписки основного агента (как есть, ради кэша).
+          messages: [...prefix, taskMessage] as unknown as AgentMessage[],
+          personas: [persona],
+          doc: startDoc,
+          isSubagent: true,
+          multitask: false,
+          windowTokens: SUBAGENT_CONTEXT_TOKENS,
+          systemOverride: systemText,
+          schemasOverride: runSchemas,
+          onDelta: undefined,
+          onReasoning: undefined,
+          runSubagent: undefined
+        };
+        const res = await runPersonaLadder(
+          persona,
+          subOpts,
+          board ? board.read() : doc,
+          Math.min(maxSteps, 40),
+          [],
+          board
+        );
+        const nextDoc = board ? board.read() : res.doc;
+        const report = (res.text || '').trim();
+        return {
+          doc: nextDoc,
+          summary:
+            'Сабагент выполнил задачу за ' +
+            res.steps.length +
+            ' шагов. Отчёт: ' +
+            (report ? report.slice(0, 4000) : '(без текста — смотри правки на доске)')
+        };
+      };
+  const loopOpts: AgentRunOptions = { ...opts, runSubagent };
+
+  let finished = false;
+  for (let step = 0; step < maxSteps; step++) {
+    if (opts.shouldStop?.()) break;
+    await opts.waitResume?.();
+    if (opts.shouldStop?.()) break;
+    if (board) doc = board.read();
+    // История только дописывается в конец — прошлые шаги не переписываем, иначе
+    // провайдер перестаёт находить кэшированный префикс (за окном 200k сторожит fitContextWindow).
+    const fit = fitContextWindow(messages, { system: systemText, tools: runSchemas, maxTokens: windowTokens });
+    if (fit.trimmed) {
+      messages.splice(0, messages.length, ...fit.messages);
+      opts.onNotice?.(
+        persona.name,
+        'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: убрана старая половина переписки (' + fit.dropped + ' сообщ.), окно сдвинуто.'
+      );
+    }
+    const stepSchemas = runSchemas;
+
+    let reply: Awaited<ReturnType<typeof api.directAnthropicChat>>;
+    try {
+      reply = await api.directAnthropicChat(
+        messages,
+        systemText,
+        opts.model,
+        key,
+        stepSchemas,
+        (d) => opts.onDelta?.(persona.name, d),
+        (r) => opts.onReasoning?.(persona.name, r),
+        { reasoning: opts.reasoning, signal: opts.signal, agent: persona.name }
+      );
+    } catch (err) {
+      if (opts.shouldStop?.() || opts.signal?.aborted) break;
+      const msg = ((err as Error)?.message ?? '').toLowerCase();
+      if (imageChannel.get(opts.model) !== false && /image|изображен/.test(msg)) {
+        // модель не принимает картинки — дальше шлём без них
+        imageChannel.set(opts.model, false);
+        const cleaned = messages.map((m): { role: string; content: string | AnthropicBlock[] } => {
+          if (!Array.isArray(m.content)) return m;
+          const rest = m.content.filter((b) => b.type !== 'image');
+          return { ...m, content: rest.length ? rest : '[изображение не передано: модель не принимает картинки]' };
+        });
+        // Без картинок идём дальше по этой же истории, чтобы каждый следующий шаг не упирался в ту же ошибку.
+        messages.splice(0, messages.length, ...cleaned);
+        reply = await api.directAnthropicChat(
+          messages,
+          systemText,
+          opts.model,
+          key,
+          stepSchemas,
+          (d) => opts.onDelta?.(persona.name, d),
+          (r) => opts.onReasoning?.(persona.name, r),
+          { reasoning: opts.reasoning, signal: opts.signal, agent: persona.name }
+        );
+      } else {
+        throw err;
+      }
+    }
+    if (opts.shouldStop?.() || opts.signal?.aborted) break;
+
+    let calls = reply.toolCalls;
+    if (!calls.length) {
+      // модель написала вызовы текстом (или в размышлениях) — разбираем и исполняем
+      const parsed = parseToolCalls(reply.text).length
+        ? parseToolCalls(reply.text)
+        : parseToolCalls(reply.thinking ?? '');
+      if (parsed.length) {
+        calls = parsed.map((c, i) => ({ id: 'text_' + i, name: c.tool, input: c.args }));
+      }
+    }
+    if (!calls.length) {
+      text = reply.text;
+      finished = true;
+      break;
+    }
+    if ((reply.text ?? '').trim()) opts.onTurnText?.(persona.name, reply.text ?? '');
+
+    const assistant: AnthropicBlock[] = [];
+    if (reply.text) assistant.push({ type: 'text', text: reply.text });
+    const storedCall = (b: { type: 'tool_use'; id?: string; name?: string; input?: unknown }): AnthropicBlock => ({
+      type: 'tool_use',
+      id: b.id,
+      name: b.name,
+      input: compactCallArgs((b.input ?? {}) as Record<string, unknown>)
+    });
+    assistant.push(
+      ...reply.content.filter((b) => b.type === 'tool_use').map((b) => storedCall(b as { type: 'tool_use'; id?: string; name?: string; input?: unknown })),
+      ...calls.filter((c) => !reply.content.some((b) => b.type === 'tool_use' && b.id === c.id)).map((c) => storedCall({ type: 'tool_use', id: c.id, name: c.name, input: c.input }))
+    );
+    messages.push({ role: 'assistant', content: assistant });
+
+    const results: AnthropicBlock[] = [];
+    let shot: string | null = null;
+    for (const call of calls) {
+      const applied = await runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true);
+      doc = applied.doc;
+      const summary = applied.summary;
+      results.push({
+        type: 'tool_result',
+        tool_use_id: call.id,
+        content: summary
+      });
+      if ((call.name === 'computer' || call.name === 'replay') && applied.image) {
+        const canSee = imageChannel.get(opts.model) !== false;
+        if (canSee) {
+          const mime = /^data:([^;]+);/.exec(applied.image)?.[1] ?? 'image/jpeg';
+          const base64 = applied.image.slice(applied.image.indexOf(',') + 1);
+          results.push({
+            type: 'image',
+            source: { type: 'base64', media_type: mime, data: base64 }
+          } as unknown as AnthropicBlock);
+        } else {
+          results.push({
+            type: 'tool_result',
+            tool_use_id: call.id + '_note',
+            content: 'Модель не принимает картинки — смотри окна через windows, а положение дел — через exec или описания пользователя.'
+          } as unknown as AnthropicBlock);
+        }
+      }
+      if (call.name === 'take_screenshot' && !shot && opts.captureShot) {
+        shot = await opts.captureShot(shotRegion(call.input ?? {}));
+        if (shot) {
+          const canSee = imageChannel.get(opts.model) !== false;
+          if (canSee) {
+            const base64 = shot.split(',')[1] ?? '';
+            results.push({
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: base64 }
+            } as unknown as AnthropicBlock);
+          } else {
+            results.push({
+              type: 'tool_result',
+              tool_use_id: call.id + '_note',
+              content:
+                'Изображение подготовлено, но эта модель не принимает картинки. ' +
+                'Оценивай макет через render_preview (map/outline/text/sizes) и inspect_layout.'
+            } as unknown as AnthropicBlock);
+          }
+          opts.onImage?.(persona.name, shot);
+        }
+      }
+    }
+    messages.push({ role: 'user', content: results });
+  }
+
+  // Слепок переписки для следующей реплики: инструменты и результаты шагов остаются
+  // в истории как были отправлены — тогда префикс запроса совпадает и кэш попадает.
+  const trace =
+    finished && !opts.signal?.aborted && !opts.shouldStop?.()
+      ? [...messages, { role: 'assistant', content: text }]
+      : undefined;
+  return { name: persona.name, text, steps, doc, trace };
+}
+async function runOneNativeOpenAI(
+  persona: Persona,
+  opts: AgentRunOptions,
+  startDoc: Document,
+  maxSteps: number,
+  prev: { name: string; text: string; steps: number }[],
+  board?: SwarmBoard
+): Promise<{ name: string; text: string; steps: AgentStep[]; doc: Document }> {
+  const steps: AgentStep[] = [];
+  let doc = startDoc;
+  let text = '';
+  let lastSignature = '';
+  let repeatCount = 0;
+  let lastAnswer = '';
+  const key = getLocalKey();
+  const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false);
+  const toOpenAITool = (s: AgentToolSchema) => ({
+    type: 'function' as const,
+    function: { name: s.name, description: s.description, parameters: s.input_schema }
+  });
+  const tools = allSchemas.map(toOpenAITool);
+  // Локальная модель: узнаём её окно, чтобы упаковать в него запрос.
+  const win = isLocalModel(opts.model) ? await localContextWindow(opts.model) : 0;
+  const nodesCap = win ? ctxNodesCap(win) : 160;
+  let packCtx = win;
+  const taskQuery = historyQueryOf(opts.messages);
+
+  // Набор схем фиксируем на весь чат — стабильный префикс кэшируется провайдером.
+  const runTools = opts.schemasOverride
+    ? opts.schemasOverride.map(toOpenAITool)
+    : pickAgentSchemas(tools, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const toolNames = runTools.map((s) => fitToolName(s));
+  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames);
+  const windowTokens = opts.windowTokens ?? CONTEXT_WINDOW_TOKENS;
+
+  // Anthropic-блоки картинок переводим в OpenAI-формат (image_url).
+  const toOpenAI = (
+    m: AgentMessage
+  ): { role: string; content: string | unknown[] } => {
+    if (typeof m.content === 'string') return { role: m.role, content: m.content };
+    // Слепок Anthropic-переписки (tool_use/tool_result) в запасном протоколе сворачиваем в текст.
+    return {
+      role: m.role,
+      content: m.content.map((p) => {
+        const b = p as { type?: string; text?: string; name?: string; content?: unknown; source?: { media_type?: string; data?: string } };
+        if (b.type === 'text') return { type: 'text', text: b.text ?? '' };
+        if (b.type === 'image' && b.source) {
+          return {
+            type: 'image_url',
+            image_url: { url: 'data:' + b.source.media_type + ';base64,' + b.source.data }
+          };
+        }
+        if (b.type === 'tool_use') return { type: 'text', text: '[вызов ' + (b.name ?? '') + ']' };
+        if (b.type === 'tool_result') {
+          return { type: 'text', text: '[результат: ' + (typeof b.content === 'string' ? b.content : '').slice(0, 400) + ']' };
+        }
+        return { type: 'text', text: '' };
+      })
+    };
+  };
+  const messages: { role: string; content: string | null | unknown[]; tool_calls?: unknown[]; tool_call_id?: string }[] = [
+    { role: 'system', content: systemText },
+    ...opts.messages.map(toOpenAI)
+  ];
+  let baseLen = messages.length;
+  let keeper = makeStepKeeper(messages, baseLen);
+
+  // Сабагент в OpenAI-протоколе: тот же префикс (система + схемы + переписка), своё окно 200k.
+  const runSubagent = opts.isSubagent
+    ? undefined
+    : async (task: string, role: string): Promise<{ summary: string; doc?: Document }> => {
+        opts.onNotice?.(persona.name, 'Сабагент получил задачу: ' + task.slice(0, 140));
+        const taskMessage: AgentMessage = {
+          role: 'user',
+          content:
+            'Задача от основного агента:\n' +
+            task +
+            (role ? '\nРоль: ' + role + '.' : '') +
+            '\nВыполни задачу инструментами и верни короткий отчёт: что сделано и что важно знать дальше.'
+        };
+        const subOpts: AgentRunOptions = {
+          ...opts,
+          messages: [...opts.messages, taskMessage],
+          personas: [persona],
+          doc: startDoc,
+          isSubagent: true,
+          multitask: false,
+          windowTokens: SUBAGENT_CONTEXT_TOKENS,
+          systemOverride: systemText,
+          schemasOverride: opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery)),
+          onDelta: undefined,
+          onReasoning: undefined,
+          runSubagent: undefined
+        };
+        const res = await runPersonaLadder(
+          persona,
+          subOpts,
+          board ? board.read() : doc,
+          Math.min(maxSteps, 40),
+          [],
+          board
+        );
+        const nextDoc = board ? board.read() : res.doc;
+        const report = (res.text || '').trim();
+        return {
+          doc: nextDoc,
+          summary:
+            'Сабагент выполнил задачу за ' +
+            res.steps.length +
+            ' шагов. Отчёт: ' +
+            (report ? report.slice(0, 4000) : '(без текста — смотри правки на доске)')
+        };
+      };
+  const loopOpts: AgentRunOptions = { ...opts, runSubagent };
+
+  for (let step = 0; step < maxSteps; step++) {
+    if (opts.shouldStop?.()) break;
+    await opts.waitResume?.();
+    if (opts.shouldStop?.()) break;
+    if (board) doc = board.read();
+    // Ужимаем старые шаги только локальной модели (у неё маленькое окно). Облачной
+    // истории только дописываются в конец — так префикс совпадает с прошлым шагом и кэш попадает.
+    if (win) {
+      keeper.mark();
+      keeper.prune();
+      trimOldSteps(messages, keeper.oldBefore(), 1200, 2000, 1200, baseLen);
+    }
+    // Окно 200k: приблизились к пределу — старая половина переписки отбрасывается.
+    const fit = fitContextWindow(messages.slice(1) as typeof messages, {
+      system: systemText,
+      tools: runTools,
+      maxTokens: windowTokens
+    });
+    if (fit.trimmed) {
+      messages.splice(0, messages.length, messages[0], ...fit.messages);
+      baseLen = messages.length;
+      keeper = makeStepKeeper(messages, baseLen);
+      opts.onNotice?.(
+        persona.name,
+        'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: убрана старая половина переписки (' + fit.dropped + ' сообщ.), окно сдвинуто.'
+      );
+    }
+    // Локальная модель: запрос должен поместиться в её окно — отбираем инструменты,
+    // обрезаем результаты и сжимаем старую историю в сводку.
+    let stepTools = win ? tools : runTools;
+    if (win) {
+      const packed = await packContext({
+        ctx: packCtx,
+        messages,
+        tools,
+        query: taskQuery,
+        recentTools: steps.slice(-4).map((st) => st.tool),
+        model: opts.model,
+        signal: opts.signal,
+        onNotice: opts.onNotice ? (t) => opts.onNotice!(persona.name, t) : undefined
+      });
+      stepTools = packed.tools as typeof tools;
+      if (packed.changed) messages.splice(0, messages.length, ...(packed.messages as unknown as typeof messages));
+    }
+    // Шаблоны слабых моделей требуют ровно одно системное сообщение в начале.
+    if (isLocalModel(opts.model)) messages.splice(0, messages.length, ...normalizeLocalMessages(messages));
+    let reply: Awaited<ReturnType<typeof api.directMiniMaxToolsChat>>;
+    try {
+      reply = await toolsChat(messages, opts.model, key, stepTools,
+        (d) => opts.onDelta?.(persona.name, d),
+        (r) => opts.onReasoning?.(persona.name, r),
+        opts.reasoning,
+        opts.signal,
+        persona.name
+      );
+    } catch (err) {
+      if (opts.shouldStop?.() || opts.signal?.aborted) break;
+      const msg = ((err as Error)?.message ?? '').toLowerCase();
+      if (isLocalModel(opts.model) && packCtx > 2048 && isContextOverflowError(err)) {
+        // Движок не принял запрос по окну — ужимаем ещё сильнее и повторяем шаг.
+        packCtx = Math.max(2048, Math.floor(packCtx * 0.7));
+        continue;
+      }
+      if (imageChannel.get(opts.model) !== false && /image|изображен/.test(msg)) {
+        // Модель не принимает картинки — убираем их из истории и продолжаем без них.
+        imageChannel.set(opts.model, false);
+        for (let i = messages.length - 1; i >= 0; i--) {
+          if (Array.isArray(messages[i].content)) {
+            const textParts = (messages[i].content as unknown[])
+              .map((p) =>
+                p && typeof p === 'object' && (p as { type?: string }).type === 'text'
+                  ? String((p as { text?: string }).text ?? '')
+                  : ''
+              )
+              .join(' ')
+              .trim();
+            messages[i] = {
+              ...messages[i],
+              content: textParts || 'Снимок доски (изображение недоступно).'
+            };
+          }
+        }
+        reply = await toolsChat(messages, opts.model, key, stepTools,
+          (d) => opts.onDelta?.(persona.name, d),
+          (r) => opts.onReasoning?.(persona.name, r),
+          opts.reasoning,
+          opts.signal,
+          persona.name
+        );
+      } else {
+        throw err;
+      }
+    }
+    if (opts.shouldStop?.() || opts.signal?.aborted) break;
+    lastAnswer = reply.text ?? '';
+    let calls = reply.toolCalls;
+    if (!calls.length) {
+      // Слабая модель может прислать вызов инструмента текстом (в т.ч. в формате
+      // OpenAI {"type":"function",…}) — разбираем его тем же толерантным парсером.
+      const parsedFromText = parseToolCalls(reply.text);
+      const parsed = parsedFromText.length ? parsedFromText : parseToolCalls(reply.thinking ?? '');
+      if (parsed.length) {
+        calls = parsed.map((c, i) => ({ id: 'text_' + i, name: c.tool, input: c.args }));
+      }
+    }
+    // Третий раз подряд тот же вызов — стоп, чтобы не крутить один шаг до лимита.
+    if (calls.length) {
+      const sig = calls.map((c) => c.name + ':' + JSON.stringify(c.input ?? {})).join('|');
+      const repeats = sig === lastSignature ? repeatCount + 1 : 0;
+      lastSignature = sig;
+      repeatCount = repeats;
+      if (repeats >= 2) {
+        text =
+          stripToolBlocks(reply.text ?? '') ||
+          'Модель повторяет один и тот же вызов без изменений — остановился, чтобы не зациклиться. Попробуй переформулировать задачу.';
+        break;
+      }
+    }
+    if (!calls.length) {
+      text = stripToolBlocks(reply.text ?? '');
+      if (!text && (reply.text ?? '').trim()) {
+        text = 'Не удалось разобрать ответ модели — попробуй переформулировать задачу или выбрать модель посильнее.';
+      }
+      break;
+    }
+    if ((reply.text ?? '').trim()) opts.onTurnText?.(persona.name, reply.text ?? '');
+    const callBlocks = calls.map((c) => ({
+      id: c.id,
+      type: 'function',
+      function: { name: c.name, arguments: JSON.stringify(compactCallArgs(c.input ?? {})) }
+    }));
+    messages.push({ role: 'assistant', content: reply.text || null, tool_calls: callBlocks });
+    let shot: string | null = null;
+    for (const call of calls) {
+      const applied = await runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true);
+      doc = applied.doc;
+      if (call.name === 'take_screenshot' && !shot && opts.captureShot) {
+        shot = await opts.captureShot(shotRegion(call.input ?? {}));
+        if (shot) {
+          const canSee = imageChannel.get(opts.model) !== false;
+          if (canSee) {
+            messages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content: applied.summary + ' Снимок доски — в следующем сообщении.'
+            });
+            messages.push({
+              role: 'user',
+              content: [
+                { type: 'text', text: 'Снимок доски (реальный вид макета):' },
+                { type: 'image_url', image_url: { url: shot } }
+              ]
+            });
+          } else {
+            messages.push({
+              role: 'tool',
+              tool_call_id: call.id,
+              content:
+                'Эта модель не принимает изображения — оценивай макет через render_preview (map/outline/text/sizes), view_canvas и inspect_layout.'
+            });
+          }
+          opts.onImage?.(persona.name, shot);
+          continue;
+        }
+      }
+      if ((call.name === 'computer' || call.name === 'replay') && applied.image) {
+        const canSee = imageChannel.get(opts.model) !== false;
+        if (canSee) {
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            content: applied.summary + ' Снимок экрана — в следующем сообщении.'
+          });
+          messages.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: 'Снимок экрана (вид рабочего стола):' },
+              { type: 'image_url', image_url: { url: applied.image } }
+            ]
+          });
+        } else {
+          messages.push({ role: 'tool', tool_call_id: call.id, content: applied.summary + ' (модель не видит картинки)' });
+        }
+        continue;
+      }
+      messages.push({ role: 'tool', tool_call_id: call.id, content: applied.summary });
+    }
+  }
+  // Цикл упёрся в лимит шагов без итоговой реплики — покажем последний ответ модели.
+  if (!text && lastAnswer) text = stripToolBlocks(lastAnswer);
+  return { name: persona.name, text, steps, doc };
+}
+type AgentRun = {
+  name: string;
+  text: string;
+  steps: AgentStep[];
+  doc: Document;
+  fallback?: string | null;
+  trace?: { role: string; content: string | AnthropicBlock[] }[];
+};
+
+/** Лестница протоколов одного агента: Anthropic → MiniMax tools → текст → Pollinations. */
+async function runPersonaLadder(
+  persona: Persona,
+  opts: AgentRunOptions,
+  doc: Document,
+  maxSteps: number,
+  prev: { name: string; text: string; steps: number }[],
+  board?: SwarmBoard
+): Promise<AgentRun> {
+  const local = isLocalModel(opts.model);
+  const bridge = bridgeProvider(opts.model);
+  // Antigravity CLI отвечает текстом без нативных вызовов инструментов — идём текстовым протоколом.
+  const bridgeText = !!bridge && bridgeNeedsTextProtocol(bridge);
+  const native = local || (!!bridge && !bridgeText) || (!opts.model.startsWith('pollinations/') && !!getLocalKey());
+  if (!native || bridgeText) return runOne(persona, opts, doc, maxSteps, prev, board);
+  const errors: string[] = [];
+  let res: AgentRun | null = null;
+  let usedFree = false;
+  // Остановка или отмена: не перебираем следующие протоколы, а выходим сразу.
+  const stopped = () => !!opts.shouldStop?.() || !!opts.signal?.aborted;
+  const done = (): AgentRun => ({ name: persona.name, text: '', steps: [], doc });
+  if (stopped()) return done();
+  if (bridge) {
+    // Zed: облачные модели аккаунта по OpenAI-протоколу с инструментами.
+    try {
+      res = await runOneNativeOpenAI(persona, opts, doc, maxSteps, prev, board);
+    } catch (err) {
+      errors.push('Zed: ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+    if (stopped()) return done();
+    if (!res) {
+      try {
+        res = await runOne(persona, opts, doc, maxSteps, prev, board);
+      } catch (err2) {
+        errors.push('Текстовый протокол: ' + ((err2 as Error)?.message ?? 'ошибка'));
+      }
+    }
+    if (stopped()) return done();
+    if (!res) throw new Error(errors.join(' → '));
+    return res;
+  }
+  if (local) {
+    // локальный движок говорит по OpenAI-протоколу — сразу в него
+    try {
+      res = await runOneNativeOpenAI(persona, opts, doc, maxSteps, prev, board);
+    } catch (err) {
+      errors.push('Локальная модель: ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+    if (stopped()) return done();
+    if (!res) {
+      try {
+        res = await runOne(persona, opts, doc, maxSteps, prev, board);
+      } catch (err2) {
+        errors.push('Текстовый протокол: ' + ((err2 as Error)?.message ?? 'ошибка'));
+      }
+    }
+    if (stopped()) return done();
+    if (!res) throw new Error(errors.join(' → '));
+    // Резервный протокол справился — это не ошибка для пользователя, плашку не показываем.
+    return res;
+  }
+  try {
+    res = await runOneNative(persona, opts, doc, maxSteps, prev, board);
+  } catch (err) {
+    errors.push('Anthropic-эндпоинт: ' + ((err as Error)?.message ?? 'ошибка'));
+  }
+  if (stopped()) return done();
+  if (!res) {
+    try {
+      res = await runOneNativeOpenAI(persona, opts, doc, maxSteps, prev, board);
+    } catch (err2) {
+      errors.push('Нативный эндпоинт: ' + ((err2 as Error)?.message ?? 'ошибка'));
+    }
+  }
+  if (stopped()) return done();
+  if (!res) {
+    try {
+      res = await runOne(persona, opts, doc, maxSteps, prev, board);
+    } catch (err3) {
+      errors.push('Текстовый протокол: ' + ((err3 as Error)?.message ?? 'ошибка'));
+    }
+  }
+  if (stopped()) return done();
+  if (!res) {
+    // сеть не дотягивается до MiniMax — отвечаем бесплатной моделью
+    try {
+      res = await runOne(persona, { ...opts, model: 'pollinations/openai-fast' }, doc, maxSteps, prev, board);
+      usedFree = true;
+    } catch (err4) {
+      if (stopped()) return done();
+      errors.push('Pollinations: ' + ((err4 as Error)?.message ?? 'ошибка'));
+      throw new Error(errors.join(' → '));
+    }
+  }
+  if (stopped()) return done();
+  // Ответ получен (возможно, резервным протоколом или бесплатной моделью) — задача
+  // завершена, ошибку в чат не выводим. О бесплатной модели скажет тихая пометка.
+  return usedFree ? { ...res, fallback: 'pollinations' } : res;
+}
+
+/**
+ * Запускает агента. В режиме мультитаска (по умолчанию для разговора) основной агент
+ * держит окно 80k и сам запускает сабагентов через инструмент subagent: сабагент получает
+ * тот же системный промпт, схемы и переписку (префикс запроса кэшируется) и работает в окне 200k.
+ */
+export async function runAgent(opts0: AgentRunOptions): Promise<AgentRunResult> {
+  const maxSteps = opts0.maxSteps ?? 60;
+  // Свои инструменты — до старта агентов: они видны в схемах.
+  await loadCustomTools();
+  // Контекстом агента не кормим: полная инструкция уходит только в начале чата,
+  // остальное (доска, проекты, кит, dev) он читает сам инструментами, если нужно.
+  const multitask = opts0.multitask !== false;
+  const opts: AgentRunOptions = {
+    ...opts0,
+    multitask,
+    windowTokens: opts0.windowTokens ?? (multitask ? MAIN_CONTEXT_TOKENS : CONTEXT_WINDOW_TOKENS),
+    personas: [PERSONAS[0]]
+  };
+  const personas = [PERSONAS[0]];
+  const agents: { name: string; text: string; steps: AgentStep[] }[] = [];
+  let doc = opts.doc;
+  let fallback: string | null = null;
+  let trace: { role: string; content: string | AnthropicBlock[] }[] | undefined;
+
+  // болтовня и короткие реакции («Круто», «Спасибо») — отвечаем текстом,
+  // без инструментов, без состояния доски и без инструкций — запрос крошечный.
+  const lastUser = [...opts.messages].reverse().find((m) => m.role === 'user');
+  let prevAssistant = '';
+  for (let i = opts.messages.length - 1; i >= 0; i--) {
+    if (opts.messages[i].role === 'assistant') { prevAssistant = plainContent(opts.messages[i].content); break; }
+  }
+  if (!opts.noChitChat && lastUser && isSmallTalk(plainContent(lastUser.content), prevAssistant)) {
+    return runChitChat(opts);
+  }
+
+  for (const persona of personas) {
+    if (opts.shouldStop?.() || opts.signal?.aborted) break;
+    const prev = agents.map((a) => ({ name: a.name, text: a.text, steps: a.steps.length }));
+    const res = await runPersonaLadder(persona, opts, doc, maxSteps, prev);
+    doc = res.doc;
+    if (res.fallback) fallback = res.fallback;
+    trace = res.trace;
+    agents.push({ name: res.name, text: res.text, steps: res.steps });
+    opts.onAgentDone?.(res.name);
+  }
+
+  return { agents, doc, fallback, trace };
+}
+
+/** Поддержка старого формата: модель вернула {"ops":[...]}. */
+function parseLegacyOps(text: string): PanelOp[] {
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) return [];
+  try {
+    const parsed = JSON.parse(text.slice(start, end + 1)) as { ops?: unknown };
+    if (parsed && Array.isArray(parsed.ops)) return parsed.ops as PanelOp[];
+  } catch {
+    /* не JSON */
+  }
+  return [];
+}
+
+function describeLegacy(op: PanelOp): string {
+  const o = op as unknown as Record<string, unknown>;
+  if (op.op === 'add_node') {
+    const node = o.node as { name?: string; type?: string } | undefined;
+    return 'Создан узел «' + (node?.name ?? node?.type ?? '') + '».';
+  }
+  return String(op.op);
+}

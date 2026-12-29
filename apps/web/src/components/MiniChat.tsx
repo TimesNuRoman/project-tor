@@ -1,0 +1,687 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import Icon from './Icon';
+import MarkdownText from '../lib/md';
+import { useCloud } from '../lib/cloud';
+import { miniAgentReply } from '../lib/agent';
+import { notifyUser, useNotify } from '../lib/notify';
+import { hideMiniChat, onMiniOpen, showMiniChat } from '../lib/desktopApp';
+import { openShownInWindow } from '../lib/liveWin';
+import { WAKE_WORD, useWakeWord, type WakeMode } from '../lib/wakeWord';
+import { VoiceCall, useVoiceCall } from './VoiceCall';
+import { VoiceSheet } from './VoiceHex';
+import { isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
+import { peekTurnUsage, resetTurnUsage, startTurnUsage, takeTurnUsage, type TurnUsage } from '../lib/aiUsage';
+
+/**
+ * Мини-чат — окно поверх всех приложений по горячей клавише (Ctrl+Shift+Space).
+ * Оформлен как чат на доске: сообщения пользователя — оранжевым пузырём, ответы
+ * агента — с точкой-маркером, именем и моделью; подсказки — пилюлями.
+ * Плюс голосовой звонок агенту: распознавание речи, ответы голосом и таймер.
+ */
+interface MiniStep {
+  tool: string;
+  label: string;
+  summary: string;
+}
+
+interface MiniMsg {
+  role: 'user' | 'assistant';
+  text: string;
+  error?: boolean;
+  at: number;
+  steps?: MiniStep[];
+  show?: ShownFile[];
+  /** Расход токенов на этот ответ: вход → выход и доля входа из кэша провайдера. */
+  usage?: TurnUsage;
+}
+
+/** Токены числом с разрядкой: 12 345. */
+function formatTokens(n: number): string {
+  return String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+}
+
+/** Привести сохранённый расход токенов к целому виду (старые записи могут быть без него). */
+function cleanUsage(raw: unknown): TurnUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const u = raw as Record<string, unknown>;
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
+  const promptTokens = n(u.promptTokens);
+  const completionTokens = n(u.completionTokens);
+  if (!promptTokens && !completionTokens) return undefined;
+  const cacheReadTokens = n(u.cacheReadTokens);
+  return {
+    requests: Math.max(1, n(u.requests)),
+    promptTokens,
+    completionTokens,
+    totalTokens: promptTokens + completionTokens,
+    cacheReadTokens,
+    cacheWriteTokens: n(u.cacheWriteTokens),
+    cacheHitRate: promptTokens > 0 ? Math.min(1, cacheReadTokens / promptTokens) : 0,
+    estimated: n(u.estimated)
+  };
+}
+
+/** Короткая строка расхода: вход → выход и кэш-хит. */
+function usageSummary(u: TurnUsage): string {
+  const approx = u.estimated > 0 && u.estimated === u.requests ? '≈ ' : '';
+  return (
+    'вход ' + approx + formatTokens(u.promptTokens) +
+    ' → выход ' + formatTokens(u.completionTokens) +
+    ' · кэш-хит ' + Math.round(u.cacheHitRate * 100) + '%'
+  );
+}
+
+/** Подробности расхода для подсказки при наведении. */
+function usageDetails(u: TurnUsage): string {
+  const parts = ['запросов ' + u.requests];
+  parts.push(u.cacheReadTokens ? 'из кэша ' + formatTokens(u.cacheReadTokens) + ' ток.' : 'кэш не использован');
+  if (u.cacheWriteTokens) parts.push('записано в кэш ' + formatTokens(u.cacheWriteTokens) + ' ток.');
+  if (u.estimated) parts.push('оценка по тексту: ' + u.estimated + ' из ' + u.requests);
+  return parts.join(' · ');
+}
+
+function pluralSteps(n: number): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return n + ' шаг';
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return n + ' шага';
+  return n + ' шагов';
+}
+
+function pluralRequests(n: number): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return n + ' запрос';
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return n + ' запроса';
+  return n + ' запросов';
+}
+
+const STORE = 'panel.miniChat.v1';
+const MAX_KEEP = 40;
+const TIPS = ['Открой калькулятор', 'Найди в интернете, что нового в веб-дизайне', 'Какая погода в Минске?', 'Объясни ошибку в коде'];
+
+function loadMsgs(): MiniMsg[] {
+  try {
+    const raw = localStorage.getItem(STORE);
+    const arr = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(arr)) return [];
+    return (arr as MiniMsg[])
+      .filter((m) => !!m && (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string')
+      .map((m): MiniMsg => {
+        const steps = Array.isArray(m.steps)
+          ? m.steps
+              .filter((s) => !!s && typeof s === 'object')
+              .slice(-40)
+              .map((s) => ({
+                tool: String(s.tool ?? 'tool'),
+                label: String(s.label ?? s.tool ?? 'Шаг'),
+                summary: String(s.summary ?? '').slice(0, 300)
+              }))
+          : [];
+        const usage = cleanUsage((m as { usage?: unknown }).usage);
+        return {
+          role: m.role,
+          text: m.text,
+          ...(m.error ? { error: true } : {}),
+          at: Number(m.at) || Date.now(),
+          ...(steps.length ? { steps } : {}),
+          ...(usage ? { usage } : {})
+        };
+      })
+      .slice(-MAX_KEEP);
+  } catch {
+    return [];
+  }
+}
+
+function saveMsgs(list: MiniMsg[]): void {
+  try {
+    // Картинки и файлы из ленты не храним — только текст и шаги инструментов.
+    const light = list.slice(-MAX_KEEP).map((m) => ({
+      role: m.role,
+      text: m.text,
+      ...(m.error ? { error: true } : {}),
+      at: m.at,
+      ...(m.steps && m.steps.length ? { steps: m.steps.slice(-40) } : {}),
+      ...(m.usage ? { usage: m.usage } : {})
+    }));
+    localStorage.setItem(STORE, JSON.stringify(light));
+  } catch {
+    /* хранилище недоступно */
+  }
+}
+
+function Mark() {
+  return (
+    <svg className="mc-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" strokeWidth="1.7" />
+      <path d="M12 5.9 L18.1 12 L12 18.1 L5.9 12 Z" fill="#FF4D2E" />
+      <circle cx="12" cy="12" r="2.1" fill="#12161C" />
+      <circle cx="12" cy="12" r="0.95" fill="#FFFFFF" />
+    </svg>
+  );
+}
+
+export default function MiniChat() {
+  const model = useCloud((s) => s.chatModel);
+  const modelsRaw = useCloud((s) => s.models);
+  const setModel = useCloud((s) => s.setModel);
+  const loadModels = useCloud((s) => s.loadModels);
+  const multitask = useCloud((s) => s.multitask);
+
+  const [messages, setMessages] = useState<MiniMsg[]>(() => loadMsgs());
+  const messagesRef = useRef(messages);
+  const [input, setInput] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [voiceOpen, setVoiceOpen] = useState(false);
+  const voiceOpenRef = useRef(false);
+  voiceOpenRef.current = voiceOpen;
+  const abortRef = useRef<AbortController | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  // Живой расход токенов текущего ответа: обновляется после каждого запроса к модели.
+  const liveUsage = busy ? peekTurnUsage() : null;
+
+  // ── Голосовой звонок ────────────────────────────────────────────────
+  const callSendRef = useRef<(text: string) => Promise<string>>(async () => '');
+  const call = useVoiceCall({
+    model,
+    send: (text) => callSendRef.current(text),
+    canStart: () => !busyRef.current,
+    onEnd: () => window.setTimeout(() => inputRef.current?.focus(), 0)
+  });
+  const inCall = call.inCall;
+
+  // ── Вейк-слово «Проджектор»: открывает мини-чат и начинает звонок ──
+  const wakePref = useNotify((s) => s.prefs.wakeWord);
+  const [wakeMode, setWakeMode] = useState<WakeMode>('off');
+  useWakeWord({
+    enabled: wakePref && !voiceOpen,
+    paused: inCall,
+    onWake: (rest) => {
+      void showMiniChat();
+      setVoiceOpen(false);
+      if (rest) setInput(rest);
+      window.setTimeout(() => {
+        void call.startCall();
+      }, 0);
+    },
+    onMode: (mode) => setWakeMode(mode)
+  });
+
+  const models = useMemo(() => {
+    const list = modelsRaw.length ? modelsRaw : [model];
+    return (isLocalModel(model) || isBridgeModel(model)) && !list.includes(model) ? [...list, model] : list;
+  }, [modelsRaw, model]);
+
+  useEffect(() => {
+    void loadModels();
+  }, [loadModels]);
+
+  // Высота поля ввода по тексту
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = Math.min(el.scrollHeight, 132) + 'px';
+  }, [input]);
+
+  // Прокрутка ленты вниз при новом тексте
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  // Сохраняем историю, когда ответ дописан (и при каждом сообщении пользователя)
+  useEffect(() => {
+    if (busy) return;
+    const clean = messages.filter((m) => m.role === 'user' || m.text.trim() !== '');
+    saveMsgs(clean);
+  }, [messages, busy]);
+
+  // Горячая клавиша показала окно — фокус в поле ввода; Esc во время звонка завершает его
+  useEffect(() => {
+    const focus = () => {
+      inputRef.current?.focus();
+      const el = bodyRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    };
+    focus();
+    const off = onMiniOpen(focus);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      if (voiceOpenRef.current) {
+        setVoiceOpen(false);
+        return;
+      }
+      if (call.activeRef.current.active) {
+        call.endCall();
+        return;
+      }
+      if (busyRef.current) abortRef.current?.abort();
+      void hideMiniChat();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      off();
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const applyMsgs = (next: MiniMsg[]) => {
+    messagesRef.current = next;
+    setMessages(next);
+  };
+
+  const patchLast = (fn: (last: MiniMsg) => MiniMsg) => {
+    const list = messagesRef.current.slice();
+    const idx = list.length - 1;
+    if (idx >= 0 && list[idx].role === 'assistant') list[idx] = fn(list[idx]);
+    applyMsgs(list);
+  };
+
+  /** Отправить сообщение модели и дописать потоковый ответ. Возвращает текст ответа. */
+  const runReply = async (text: string): Promise<string> => {
+    if (!text || busyRef.current) return '';
+    const now = Date.now();
+    const base = [...messagesRef.current, { role: 'user' as const, text, at: now }];
+    const history = base.slice(-16).map((m) => ({ role: m.role, content: m.text }));
+    applyMsgs([...base, { role: 'assistant', text: '', at: now + 1 }]);
+    busyRef.current = true;
+    setBusy(true);
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    let finalText = '';
+
+    try {
+      const stepLabel = (step: { tool: string; args?: Record<string, unknown> }) => {
+        if (step.tool === 'computer') {
+          const act = String(step.args?.action ?? '');
+          if (act === 'exec') return 'Терминал';
+          if (act === 'launch') return 'Открываю программу';
+          if (act === 'apps') return 'Ищу программу';
+        }
+        if (step.tool === 'replay') {
+          const act = String(step.args?.action ?? '');
+          if (act === 'run') return 'Выполняю реплей';
+          if (act === 'save') return 'Сохраняю реплей';
+          if (act === 'list') return 'Смотрю реплеи';
+          if (act === 'get') return 'Читаю реплей';
+          if (act === 'delete') return 'Удаляю реплей';
+        }
+        return TOOL_LABELS[step.tool] ?? step.tool;
+      };
+      startTurnUsage();
+      const res = await miniAgentReply(history, model, {
+        signal: ctrl.signal,
+        multitask,
+        call: call.activeRef.current.active,
+        // В звонке озвучиваем не инструменты, а короткие фразы агента между шагами.
+        onTurnText: (text) => {
+          if (call.activeRef.current.active) call.say(text);
+        },
+        onDelta: (delta) => patchLast((last) => ({ ...last, text: last.text + delta })),
+        onStep: (step) => {
+          const label = stepLabel(step);
+          patchLast((last) => ({
+            ...last,
+            steps: [
+              ...(last.steps ?? []),
+              { tool: step.tool, label, summary: String(step.summary ?? '').slice(0, 400) }
+            ]
+          }));
+        },
+        onNotice: (text) => {
+          patchLast((last) => ({
+            ...last,
+            steps: [...(last.steps ?? []), { tool: 'note', label: 'Пометка', summary: text.slice(0, 400) }]
+          }));
+        },
+        onShow: (item) => {
+          patchLast((last) => ({ ...last, show: [...(last.show ?? []), item] }));
+          // Отчёт, страница, картинка или файл, которые агент решил показать пользователю
+          // (page или window:true), открываются сами — сразу в окне, в том числе в звонке.
+          if (item.page || item.win) openShownInWindow(item);
+        },
+        onImage: (url) => {
+          patchLast((last) => ({
+            ...last,
+            show: [
+              ...(last.show ?? []),
+              { kind: 'image' as const, name: 'snapshot.png', mime: 'image/png', url, caption: 'Снимок' }
+            ]
+          }));
+        },
+        onNotify: (payload) => {
+          notifyUser({
+            kind: payload.kind,
+            title: payload.title || (payload.kind === 'call' ? 'Агент звонит' : 'Агент · уведомление'),
+            body: payload.text,
+            agent: 'Агент',
+            card: payload.kind === 'call'
+          });
+        }
+      });
+      const turnUsage = takeTurnUsage();
+      finalText = String(res.text ?? '').trim();
+      patchLast((last) => {
+        const withUsage: MiniMsg = turnUsage ? { ...last, usage: turnUsage } : last;
+        if (withUsage.text.trim()) return withUsage;
+        if (res.text.trim()) return { ...withUsage, text: res.text };
+        if (withUsage.steps && withUsage.steps.length) return { ...withUsage, text: 'Готово.' };
+        return { ...withUsage, text: 'Модель вернула пустой ответ — попробуй ещё раз или выбери другую модель.', error: true };
+      });
+    } catch (err) {
+      const aborted = ctrl.signal.aborted;
+      const msg = (err as Error)?.message || 'Не получилось получить ответ';
+      patchLast((last) => {
+        if (aborted) return last.text.trim() ? last : { ...last, text: 'Остановлено' };
+        return last.text.trim()
+          ? { ...last, text: last.text + '\n\n' + msg, error: true }
+          : { ...last, text: msg, error: true };
+      });
+    } finally {
+      resetTurnUsage();
+      abortRef.current = null;
+      busyRef.current = false;
+      setBusy(false);
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    }
+    const last = messagesRef.current[messagesRef.current.length - 1];
+    // Озвучиваем только итог: фразы между шагами уже сказаны по ходу работы.
+    return finalText || (last && last.role === 'assistant' ? last.text : '');
+  };
+  const runReplyRef = useRef(runReply);
+  runReplyRef.current = runReply;
+  callSendRef.current = runReply;
+
+  const send = async () => {
+    const text = input.trim();
+    if (!text || busy) return;
+    setInput('');
+    await runReply(text);
+  };
+
+  const stop = () => {
+    abortRef.current?.abort();
+  };
+
+  const clear = () => {
+    if (busyRef.current) abortRef.current?.abort();
+    applyMsgs([]);
+    saveMsgs([]);
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
+  const lastUser = call.lastUser;
+  const lastAgent = call.lastAgent;
+
+  return (
+    <div className={'mc' + (inCall ? ' is-call' : '')} data-mini-chat="1" data-mini-chat-style="board">
+      <header className="mc-head" data-tauri-drag-region="deep">
+        <Mark />
+        <span className="mc-dot" />
+        <div className="mc-title" data-tauri-drag-region="deep">
+          <span className="mc-name">Project Tor</span>
+          <span className="mc-sub">мини-чат</span>
+        </div>
+        <select
+          className="mc-model"
+          value={model}
+          title={'Модель: ' + model}
+          aria-label="Модель"
+          onChange={(e) => setModel(e.target.value)}
+        >
+          {models.map((m) => (
+            <option key={m} value={m}>
+              {m}
+            </option>
+          ))}
+        </select>
+        <button
+          type="button"
+          className="mc-icon"
+          data-mini="voice"
+          title="Свой голос — шестиугольник настроек"
+          aria-label="Свой голос"
+          onClick={() => setVoiceOpen(true)}
+        >
+          <Icon name="sliders" size={15} />
+        </button>
+        <button type="button" className="mc-icon" title="Очистить переписку" aria-label="Очистить переписку" onClick={clear}>
+          <Icon name="trash" size={15} />
+        </button>
+        <button
+          type="button"
+          className="mc-icon mc-close"
+          title="Скрыть (Esc)"
+          aria-label="Скрыть мини-чат"
+          onClick={() => void hideMiniChat()}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      </header>
+
+      <div className="mc-body" ref={bodyRef}>
+        {messages.length === 0 ? (
+          <div className="mc-empty">
+            <div className="mc-empty-mark">
+              <Mark />
+            </div>
+            <p className="mc-empty-title">Чем помочь?</p>
+            <p className="mc-empty-sub">Спроси что угодно — окно откроется поверх любых программ по горячей клавише.</p>
+            <div className="mc-tips">
+              {TIPS.map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  className="mc-tip"
+                  onClick={() => {
+                    setInput(t);
+                    inputRef.current?.focus();
+                  }}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="mc-empty-call"
+              data-mini="call-empty"
+              onClick={() => {
+                setVoiceOpen(false);
+                void call.startCall();
+              }}
+              disabled={busy}
+            >
+              <Icon name="phone" size={15} />
+              Позвонить агенту голосом
+            </button>
+          </div>
+        ) : (
+          messages.map((m, i) => (
+            <div key={m.at + '-' + i} className={'mc-row ' + m.role}>
+              {m.role === 'user' ? (
+                <div className="mc-bubble user">{m.text}</div>
+              ) : (
+                <div className={'mc-bubble agent' + (m.error ? ' is-err' : '')}>
+                  <div className="mc-agent-head">
+                    <span className="mc-agent-dot" />
+                    <span className="mc-agent-name">Агент</span>
+                    <span className="mc-agent-model" title={'Модель: ' + model}>
+                      {model}
+                    </span>
+                  </div>
+                  {m.show && m.show.length ? (
+                    <div className="mc-show" data-mini-show={m.show.length}>
+                      {m.show
+                        .filter((s) => s.kind === 'image')
+                        .map((s, j) => (
+                          <figure key={'img' + j} className="mc-show-img">
+                            <button
+                              type="button"
+                              className="mc-show-img-open"
+                              data-show-image={j}
+                              title="Открыть картинку в окне"
+                              onClick={() => openShownInWindow(s)}
+                            >
+                              <img src={s.url} alt={s.caption || s.name} />
+                              <span className="mc-show-win-ic" aria-hidden="true">
+                                <Icon name="window" size={13} />
+                              </span>
+                            </button>
+                            {s.caption ? <figcaption>{s.caption}</figcaption> : null}
+                          </figure>
+                        ))}
+                      {m.show
+                        .filter((s) => s.kind === 'file')
+                        .map((s, j) => (
+                          <span key={'file' + j} className="mc-show-file-row">
+                            <a className="mc-show-file" href={s.url} download={s.name} title={s.name}>
+                              <Icon name="file" size={14} />
+                              <span>{s.name}</span>
+                            </a>
+                            <button
+                              type="button"
+                              className="mc-show-file-win"
+                              data-show-file={j}
+                              title={s.page ? 'Открыть страницу в окне' : 'Открыть файл в окне'}
+                              aria-label={
+                                (s.page ? 'Открыть страницу ' : 'Открыть файл ') + s.name + ' в окне'
+                              }
+                              onClick={() => openShownInWindow(s)}
+                            >
+                              <Icon name="window" size={13} />
+                            </button>
+                          </span>
+                        ))}
+                    </div>
+                  ) : null}
+                  {m.steps && m.steps.length ? (
+                    <details className="mc-steps" data-mini-steps={m.steps.length} open={busy && i === messages.length - 1}>
+                      <summary>
+                        <span className="mc-steps-count">{pluralSteps(m.steps.length)}</span>
+                        <span className="mc-steps-last">{m.steps[m.steps.length - 1].label}</span>
+                      </summary>
+                      <ol className="mc-steps-list">
+                        {m.steps.map((s, j) => (
+                          <li key={j} className={'mc-step' + (s.tool === 'computer' ? ' is-computer' : '')}>
+                            <b>{s.label}</b>
+                            {s.summary ? <span>{s.summary}</span> : null}
+                          </li>
+                        ))}
+                      </ol>
+                    </details>
+                  ) : null}
+                  <div className="mc-agent-body">
+                    {m.text ? (
+                      <MarkdownText text={m.text} streaming={busy && i === messages.length - 1} />
+                    ) : (
+                      <span className="mc-typing" aria-label="Модель печатает">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    )}
+                  </div>
+                  {(() => {
+                    const isLast = busy && i === messages.length - 1;
+                    const u = m.usage ?? (isLast ? liveUsage : null);
+                    if (!u) return null;
+                    const done = !!m.usage;
+                    return (
+                      <div
+                        className={'mc-usage' + (done ? '' : ' is-live')}
+                        data-mini-usage={done ? 'done' : 'live'}
+                        data-mini-cache-hit={Math.round(u.cacheHitRate * 100)}
+                        title={usageDetails(u)}
+                      >
+                        <span className="mc-usage-tokens">{usageSummary(u)}</span>
+                        {u.requests > 1 ? <span className="mc-usage-req">{pluralRequests(u.requests)}</span> : null}
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+          ))
+        )}
+      </div>
+
+      <div className="mc-compose">
+        <textarea
+          ref={inputRef}
+          className="mc-input"
+          rows={1}
+          placeholder="Спроси у модели…"
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+        <button
+          type="button"
+          className="mc-call-start"
+          data-mini="call"
+          title="Голосовой звонок с агентом"
+          aria-label="Голосовой звонок с агентом"
+          disabled={busy}
+          onClick={() => {
+            setVoiceOpen(false);
+            void call.startCall();
+          }}
+        >
+          <Icon name="phone" size={16} />
+        </button>
+        {busy ? (
+          <button type="button" className="mc-send is-stop" title="Остановить" aria-label="Остановить ответ" onClick={stop}>
+            <Icon name="stop" size={16} />
+          </button>
+        ) : (
+          <button
+            type="button"
+            className="mc-send"
+            title="Отправить (Enter)"
+            aria-label="Отправить"
+            disabled={!input.trim()}
+            onClick={() => void send()}
+          >
+            <Icon name="arrowUp" size={18} />
+          </button>
+        )}
+      </div>
+      <div className="mc-foot">
+        Enter — отправить · Shift+Enter — перенос · Esc — скрыть · трубка — звонок с агентом: компьютер, терминал, сабагенты
+        {wakePref && !inCall ? (
+          <>
+            {' · '}«{WAKE_WORD}» — звонок голосом{' '}
+            <span className="mc-wake" data-wake-mode={wakeMode}>
+              {wakeMode === 'local'
+                ? 'слушаю локально'
+                : wakeMode === 'browser'
+                  ? 'слушаю через браузер'
+                  : wakeMode === 'unsupported'
+                    ? 'нужен доступ к распознаванию'
+                    : wakeMode === 'error'
+                      ? 'микрофон недоступен'
+                      : wakeMode === 'off'
+                        ? 'пауза'
+                        : 'запускаю…'}
+            </span>
+          </>
+        ) : null}
+      </div>
+
+      <VoiceCall call={call} model={model} onVoice={() => setVoiceOpen(true)} />
+      <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
+    </div>
+  );
+}

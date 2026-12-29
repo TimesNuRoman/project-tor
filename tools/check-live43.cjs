@@ -1,0 +1,21 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=45#/app', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1000);
+  const body = await page.locator('.start').innerText();
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-start-local.png' });
+  await page.getByRole('button', { name: /Открыть/ }).first().click();
+  await page.waitForTimeout(800);
+  const editor = await page.locator('svg.canvas').count();
+  await page.getByTitle('Ключ MiniMax').click();
+  await page.waitForTimeout(400);
+  const modal = await page.locator('.key-modal').count();
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-key-modal2.png' });
+  console.log(JSON.stringify({ serverWords: (body.match(/ервер/gi)||[]).length, editor, modal, errs }));
+  await browser.close();
+})();

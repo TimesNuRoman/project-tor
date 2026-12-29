@@ -1,0 +1,25 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('http://127.0.0.1:4174/#/app', { waitUntil: 'networkidle' });
+  await page.evaluate(() => localStorage.setItem('panel.serverUrl', 'http://127.0.0.1:8788'));
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(400);
+  await page.getByRole('button', { name: /Настройки/ }).click();
+  await page.waitForTimeout(300);
+  await page.getByRole('button', { name: /Продолжить как гость/ }).click();
+  await page.waitForTimeout(1500);
+  const chip = await page.locator('.user-chip').count();
+  const token = await page.evaluate(() => (localStorage.getItem('panel.token') || '').slice(0, 10));
+  await page.goto('http://127.0.0.1:4174/#/app/editor', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(1500);
+  const chip2 = await page.locator('.user-chip').count();
+  await page.getByRole('button', { name: 'Проект' }).click();
+  await page.waitForTimeout(600);
+  const insp = await page.locator('.inspector').innerText();
+  console.log(JSON.stringify({ chip, token, chip2, insp: insp.slice(0, 400), errs: errs.slice(0,3) }));
+  await browser.close();
+})();

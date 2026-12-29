@@ -1,0 +1,105 @@
+/**
+ * Доступ с телефона к личному серверу Project Tor на компьютере.
+ *
+ * На компьютере (окно десктоп-приложения) сервер — свой sidecar по localhost.
+ * Телефон открывает страницу прямо с этого сервера (домашняя сеть или туннель)
+ * и меняет одноразовый код на токен владельца.
+ */
+import { getServerUrl, setServerUrl, setToken } from './api';
+
+export interface HostState {
+  hostMode: boolean;
+  remoteAccess: boolean;
+}
+
+export interface PairCode {
+  code: string;
+  expiresAt: number;
+}
+
+async function hostReq<T>(base: string, path: string, init: RequestInit = {}): Promise<T> {
+  const hasBody = init.body !== undefined && init.body !== null && init.body !== '';
+  let res: Response;
+  try {
+    res = await fetch(base + path, {
+      ...init,
+      headers: {
+        ...(hasBody ? { 'content-type': 'application/json' } : {}),
+        ...(init.headers ?? {})
+      }
+    });
+  } catch {
+    const err = new Error('Компьютер не отвечает — проверь, что Project Tor запущен и доступ включён') as Error & {
+      offline?: boolean;
+    };
+    err.offline = true;
+    throw err;
+  }
+  const text = await res.text();
+  let data: Record<string, unknown> = {};
+  if (text) {
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      throw new Error('По этому адресу отвечает не сервер Project Tor');
+    }
+  }
+  if (!res.ok) {
+    const err = new Error(String(data.message || data.error || 'Ошибка ' + res.status)) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
+  }
+  return data as T;
+}
+
+function hostBase(): string {
+  return getServerUrl().replace(/\/$/, '');
+}
+
+/** Состояние личного сервера (только на компьютере; иначе null). */
+export async function fetchHostState(): Promise<HostState | null> {
+  try {
+    const st = await hostReq<HostState>(hostBase(), '/api/host/state');
+    return st?.hostMode ? st : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Включить или выключить доступ с других устройств. */
+export async function setHostRemoteAccess(enabled: boolean): Promise<boolean> {
+  const res = await hostReq<{ enabled?: boolean }>(hostBase(), '/api/host/access', {
+    method: 'POST',
+    body: JSON.stringify({ enabled })
+  });
+  return !!res.enabled;
+}
+
+/** Новый одноразовый код подключения (живёт 10 минут). */
+export async function fetchPairCode(): Promise<PairCode> {
+  return hostReq<PairCode>(hostBase(), '/api/host/pair', { method: 'POST', body: '{}' });
+}
+
+/** Ссылка для телефона: открывает приложение с этого сервера и сразу подключает по коду. */
+export function pairLink(base: string, code: string): string {
+  const clean = base.replace(/\/$/, '');
+  return clean + '/#/join?c=' + encodeURIComponent(code);
+}
+
+/** Телефон меняет код на токен владельца (запрос идёт на тот же адрес, откуда открыта страница). */
+export async function claimPair(
+  base: string,
+  code: string
+): Promise<{ token: string; user: { id: string; email: string } }> {
+  return hostReq<{ token: string; user: { id: string; email: string } }>(
+    base.replace(/\/$/, ''),
+    '/api/host/claim',
+    { method: 'POST', body: JSON.stringify({ code }) }
+  );
+}
+
+/** Запоминаем подключение на телефоне: адрес сервера и токен владельца. */
+export function rememberJoin(base: string, token: string): void {
+  setServerUrl(base.replace(/\/$/, ''));
+  setToken(token);
+}

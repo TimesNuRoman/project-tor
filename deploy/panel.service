@@ -1,0 +1,14 @@
+[Unit]
+Description=Panel server
+After=network.target
+
+[Service]
+Type=simple
+User=panel
+WorkingDirectory=/srv/panel/server
+EnvironmentFile=/srv/panel/server/.env
+ExecStart=/usr/bin/npx tsx src/index.ts
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

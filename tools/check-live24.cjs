@@ -1,0 +1,23 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=23#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1100);
+  const box = await page.locator('svg.canvas').boundingBox();
+  await page.locator('.rail .icon-btn').nth(3).click();
+  await page.mouse.move(box.x + 220, box.y + 220); await page.mouse.down();
+  await page.mouse.move(box.x + 430, box.y + 360, { steps: 8 }); await page.mouse.up();
+  await page.waitForTimeout(250);
+  const before = await page.evaluate(() => document.querySelectorAll('.statusbar span')[2]?.textContent);
+  await page.mouse.click(box.x + 1150, box.y + 250);
+  await page.waitForTimeout(250);
+  const after = await page.evaluate(() => document.querySelectorAll('.statusbar span')[2]?.textContent);
+  await page.getByTitle('Развернуть переписку').click();
+  await page.waitForTimeout(400);
+  const comp = await page.locator('.composer-pill').boundingBox();
+  console.log(JSON.stringify({ before, after, compBottom: Math.round(comp.y + comp.height), errs }));
+  await browser.close();
+})();

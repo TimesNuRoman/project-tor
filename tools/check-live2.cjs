@@ -1,0 +1,21 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForSelector('.toolbar', { timeout: 20000 });
+  const box = await page.locator('svg.canvas').boundingBox();
+  await page.getByRole('button', { name: /Прямоугольник/ }).click();
+  await page.mouse.move(box.x + 200, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 460, box.y + 360, { steps: 12 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-ux.png' });
+  const bar = await page.locator('.selection-bar').count();
+  const zoomCtl = await page.locator('.zoom-controls').count();
+  console.log(JSON.stringify({ bar, zoomCtl, errs }));
+  await browser.close();
+})();

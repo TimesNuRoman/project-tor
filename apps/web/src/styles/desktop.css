@@ -1,0 +1,350 @@
+/*
+ * Десктоп (широкий экран): Главная, Проекты, Настройки, Библиотека.
+ *
+ * На телефоне это мобильные экраны с нижней навигацией. На ПК та же разметка
+ * становится приложением: нижняя навигация превращается в левое меню,
+ * а содержимое — в центрированную колонку до 1240px с карточками в ряд.
+ * Всё внутри @media (min-width: 1024px): мобильный вид не меняется.
+ */
+
+.pg { display: contents; }
+.pg-title { display: none; }
+.hm-feat-text {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+}
+.hm-feat-text .pm-row-name { flex: none; }
+.hm-feat-hint { display: none; }
+
+@media (min-width: 1024px) {
+  /* ---------- левое меню: все разделы раскрыты, активный — стеклянная матовая плашка ---------- */
+  .pm-nav {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    width: 200px;
+    z-index: 40;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 14px 10px;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 50%, transparent), color-mix(in srgb, var(--panel) 66%, transparent));
+    -webkit-backdrop-filter: blur(26px) saturate(1.5);
+    backdrop-filter: blur(26px) saturate(1.5);
+    border-top: none;
+    border-right: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+    box-sizing: border-box;
+    box-shadow: 10px 0 30px -24px rgba(18, 22, 28, 0.32), inset -1px 0 0 rgba(255, 255, 255, 0.4);
+    overflow: visible;
+  }
+  .pm-nav::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: var(--nav-grain);
+    background-size: 140px 140px;
+    opacity: 0.45;
+    mix-blend-mode: soft-light;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .pm-nav-thumb { display: none; }
+  .pm-nav-group {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+    width: 100%;
+  }
+  .pm-nav-sep {
+    display: block;
+    height: 1px;
+    margin: 7px 8px;
+    background: color-mix(in srgb, var(--ink) 9%, transparent);
+  }
+  .pm-nav-btn {
+    position: relative;
+    flex: 0 0 auto;
+    width: 100%;
+    height: 46px;
+    padding: 0 12px 0 8px;
+    flex-direction: row;
+    justify-content: flex-start;
+    gap: 10px;
+    border: 1px solid transparent;
+    border-radius: 14px;
+    color: color-mix(in srgb, var(--ink) 66%, transparent);
+    font-size: calc(14px * var(--ui-fs, 1));
+    font-weight: 600;
+    transition:
+      background-color 0.3s ease,
+      color 0.24s ease,
+      border-color 0.3s ease,
+      box-shadow 0.34s var(--nav-ease),
+      transform 0.12s ease;
+  }
+  .pm-nav-btn span {
+    display: block;
+    max-width: none;
+    opacity: 1;
+    transform: none;
+    font-size: calc(14px * var(--ui-fs, 1));
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pm-nav-ic {
+    --icon-accent: #ff4d2e;
+    width: 32px;
+    height: 32px;
+    border-radius: 10px;
+    background: transparent;
+    transition:
+      background-color 0.3s ease,
+      color 0.24s ease,
+      box-shadow 0.34s var(--nav-ease),
+      transform 0.34s var(--nav-ease);
+  }
+  .pm-nav-btn::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    display: block;
+    border-radius: inherit;
+    background-image: var(--nav-grain);
+    background-size: 120px 120px;
+    opacity: 0;
+    mix-blend-mode: soft-light;
+    pointer-events: none;
+    transition: opacity 0.34s ease;
+  }
+  .pm-nav-btn.is-current::before { opacity: 0.55; }
+  .pm-nav-btn.is-current > * { position: relative; z-index: 1; }
+  .pm-nav-btn:hover {
+    background: color-mix(in srgb, var(--ink) 4%, transparent);
+    color: var(--ink);
+  }
+  .pm-nav-btn:hover .pm-nav-ic { background: color-mix(in srgb, var(--ink) 6%, transparent); }
+  .pm-nav-btn:active { transform: scale(0.985); }
+  .pm-nav-btn.is-current {
+    width: 100%;
+    padding: 0 12px 0 8px;
+    gap: 10px;
+    justify-content: flex-start;
+    align-self: auto;
+    margin-left: 0;
+    color: var(--ink);
+    background: var(--nav-glass);
+    -webkit-backdrop-filter: blur(24px) saturate(1.6);
+    backdrop-filter: blur(24px) saturate(1.6);
+    border-color: var(--nav-glass-line);
+    box-shadow: var(--nav-glass-shadow), inset 0 1px 0 var(--nav-glass-hi), inset 0 -1px 0 rgba(18, 22, 28, 0.05);
+  }
+  .pm-nav-btn.is-current span { max-width: none; opacity: 1; transform: none; font-weight: 700; color: var(--ink); }
+  .pm-nav-btn.is-current .pm-nav-ic {
+    --icon-accent: #ffffff;
+    background: var(--accent, #ff4d2e);
+    color: #ffffff;
+    box-shadow: 0 7px 14px -7px rgba(255, 77, 46, 0.7);
+  }
+
+  /* ---------- колонка контента справа от меню ---------- */
+  .pm-scroll, .hm-scroll { padding-left: 216px; }
+  .pg {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-width: 1240px;
+    margin: 0 auto;
+    padding: 34px 36px 56px;
+    box-sizing: border-box;
+  }
+  .pg-title {
+    display: block;
+    margin: 0 0 18px;
+    font-size: calc(30px * var(--ui-fs, 1));
+    line-height: 1.1;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    color: var(--ink);
+  }
+
+  /* шапки страниц: одинаковый ритм */
+  .pg > .pm-top,
+  .pg > .st-top {
+    padding: 0 0 18px;
+    max-width: none;
+  }
+  .pg > .st-top h1 { font-size: calc(30px * var(--ui-fs, 1)); line-height: 1.1; }
+  .pg > .st-top .st-back,
+  .pg > .st-top .lb-search-btn { width: 42px; height: 42px; }
+
+  /* ================= ГЛАВНАЯ ================= */
+  /* бренд на Главной живёт в шапке контента (ссылка на айдентику), поэтому в меню он не дублируется */
+  .hm .pm-nav::before { display: none; }
+  .hm-scroll .pg > .pm-top { padding: 0 0 22px; }
+  .pg > .hm-hero { padding: 0 0 28px; max-width: none; }
+  .pg > .hm-hero h1 {
+    font-size: clamp(40px, 4.4vw, 60px);
+    line-height: 1.02;
+    letter-spacing: -0.03em;
+    max-width: 860px;
+  }
+  .pg > .hm-hero > span { margin-top: 14px; font-size: calc(18px * var(--ui-fs, 1)); }
+  .pg > .hm-hero .hm-count { margin-top: 16px; font-size: calc(14px * var(--ui-fs, 1)); }
+
+  .pg > .hm-continue {
+    width: 100%;
+    max-width: none;
+    margin: 0 0 22px;
+    height: 96px;
+    padding: 0 14px 0 10px;
+    border-radius: 16px;
+    gap: 14px;
+  }
+  .pg > .hm-continue > .pm-thumb { width: 76px; height: 76px; border-radius: 10px; margin-right: 0; }
+  .pg > .hm-continue > .pm-thumb img { border-radius: 10px; }
+  .pg > .hm-continue .hm-continue-name { font-size: calc(17px * var(--ui-fs, 1)); }
+  .pg > .hm-continue .hm-continue-meta { font-size: calc(13px * var(--ui-fs, 1)); }
+
+  .pg > .pm-rows {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    padding: 0;
+    max-width: none;
+  }
+  .pg > .pm-rows .pm-row {
+    height: 96px;
+    padding: 0 14px 0 10px;
+    border-radius: 14px;
+  }
+  .pg > .pm-rows .pm-row:hover { background: var(--line-strong); }
+  .pg > .pm-rows .pm-thumb { width: 56px; height: 56px; border-radius: 12px; margin-right: 14px; }
+  .pg > .pm-rows .pm-row-name { font-size: calc(16px * var(--ui-fs, 1)); }
+  .pg > .pm-rows .hm-feat-hint {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    font-size: calc(12.5px * var(--ui-fs, 1));
+    font-weight: 500;
+    line-height: 1.3;
+    color: var(--muted);
+  }
+
+  .pg > .hm-section { max-width: none; }
+  .pg > .hm-section .pm-h { margin: 26px 0 12px; font-size: calc(19px * var(--ui-fs, 1)); }
+  .pg > .hm-section .pm-carousel {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 12px;
+    padding: 0;
+    overflow: visible;
+  }
+  .pg > .hm-section .hm-step {
+    width: auto;
+    height: 128px;
+    border-radius: 14px;
+    padding: 16px;
+  }
+
+  .pg > .hm-cta { padding: 26px 0 0; max-width: none; }
+  .pg > .hm-cta .hm-go { height: 52px; padding: 0 28px; font-size: calc(15.5px * var(--ui-fs, 1)); }
+
+  /* ================= ПРОЕКТЫ ================= */
+  /* аватар-буква нужен только на телефоне — на ПК в меню уже есть бренд */
+  .pg > .pm-top .pm-avatar:not(.pm-avatar-mark) { display: none; }
+  .pg > .pm-status { padding: 0 0 12px; font-size: calc(13px * var(--ui-fs, 1)); }
+  .pg > .pm-search-row { margin: 0 0 14px; max-width: 520px; height: 44px; }
+  .pg > .pm-warn { margin: 0 0 12px; }
+  .pg > .pm-filters-row { padding: 0 0 14px; gap: 8px; }
+  .pg > .pm-filters-row .pm-chip { height: 36px; padding: 0 15px; font-size: calc(13.5px * var(--ui-fs, 1)); }
+  .pg > .pm-filters-row .pm-sort { font-size: calc(12.5px * var(--ui-fs, 1)); padding: 6px 10px; }
+  .pg > .pm-rows {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    padding: 0;
+    max-width: none;
+  }
+  .pg > .pm-rows .pm-row {
+    height: 84px;
+    padding: 0 6px 0 8px;
+    border-radius: 12px;
+  }
+  .pg > .pm-rows .pm-row > .pm-thumb { margin-right: 12px; border-radius: 8px; }
+  .pg > .pm-rows .pm-thumb img { border-radius: 8px; }
+  .pg > .pm-rows .pm-row-name { font-size: calc(15.5px * var(--ui-fs, 1)); }
+  .pg > .pm-empty { margin: 4px 0 0; padding: 42px 20px; border-radius: 16px; }
+  .pg > .pm-empty p { max-width: 460px; font-size: calc(14px * var(--ui-fs, 1)); }
+  .pg > .pm-section { max-width: none; }
+  .pg > .pm-section .pm-h { margin: 30px 0 12px; font-size: calc(20px * var(--ui-fs, 1)); }
+  .pg > .pm-section .pm-carousel { padding: 0 0 6px; gap: 14px; overflow: visible; flex-wrap: wrap; }
+  .pg > .pm-section .pm-cover,
+  .pg > .pm-section .pm-art { width: 176px; }
+  .pg > .pm-section .pm-art { height: 176px; border-radius: 10px; }
+  .pg > .pm-file { align-self: flex-start; margin: 22px 0 0; height: 44px; padding: 0 18px; }
+  .pg > .pm-note { margin: 12px 0 0; }
+
+  /* ================= БИБЛИОТЕКА ================= */
+  .pg > .lb-chips { padding: 0 0 6px; gap: 8px; overflow: visible; flex-wrap: wrap; }
+  .pg > .lb-chips .pm-chip { height: 38px; padding: 0 16px; font-size: calc(14px * var(--ui-fs, 1)); }
+  .pg > .lb-section .lb-h { margin: 24px 0 12px; font-size: calc(19px * var(--ui-fs, 1)); max-width: none; }
+  .pg > .lb-section .lb-grid {
+    padding: 0;
+    max-width: none;
+    grid-template-columns: repeat(auto-fill, minmax(216px, 1fr));
+    gap: 14px;
+  }
+  .pg > .lb-section .lb-card { border-radius: 18px; }
+  .pg > .lb-section .lb-card .lb-name { font-size: calc(15px * var(--ui-fs, 1)); }
+  .pg > .lb-section .lb-card .lb-hint { font-size: calc(12.5px * var(--ui-fs, 1)); }
+  .pg > .lb-note { margin: 12px 0 0; }
+
+  /* ================= НАСТРОЙКИ ================= */
+  .pg > .st-list {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+    padding: 0;
+    max-width: none;
+  }
+  .pg > .st-list .st-item { padding: 16px 18px; border-radius: 16px; }
+  .pg > .st-list .st-item-ic { width: 44px; height: 44px; border-radius: 13px; }
+  .pg > .st-list .st-item-title { font-size: calc(15.5px * var(--ui-fs, 1)); }
+  .pg > .st-list .st-foot { grid-column: 1 / -1; text-align: left; padding: 16px 2px 0; }
+
+  /* подстраницы настроек — одна колонка */
+  .pg > .st-card { margin: 0 0 12px; max-width: 820px; padding: 18px; }
+  .pg > .st-h { margin: 22px 0 10px; max-width: none; }
+  .pg > .st-models { padding: 0; max-width: 820px; gap: 10px; }
+  .pg > .st-note { margin: 4px 0 0; }
+  .pg > .st-note-ok,
+  .pg > .st-note-err { margin: 4px 0 0; }
+}
+
+/* ===== Форум на десктопе: колонка контента без лишних отступов ===== */
+@media (min-width: 1024px) {
+  .pg > .fm-sub { margin: -6px 0 18px; max-width: none; font-size: calc(14.5px * var(--ui-fs, 1)); }
+  .pg > .fm-tabs { margin: 0 0 16px; max-width: none; }
+  .pg > .fm-filters { margin: 0 0 12px; }
+  .pg > .fm-filters .pm-chip { height: 36px; padding: 0 15px; font-size: calc(13.5px * var(--ui-fs, 1)); }
+  .pg > .fm-tags { margin: 0 0 14px; }
+  .pg > .fm-note { margin: 8px 0 0; }
+  .pg > .fm-list { max-width: 860px; padding: 0; }
+  .pg > .fm-list .fm-item { padding: 16px 18px 14px; }
+  .pg > .fm-list .fm-item-title { font-size: calc(16.5px * var(--ui-fs, 1)); }
+  .pg > .fm-tools-intro { max-width: 860px; margin: 0 0 14px; font-size: calc(14px * var(--ui-fs, 1)); }
+  .pg > .fm-thread { max-width: 860px; padding: 0; }
+  .pg > .fm-thread .fm-thread-title { font-size: calc(24px * var(--ui-fs, 1)); }
+  .pg > .fm-thread .fm-card { padding: 20px; }
+  .pg > .fm-empty, .pg > .fm-offline { max-width: 860px; margin: 0; padding: 44px 30px; }
+}

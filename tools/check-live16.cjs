@@ -1,0 +1,20 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=15#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1000);
+  const box = await page.locator('svg.canvas').boundingBox();
+  await page.locator('.rail .icon-btn').nth(3).click();
+  await page.mouse.move(box.x + 180, box.y + 430);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 760, box.y + 720, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-glass.png' });
+  const blur = await page.locator('.agent-float').evaluate(el => getComputedStyle(el).backdropFilter);
+  console.log(JSON.stringify({ blur, errs }));
+  await browser.close();
+})();

@@ -1,0 +1,186 @@
+/*
+ * Своя системная шапка окна Project Tor (ПК, desktop-приложение).
+ *
+ * html.tor-desktop ставится, только когда страница открыта в окне Tauri:
+ * --tb — высота шапки. В браузере переменная не задана (0), всё остаётся как было.
+ * .app получает contain: layout paint — все fixed-оверлеи внутри приложения
+ * (шторки, редакторы, панели) отсчитываются от области ниже шапки.
+ * Оверлеи, которые React рендерит порталом в <body>, смещаем точечно.
+ */
+
+html.tor-desktop {
+  --tb: 38px;
+  --tb-bg: var(--ink);
+  --tb-fg: rgba(255, 255, 255, 0.72);
+  --tb-line: rgba(255, 255, 255, 0.08);
+  background: var(--tb-bg);
+}
+
+/* В тёмной теме --ink — это цвет текста (светлый), а не фон: шапка окна
+   переходит на тёмную подложку панели, чтобы не белеть поверх тёмного приложения. */
+html.tor-desktop[data-theme="dark"] {
+  --tb-bg: var(--panel);
+}
+
+#tor-titlebar {
+  position: relative;
+  z-index: 3000;
+}
+
+.tb {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--tb);
+  display: flex;
+  align-items: stretch;
+  box-sizing: border-box;
+  background: var(--tb-bg);
+  color: var(--tb-fg);
+  border-bottom: 1px solid var(--tb-line);
+  font-family: 'Golos Text', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.tb-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 14px;
+  min-width: 0;
+  flex: none;
+}
+
+.tb-mark {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  display: block;
+  color: #ffffff;
+}
+
+.tb-name {
+  font-family: 'Manrope', 'Golos Text', system-ui, Arial, sans-serif;
+  font-size: 10.5px;
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: #ffffff;
+  padding-top: 1px;
+  white-space: nowrap;
+}
+
+.tb-sep {
+  width: 1px;
+  height: 13px;
+  flex: none;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.tb-sub {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  color: var(--muted-2);
+  white-space: nowrap;
+}
+
+.tb-drag {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.tb-win {
+  display: flex;
+  align-items: stretch;
+  flex: none;
+}
+
+.tb-btn {
+  width: 46px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--tb-fg);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+  appearance: none;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.tb-btn svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.15;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.tb-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.tb-btn:active {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+.tb-btn:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+  border-radius: 4px;
+}
+
+.tb-btn.is-close:hover {
+  background: var(--danger);
+  color: #ffffff;
+}
+
+.tb-btn.is-close:active {
+  background: var(--danger-ink);
+}
+
+.tb-btn.is-close:focus-visible {
+  box-shadow: inset 0 0 0 1.5px #ffffff;
+}
+
+/* Приложение начинается под шапкой; fixed-потомки — от его области. */
+html.tor-desktop .app {
+  top: var(--tb);
+  height: calc(var(--vv-h, 100dvh) - var(--tb));
+  contain: layout paint;
+}
+
+/* Оверлеи, отрисованные порталом в <body>, поднимаем под шапку. */
+html.tor-desktop .pv {
+  top: var(--tb);
+  height: calc(100vh - var(--tb));
+  height: calc(100dvh - var(--tb));
+}
+
+html.tor-desktop .kt-backdrop,
+html.tor-desktop .insta-backdrop,
+html.tor-desktop .lm-backdrop,
+html.tor-desktop .site-full,
+html.tor-desktop .md-live-full {
+  top: var(--tb);
+}
+
+html.tor-desktop .context-drawer {
+  top: calc(16px + var(--tb));
+}
+
+html.tor-desktop .browser-panel {
+  top: calc(56px + var(--tb));
+}

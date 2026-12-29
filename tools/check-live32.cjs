@@ -1,0 +1,21 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=31#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(1100);
+  const box = await page.locator('svg.canvas').boundingBox();
+  const actions = await page.locator('.canvas-actions .icon-btn').count();
+  const pos = await page.locator('.canvas-actions').boundingBox();
+  await page.locator('.rail .icon-btn').nth(3).click();
+  await page.mouse.move(box.x + 220, box.y + 220); await page.mouse.down();
+  await page.mouse.move(box.x + 430, box.y + 360, { steps: 8 }); await page.mouse.up();
+  await page.waitForTimeout(300);
+  await page.locator('.canvas-actions .icon-btn').first().click();
+  await page.waitForTimeout(300);
+  const afterUndo = await page.locator('svg.canvas g[data-node]').count();
+  console.log(JSON.stringify({ actions, topRight: pos.x > 1200, top: Math.round(pos.y), afterUndo, errs }));
+  await browser.close();
+})();

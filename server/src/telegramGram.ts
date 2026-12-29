@@ -1,0 +1,562 @@
+/**
+ * Настоящий клиент Telegram (MTProto) на GramJS для режима аккаунта.
+ * Грузится динамически только при первом входе/запросе — сервер без Telegram
+ * не тянет библиотеку в старт.
+ */
+import { Api, TelegramClient } from 'telegram';
+import { StringSession } from 'telegram/sessions';
+import { computeCheck } from 'telegram/Password';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import type {
+  TgAuthResult,
+  TgBackend,
+  TgCodeResult,
+  TgDialog,
+  TgLoginPending,
+  TgMe,
+  TgMember,
+  TgMessage
+} from './telegram';
+
+const APP_VERSION = '0.1.0';
+
+function maskPhone(v: string): string {
+  const digits = String(v ?? '').replace(/[^0-9]/g, '');
+  if (digits.length <= 6) return v ? '+' + '•'.repeat(Math.max(1, digits.length - 2)) + digits.slice(-2) : '';
+  return '+' + digits.slice(0, 3) + '•'.repeat(Math.max(3, digits.length - 6)) + digits.slice(-3);
+}
+
+function clientOptions() {
+  return {
+    connectionRetries: 3,
+    timeout: 20,
+    autoReconnect: true,
+    floodSleepThreshold: 60,
+    deviceModel: 'Project Tor',
+    systemVersion: 'Windows 10',
+    appVersion: APP_VERSION,
+    langCode: 'ru',
+    useWSS: true
+  } as const;
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<T>((_, rej) => {
+    timer = setTimeout(() => rej(new Error(what)), ms);
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer)) as Promise<T>;
+}
+
+function entityType(entity: any): TgDialog['type'] {
+  const cn = String(entity?.className ?? entity?.constructor?.name ?? '');
+  if (cn === 'User') return entity?.bot ? 'bot' : 'user';
+  if (cn === 'Chat') return 'group';
+  if (cn === 'Channel') return entity?.megagroup || entity?.gigagroup ? 'group' : 'channel';
+  return 'user';
+}
+
+function entityTitle(entity: any): string {
+  if (!entity) return '';
+  if (entity.title) return String(entity.title);
+  const name = [entity.firstName, entity.lastName].filter(Boolean).join(' ');
+  if (name) return name;
+  if (entity.username) return '@' + entity.username;
+  return String(entity.id ?? '');
+}
+
+function entityUsername(entity: any): string {
+  return entity?.username ? String(entity.username) : '';
+}
+
+function dialogOf(d: any, archived = false): TgDialog {
+  const entity = d?.entity ?? d;
+  const msg = d?.message;
+  return {
+    id: String(d?.id ?? entity?.id ?? ''),
+    title: String(d?.title ?? entityTitle(entity)),
+    type: entityType(entity),
+    ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}),
+    ...(Number(d?.unreadCount) > 0 ? { unread: Number(d.unreadCount) } : {}),
+    ...(d?.pinned ? { pinned: true } : {}),
+    ...(archived || d?.archived ? { archived: true } : {}),
+    ...(msg?.message ? { lastText: String(msg.message).slice(0, 120) } : {}),
+    ...(msg?.date ? { lastDate: Number(msg.date) } : {})
+  };
+}
+
+function mediaKind(m: any): string | undefined {
+  const media = m?.media;
+  const cn = String(media?.className ?? '');
+  if (!cn) return undefined;
+  if (cn === 'MessageMediaPhoto') return 'photo';
+  if (cn === 'MessageMediaWebPage') return undefined;
+  if (cn === 'MessageMediaGeo' || cn === 'MessageMediaGeoLive') return 'geo';
+  if (cn === 'MessageMediaContact') return 'contact';
+  if (cn === 'MessageMediaPoll') return 'poll';
+  if (cn === 'MessageMediaDice') return 'dice';
+  if (cn === 'MessageMediaDocument') {
+    const doc = media?.document;
+    const attrs: any[] = Array.isArray(doc?.attributes) ? doc.attributes : [];
+    const names = attrs.map((a) => String(a?.className ?? '')).join(',');
+    if (/DocumentAttributeSticker/.test(names)) return 'sticker';
+    if (/DocumentAttributeAnimated/.test(names)) return 'gif';
+    if (/DocumentAttributeVideo/.test(names)) {
+      const v = attrs.find((a) => /DocumentAttributeVideo/.test(String(a?.className ?? '')));
+      return v?.roundMessage ? 'video_note' : 'video';
+    }
+    if (/DocumentAttributeAudio/.test(names)) {
+      const a = attrs.find((x) => /DocumentAttributeAudio/.test(String(x?.className ?? '')));
+      return a?.voice ? 'voice' : 'audio';
+    }
+    return 'document';
+  }
+  if (/MessageMedia/.test(cn)) return 'media';
+  return undefined;
+}
+
+function fileNameOf(m: any): { name: string; mime?: string } {
+  const media = m?.media;
+  if (!media) return { name: 'file' };
+  if (String(media?.className ?? '') === 'MessageMediaPhoto') {
+    const sizes = Array.isArray(media?.photo?.sizes) ? media.photo.sizes : [];
+    const big = sizes.length ? sizes[sizes.length - 1] : null;
+    const ext = big && /PhotoSizeProgressive|PhotoSize/.test(String(big?.className ?? '')) ? 'jpg' : 'jpg';
+    return { name: 'photo_' + String(m?.id ?? 'msg') + '.' + ext, mime: 'image/jpeg' };
+  }
+  const doc = media?.document ?? media;
+  const attrs: any[] = Array.isArray(doc?.attributes) ? doc.attributes : [];
+  const fn = attrs.find((a) => /DocumentAttributeFilename/.test(String(a?.className ?? '')));
+  const kind = mediaKind(m) ?? 'media';
+  const fallbackExt: Record<string, string> = { voice: 'ogg', audio: 'mp3', video: 'mp4', video_note: 'mp4', gif: 'mp4', sticker: 'webp' };
+  let name = String(fn?.fileName ?? '').trim();
+  if (!name) name = kind + '_' + String(m?.id ?? 'msg') + '.' + (fallbackExt[kind] ?? 'bin');
+  return { name, mime: doc?.mimeType ? String(doc.mimeType) : undefined };
+}
+
+function safeFileName(name: string): string {
+  return String(name || 'file')
+    .replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, '')
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, 100) || 'file';
+}
+
+function messageOf(m: any, chatId: string, sender: string): TgMessage {
+  const topic = m?.replyTo && m.replyTo.className === 'MessageReplyHeader' && m.replyTo.forumTopic ? Number(m.replyTo.replyToTopId ?? 0) || undefined : undefined;
+  const replyTo = m?.replyTo?.replyToMsgId ? Number(m.replyTo.replyToMsgId) || undefined : undefined;
+  const media = mediaKind(m);
+  return {
+    id: Number(m?.id ?? 0),
+    chatId,
+    date: Number(m?.date ?? 0),
+    from: sender || (m?.out ? 'Вы' : ''),
+    text: String(m?.message ?? m?.text ?? ''),
+    out: !!m?.out,
+    ...(replyTo ? { replyTo } : {}),
+    ...(topic ? { topic } : {}),
+    ...(media ? { media } : {})
+  };
+}
+
+export function createTelegramBackend(): TgBackend {
+  let client: TelegramClient | null = null;
+  let pending: { client: TelegramClient; phone: string; phoneCodeHash: string } | null = null;
+
+  function filesRoot(): string {
+    return join(process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data'), 'telegram', 'files');
+  }
+
+  function requireClient(): TelegramClient {
+    if (!client) throw new Error('AUTH_KEY_UNREGISTERED');
+    return client;
+  }
+
+  async function meOf(c: TelegramClient): Promise<TgMe> {
+    const u: any = await c.getMe();
+    return {
+      id: String(u?.id ?? u?.userId ?? ''),
+      username: String(u?.username ?? ''),
+      firstName: String(u?.firstName ?? ''),
+      lastName: String(u?.lastName ?? ''),
+      phone: u?.phone ? '+' + String(u.phone) : ''
+    };
+  }
+
+  async function cachedSender(m: any, c: TelegramClient): Promise<string> {
+    const direct = m?.sender ?? null;
+    if (direct) {
+      const t = entityTitle(direct);
+      if (t) return t;
+    }
+    if (m?.fromId) {
+      try {
+        const e = await c.getEntity(m.fromId);
+        return entityTitle(e);
+      } catch {
+        return '';
+      }
+    }
+    if (m?.peerId && String(m.peerId.className) === 'PeerChat') return '';
+    return '';
+  }
+
+  async function dialogsList(c: TelegramClient, folder = 0): Promise<any[]> {
+    const res: any = await c.getDialogs({ limit: folder ? 100 : 200, ...(folder ? { folder } : {}) } as any);
+    return Array.isArray(res) ? res : [];
+  }
+
+  async function resolveEntity(ref: string): Promise<any> {
+    const c = requireClient();
+    const s = String(ref ?? '').trim();
+    if (!s) throw new Error('PEER_ID_INVALID');
+    const link = s.replace(/^https?:\/\/(?:t\.me|telegram\.me)\//i, '').replace(/^@/, '').split(/[/?#]/)[0];
+    if (/^\+?\d[\d\s\-()]{5,}$/.test(s) && s.includes('+')) {
+      try {
+        return await c.getEntity(s);
+      } catch {
+        /* дальше поиск по диалогам */
+      }
+    }
+    if (s.startsWith('@') || /t\.me\//i.test(s)) {
+      return await c.getEntity(link);
+    }
+    if (/^-?\d+$/.test(s)) {
+      try {
+        return await c.getEntity(Number(s));
+      } catch {
+        const dlg = (await dialogsList(c, 0)).find((d) => String(d?.id ?? '') === s || String(d?.entity?.id ?? '') === s);
+        if (dlg) return dlg.entity;
+        if (s.startsWith('-100')) {
+          try {
+            return await c.getEntity(Number(s.slice(4)));
+          } catch {
+            /* ниже ошибка */
+          }
+        }
+        throw new Error('PEER_ID_INVALID');
+      }
+    }
+    const q = s.toLowerCase();
+    const all = await dialogsList(c, 0);
+    const hit =
+      all.find((d) => String(d?.title ?? '').toLowerCase() === q) ??
+      all.find((d) => String(d?.title ?? '').toLowerCase().includes(q)) ??
+      all.find((d) => String(d?.entity?.username ?? '').toLowerCase() === link.toLowerCase());
+    if (hit) return hit.entity;
+    throw new Error('PEER_ID_INVALID');
+  }
+
+  return {
+    async sendCode(apiId, apiHash, phone) {
+      await this.cancelPending();
+      const c = new TelegramClient(new StringSession(''), apiId, apiHash, clientOptions() as any);
+      await withTimeout(c.connect(), 25000, 'TIMEOUT');
+      const sent: any = await c.invoke(
+        new Api.auth.SendCode({
+          phoneNumber: phone,
+          apiId,
+          apiHash,
+          settings: new Api.CodeSettings({ allowFlashcall: false, currentNumber: false, allowAppHash: true, allowMissedCall: false })
+        } as any)
+      );
+      pending = { client: c, phone, phoneCodeHash: String(sent.phoneCodeHash ?? '') };
+      const cls = String(sent?.type?.className ?? '');
+      return { phoneCodeHash: String(sent.phoneCodeHash ?? ''), maskedPhone: maskPhone(phone), viaApp: /App|Firebase|Fragment/.test(cls) };
+    },
+
+    async signInCode(p: TgLoginPending, code: string): Promise<TgCodeResult> {
+      if (!pending) throw new Error('PHONE_CODE_EXPIRED');
+      try {
+        await pending.client.invoke(new Api.auth.SignIn({ phoneNumber: p.phone || pending.phone, phoneCodeHash: pending.phoneCodeHash, phoneCode: code }));
+      } catch (e) {
+        if (/SESSION_PASSWORD_NEEDED/.test(String((e as Error)?.message || e))) return { ok: false, needPassword: true };
+        throw e;
+      }
+      const c = pending.client;
+      const session = String((c.session as any).save());
+      const me = await meOf(c);
+      pending = null;
+      client = c;
+      const auth: TgAuthResult = { session, me };
+      return { ok: true, auth };
+    },
+
+    async signInPassword(_p: TgLoginPending, password: string): Promise<TgAuthResult> {
+      if (!pending) throw new Error('PHONE_CODE_EXPIRED');
+      const pwd: any = await pending.client.invoke(new Api.account.GetPassword());
+      const check: any = await computeCheck(pwd, password);
+      await pending.client.invoke(new Api.auth.CheckPassword({ password: check } as any));
+      const c = pending.client;
+      const session = String((c.session as any).save());
+      const me = await meOf(c);
+      pending = null;
+      client = c;
+      return { session, me };
+    },
+
+    async cancelPending() {
+      if (pending) {
+        const c = pending.client;
+        pending = null;
+        try {
+          await c.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+    },
+
+    async connect(session, apiId, apiHash) {
+      if (client) {
+        try {
+          await client.disconnect();
+        } catch {
+          /* ignore */
+        }
+        client = null;
+      }
+      const c = new TelegramClient(new StringSession(session), apiId, apiHash, clientOptions() as any);
+      await withTimeout(c.connect(), 25000, 'TIMEOUT');
+      client = c;
+      try {
+        const ok = await withTimeout(c.isUserAuthorized(), 15000, 'TIMEOUT');
+        if (!ok) throw new Error('AUTH_KEY_UNREGISTERED');
+      } catch (e) {
+        client = null;
+        try {
+          await c.disconnect();
+        } catch {
+          /* ignore */
+        }
+        throw e;
+      }
+    },
+
+    isConnected() {
+      const c: any = client;
+      if (!c) return false;
+      try {
+        if (typeof c.isConnected === 'function') return !!c.isConnected();
+      } catch {
+        /* ignore */
+      }
+      return !!c.connected;
+    },
+
+    async me() {
+      return await meOf(requireClient());
+    },
+
+    async listChats(opts) {
+      const c = requireClient();
+      const filter = opts.filter ?? 'all';
+      const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
+      const raw = filter === 'archive' ? await dialogsList(c, 1) : await dialogsList(c, 0);
+      let list = raw.filter((d) => d && d.entity);
+      if (filter === 'unread') list = list.filter((d) => Number(d.unreadCount) > 0);
+      const q = String(opts.query ?? '').trim().toLowerCase().replace(/^@/, '');
+      if (q) {
+        list = list.filter(
+          (d) =>
+            String(d.title ?? '').toLowerCase().includes(q) ||
+            String(d.entity?.username ?? '').toLowerCase().includes(q) ||
+            String(d.entity?.id ?? '') === q
+        );
+      }
+      const archived = filter === 'archive';
+      return { chats: list.slice(0, limit).map((d) => dialogOf(d, archived)), total: list.length };
+    },
+
+    async chatInfo(ref) {
+      const c = requireClient();
+      const entity = await resolveEntity(ref);
+      const chat: TgDialog = {
+        id: String(entity?.id ?? ''),
+        title: entityTitle(entity),
+        type: entityType(entity),
+        ...(entityUsername(entity) ? { username: entityUsername(entity) } : {})
+      };
+      let about = '';
+      let membersCount = 0;
+      try {
+        const full: any = await c.invoke(
+          new Api.users.GetFullUser({ id: entity } as any)
+        );
+        about = String(full?.fullUser?.about ?? '');
+      } catch {
+        /* не пользователь — пробуем канал/чат */
+      }
+      try {
+        if (!about) {
+          const full: any = await c.invoke(new Api.channels.GetFullChannel({ channel: entity } as any));
+          about = String(full?.fullChat?.about ?? '');
+          membersCount = Number(full?.fullChat?.participantsCount ?? 0) || 0;
+        }
+      } catch {
+        try {
+          const full: any = await c.invoke(new Api.messages.GetFullChat({ chatId: entity?.id } as any));
+          about = String(full?.fullChat?.about ?? '');
+          membersCount = Number(full?.fullChat?.participants?.participants?.length ?? 0) || 0;
+        } catch {
+          /* необязательно */
+        }
+      }
+      return { chat, ...(about ? { about } : {}), ...(membersCount ? { membersCount } : {}) };
+    },
+
+    async members(ref, limit) {
+      const c = requireClient();
+      const entity = await resolveEntity(ref);
+      const raw: any[] = (await c.getParticipants(entity, { limit: Math.min(100, Math.max(1, limit)) })) as any[];
+      const list = Array.isArray(raw) ? raw : [];
+      return list.map((p: any) => ({
+        id: String(p?.id ?? ''),
+        name: [p?.firstName, p?.lastName].filter(Boolean).join(' ') || p?.title || String(p?.username ?? p?.id ?? ''),
+        ...(p?.username ? { username: String(p.username) } : {}),
+        ...(p?.bot ? { bot: true } : {})
+      })) as TgMember[];
+    },
+
+    async readMessages(ref, opts) {
+      const c = requireClient();
+      const entity = await resolveEntity(ref);
+      const chat: TgDialog = { id: String(entity?.id ?? ''), title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+      const raw: any[] = (await c.getMessages(entity, {
+        limit: Math.min(100, Math.max(1, opts.limit)),
+        ...(opts.offsetId ? { offsetId: opts.offsetId } : {}),
+        ...(opts.topic ? { replyTo: opts.topic } : {})
+      } as any)) as any[];
+      const arr = (Array.isArray(raw) ? raw : []).filter((m) => m && m.id);
+      const out: TgMessage[] = [];
+      for (const m of arr) {
+        const sender = m?.out ? 'Вы' : await cachedSender(m, c);
+        out.push(messageOf(m, chat.id, sender));
+      }
+      return { chat, messages: out };
+    },
+
+    async searchMessages(opts) {
+      const c = requireClient();
+      if (opts.chat) {
+        const entity = await resolveEntity(opts.chat);
+        const chat: TgDialog = { id: String(entity?.id ?? ''), title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+        const raw: any[] = (await c.getMessages(entity, { search: opts.query, limit: Math.min(100, Math.max(1, opts.limit)) } as any)) as any[];
+        const arr = (Array.isArray(raw) ? raw : []).filter((m) => m && m.id);
+        const out: TgMessage[] = [];
+        for (const m of arr) out.push(messageOf(m, chat.id, m?.out ? 'Вы' : await cachedSender(m, c)));
+        return { chat, messages: out };
+      }
+      const res: any = await c.invoke(
+        new Api.messages.SearchGlobal({
+          q: opts.query,
+          filter: new Api.InputMessagesFilterEmpty(),
+          minDate: 0,
+          maxDate: 0,
+          offsetPeer: new Api.InputPeerEmpty(),
+          offsetId: 0,
+          offsetRate: 0,
+          limit: Math.min(100, Math.max(1, opts.limit))
+        } as any)
+      );
+      const chats = new Map<string, any>();
+      for (const ch of (Array.isArray(res?.chats) ? res.chats : [])) if (ch && ch.id !== undefined) chats.set(String(ch.id), ch);
+      const rawMsgs: any[] = Array.isArray(res?.messages) ? res.messages : [];
+      const out: TgMessage[] = [];
+      for (const m of rawMsgs) {
+        if (!m || !m.id || String(m.className ?? '').startsWith('MessageService')) continue;
+        const peer = m.peerId;
+        const pid = String(peer?.userId ?? peer?.channelId ?? peer?.chatId ?? '');
+        const ch = chats.get(pid);
+        const chatId = String(ch?.id ?? pid);
+        const sender = m?.out ? 'Вы' : entityTitle(ch) || '';
+        out.push({ ...messageOf(m, chatId, sender), ...(ch ? { chatTitle: entityTitle(ch) } : {}) } as any);
+      }
+      return { messages: out };
+    },
+
+    async sendMessage(opts) {
+      const c = requireClient();
+      const entity = await resolveEntity(opts.chat);
+      const msg: any = await c.sendMessage(entity, {
+        message: opts.text,
+        ...(opts.replyTo ? { replyTo: opts.replyTo } : {})
+      } as any);
+      const chat: TgDialog = { id: String(entity?.id ?? ''), title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+      return { chat, message: { id: Number(msg?.id ?? 0), chatId: chat.id, date: Number(msg?.date ?? Math.floor(Date.now() / 1000)), from: 'Вы', text: opts.text, out: true } };
+    },
+
+    async forwardMessages(opts) {
+      const c = requireClient();
+      const fromEntity = await resolveEntity(opts.from);
+      const toEntity = await resolveEntity(opts.to);
+      const res: any = await c.forwardMessages(toEntity, { messages: opts.ids, fromPeer: fromEntity } as any);
+      const chat: TgDialog = { id: String(toEntity?.id ?? ''), title: entityTitle(toEntity), type: entityType(toEntity), ...(entityUsername(toEntity) ? { username: entityUsername(toEntity) } : {}) };
+      const ids = (Array.isArray(res) ? res : []).map((m: any) => Number(m?.id ?? 0)).filter((n: number) => n > 0);
+      return { chat, ids: ids.length ? ids : [] };
+    },
+
+    async deleteMessages(ref, ids) {
+      const c = requireClient();
+      const entity = await resolveEntity(ref);
+      try {
+        await c.deleteMessages(entity, ids, { revoke: true } as any);
+      } catch {
+        await c.deleteMessages(entity, ids, {} as any);
+      }
+      const chat: TgDialog = { id: String(entity?.id ?? ''), title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+      return { chat, deleted: ids.length };
+    },
+
+    async markRead(ref, maxId) {
+      const c = requireClient();
+      const entity = await resolveEntity(ref);
+      const peer = await c.getInputEntity(entity);
+      const top = Number(maxId) || 0;
+      try {
+        await c.invoke(new Api.messages.ReadHistory({ peer, maxId: top } as any));
+      } catch {
+        if (String(entity?.className) === 'Channel') {
+          await c.invoke(new Api.channels.ReadHistory({ channel: entity, maxId: top } as any));
+        } else {
+          throw new Error('CHAT_WRITE_FORBIDDEN');
+        }
+      }
+      const chat: TgDialog = { id: String(entity?.id ?? ''), title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+      return { chat };
+    },
+
+    async downloadMedia(ref, id) {
+      const c = requireClient();
+      const entity = await resolveEntity(ref);
+      const raw: any[] = (await c.getMessages(entity, { ids: [id] } as any)) as any[];
+      const m = Array.isArray(raw) ? raw[0] : null;
+      if (!m || !m.id) throw new Error('MESSAGE_ID_INVALID');
+      const kind = mediaKind(m);
+      if (!kind || !m.media) throw new Error('У сообщения нет вложения');
+      const { name, mime } = fileNameOf(m);
+      const buf = await c.downloadMedia(m.media as any, {} as any);
+      if (!buf || typeof buf === 'string') throw new Error('DOWNLOAD_FAILED');
+      const dir = join(filesRoot(), safeFileName(String(entity?.id ?? 'chat')));
+      mkdirSync(dir, { recursive: true });
+      const safe = safeFileName(name);
+      const path = join(dir, String(id) + '_' + safe);
+      writeFileSync(path, buf);
+      return { path, name: safe, kind, size: buf.length, ...(mime ? { mime } : {}) };
+    },
+
+    async disconnect() {
+      await this.cancelPending();
+      if (client) {
+        const c = client;
+        client = null;
+        try {
+          await c.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  } satisfies TgBackend;
+}

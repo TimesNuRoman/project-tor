@@ -1,0 +1,34 @@
+      {keyModal ? (
+        <div className="key-modal-backdrop" onPointerDown={() => setKeyModal(false)}>
+          <div className="key-modal" onPointerDown={(e) => e.stopPropagation()}>
+            <h4>Ключ MiniMax</h4>
+            <p>
+              Вставь ключ M Plan (начинается с sk-cp-…) или обычный API-ключ. Он сохранится
+              только в этом браузере и уйдёт напрямую в MiniMax — наш сервер его не видит.
+            </p>
+            <input
+              autoFocus
+              type="password"
+              value={keyValue}
+              placeholder="sk-cp-…"
+              onChange={(e) => setKeyValue(e.target.value)}
+            />
+            <div className="km-actions">
+              <button className="tool" onClick={() => setKeyModal(false)}>
+                Отмена
+              </button>
+              <button
+                className="tool primary"
+                onClick={() => {
+                  setLocalKeyCloud(keyValue.trim());
+                  setKeyValue('');
+                  setKeyModal(false);
+                  setNote('Ключ сохранён в браузере — модели MiniMax доступны');
+                }}
+              >
+                Сохранить
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}

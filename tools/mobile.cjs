@@ -1,0 +1,23 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const page = await ctx.newPage();
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('http://127.0.0.1:4174/', { waitUntil: 'networkidle' });
+  await page.waitForTimeout(600);
+  const box = await page.locator('svg.canvas').boundingBox();
+  await page.getByRole('button', { name: /Прямоугольник/ }).click();
+  await page.mouse.move(box.x + 60, box.y + 120);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 260, box.y + 300, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(300);
+  await page.getByRole('button', { name: 'Слои' }).click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/mobile-01.png' });
+  const layers = await page.locator('.layer').count();
+  console.log(JSON.stringify({ layers, errs }));
+  await browser.close();
+})();

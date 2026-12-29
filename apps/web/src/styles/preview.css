@@ -1,0 +1,234 @@
+/* ===== Просмотр макета: панель в дизайн-коде (графит, акцент, линии) ===== */
+.pv {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;
+  z-index: 320;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  background: var(--panel);
+  color: var(--text);
+}
+html.kbd-open .pv {
+  height: var(--vv-h, 100dvh);
+  top: var(--vv-top, 0);
+}
+.pv-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  padding: 7px 8px;
+  padding-top: max(7px, env(safe-area-inset-top));
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.pv-bar .site-btn {
+  height: 34px;
+  min-width: 34px;
+  padding: 0;
+  border-radius: 10px;
+  color: var(--muted);
+  transition: background var(--dur-1) var(--ease-soft), color var(--dur-1) var(--ease-soft);
+}
+.pv-bar .site-btn:hover { background: var(--panel-2); color: var(--ink); }
+.pv-bar .site-btn.on { background: var(--ink-bg); color: #fff; box-shadow: none; }
+.pv-bar .site-btn.err { color: var(--danger); }
+.pv-bar .pv-close { margin-left: 2px; }
+.pv-bar .pv-close:hover { background: var(--danger-soft); color: var(--danger); }
+.pv-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  height: 34px;
+  margin: 0 4px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--panel-3);
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  overflow: hidden;
+  white-space: nowrap;
+}
+.pv-scheme { flex: none; color: var(--gray); font-weight: 600; }
+.pv-addr {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+  font-weight: 700;
+}
+
+/* Панель инструментов: листы — вкладки в одну прокручиваемую строку,
+   ширина — сегментный переключатель с акцентной рамкой выбранного. */
+.pv-tools {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-width: 0;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+.pv-group {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.pv-sheets {
+  flex: 1 1 260px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.pv-sheets::-webkit-scrollbar { display: none; }
+.pv-widths {
+  flex: none;
+  gap: 2px;
+  margin-left: auto;
+  padding: 3px;
+  border-radius: 13px;
+  background: var(--panel-2);
+}
+.pv-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-family: inherit;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-soft), color var(--dur-1) var(--ease-soft), box-shadow var(--dur-1) var(--ease-soft);
+}
+.pv-chip:hover { background: var(--panel-2); color: var(--ink); }
+.pv-chip svg { flex: none; color: var(--gray); }
+.pv-chip.on {
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 700;
+  box-shadow: inset 0 0 0 1.5px var(--accent), 0 0 0 3px rgba(255, 77, 46, 0.10);
+}
+.pv-chip.on svg { color: var(--accent); }
+.pv-widths .pv-chip { height: 30px; padding: 0 11px; }
+.pv-widths .pv-chip:hover { background: color-mix(in srgb, var(--panel) 85%, transparent); }
+.pv-widths .pv-chip.on { background: var(--panel); }
+.pv-error { flex: none; }
+.pv-dev { flex: none; }
+
+.pv-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  align-items: stretch;
+  background: var(--panel-2);
+  background-image: radial-gradient(#d7dce4 1px, transparent 1px);
+  background-size: 18px 18px;
+  overflow: hidden;
+}
+.pv-viewport {
+  position: relative;
+  flex: none;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--panel);
+  margin: 0 auto;
+}
+.pv-viewport.framed {
+  box-shadow: 0 0 0 1px #d7dce4, 0 24px 60px rgba(18, 22, 28, 0.12);
+}
+.pv-frame {
+  display: block;
+  border: 0;
+  background: var(--panel);
+  transform-origin: 0 0;
+  flex: none;
+}
+.pv-loading {
+  margin: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: calc(12.5px * var(--ui-fs, 1));
+}
+.pv-fail {
+  margin: auto;
+  max-width: 340px;
+  padding: 20px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  color: var(--muted);
+}
+.pv-fail > svg { color: var(--accent); }
+.pv-fail-title {
+  margin: 0;
+  color: var(--text);
+  font-size: calc(13.5px * var(--ui-fs, 1));
+  font-weight: 600;
+  line-height: 1.4;
+}
+.pv-fail-actions { display: flex; gap: 8px; }
+.pv-fail-actions .pm-chip {
+  height: 34px;
+  padding: 0 15px;
+  font-size: calc(13px * var(--ui-fs, 1));
+}
+
+@media (max-width: 560px) {
+  .pv-bar { padding: 6px 6px; padding-top: max(6px, env(safe-area-inset-top)); gap: 0; }
+  .pv-bar .site-btn { height: 32px; min-width: 32px; }
+  .pv-url { height: 32px; margin: 0 2px; padding: 0 9px; }
+  .pv-print { display: none; }
+  .pv-tools { padding: 7px 8px; gap: 6px 8px; }
+  .pv-sheets { flex: 1 1 100%; }
+  .pv-widths { flex: 1 1 100%; margin-left: 0; }
+  .pv-widths .pv-chip { flex: 1 1 0; padding: 0 6px; }
+  .pv-chip { height: 32px; padding: 0 10px; font-size: calc(12px * var(--ui-fs, 1)); }
+}
+
+/* Кнопка «смотреть в браузере» в строке проекта */
+.pm-eye {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.pm-eye:hover { background: var(--accent-soft); color: var(--accent); }
+@media (max-width: 480px) {
+  .pm-eye { width: 28px; height: 28px; }
+  .pm-eye svg { width: 16px; height: 16px; }
+}

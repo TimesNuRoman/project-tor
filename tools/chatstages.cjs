@@ -1,0 +1,30 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('http://127.0.0.1:4174/#/app/editor', { waitUntil: 'networkidle' });
+  await page.evaluate(async () => {
+    const res = await fetch('http://127.0.0.1:8796/api/auth/guest', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const j = await res.json();
+    localStorage.setItem('panel.token', j.token);
+    localStorage.setItem('panel.serverUrl', 'http://127.0.0.1:8796');
+    localStorage.setItem('panel.minimaxKey', 'test-key');
+  });
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.waitForTimeout(900);
+  await page.locator('.chat-toggle').click();
+  await page.waitForTimeout(300);
+  await page.locator('.composer-pill textarea').fill('Собери экран лендинга');
+  await page.keyboard.press('Enter');
+  await page.waitForTimeout(6000);
+  await page.locator('.tool-calls').first().click().catch(() => {});
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/chat-stages.png' });
+  const reasoning = await page.locator('.reasoning').count();
+  const calls = await page.locator('.tool-calls li').count();
+  const body = await page.locator('.agent-body').first().innerText().catch(() => '');
+  console.log(JSON.stringify({ reasoning, calls, body: body.slice(0, 120), errs }));
+  await browser.close();
+})();

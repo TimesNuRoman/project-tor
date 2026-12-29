@@ -1,0 +1,18 @@
+{
+  "name": "@panel/desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "server": "node scripts/build-server.mjs",
+    "sidecar": "node scripts/stage-sidecar.mjs",
+    "icons": "node scripts/make-icons.mjs",
+    "dev": "npm run server && npm run sidecar && tauri dev",
+    "build": "npm run server && npm run sidecar && tauri build",
+    "build:win": "npm run server -- --ort win32-x64 && npm run sidecar -- --target x86_64-pc-windows-msvc && tauri build --target x86_64-pc-windows-msvc --bundles nsis --runner cargo-xwin"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.5.0",
+    "esbuild": "^0.24.0"
+  }
+}

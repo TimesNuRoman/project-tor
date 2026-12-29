@@ -1,0 +1,21 @@
+const { chromium } = require('playwright');
+(async () => {
+  const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 2 });
+  const errs = [];
+  page.on('pageerror', e => errs.push(e.message));
+  await page.goto('https://panel-editor.space.mcode.io/?v=11#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
+  await page.waitForTimeout(900);
+  const box = await page.locator('svg.canvas').boundingBox();
+  await page.locator('.rail .icon-btn').nth(3).click();
+  await page.mouse.move(box.x + 240, box.y + 160);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 460, box.y + 330, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForTimeout(400);
+  const bar = await page.locator('.selection-bar').count();
+  const titles = await page.locator('.selection-bar [title]').evaluateAll(els => els.map(e => e.getAttribute('title')));
+  await page.screenshot({ path: '/workspace/panel/docs/screenshots/live-bar.png' });
+  console.log(JSON.stringify({ bar, titles, errs }));
+  await browser.close();
+})();
