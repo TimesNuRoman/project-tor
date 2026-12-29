@@ -28,15 +28,18 @@ import { useFilesSync } from '../lib/cloudFiles';
 import {
   APP_VERSION,
   LOCAL_MODEL_CATALOG,
+  UPDATE_GITHUB_REPO,
   bridgeProvider,
   isBridgeModel,
   isLocalModel,
   isUpdateAvailable,
   type LocalStatus,
-  type UpdateManifest
+  type UpdateManifest,
+  type UpdateSource
 } from '@panel/core';
 import { getBridgeStatus, type BridgeStatus } from '../lib/modelBridge';
-import { checkUpdate, tauriInvoke, updateApi, type UpdateEnv, type UpdateJob } from '../lib/update';
+import { checkUpdate, tauriInvoke, type UpdateEnv } from '../lib/update';
+import { useUpdateInstall } from '../lib/useUpdateInstall';
 import { useCloud } from '../lib/cloud';
 import { api } from '../lib/api';
 import {
@@ -472,11 +475,15 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [bridgeBusy, setBridgeBusy] = useState(false);
   const canTauri = !!tauriInvoke();
   const [upd, setUpd] = useState<UpdState>({ kind: 'idle' });
-  const [updJob, setUpdJob] = useState<UpdateJob | null>(null);
-  const [updNote, setUpdNote] = useState('');
-  const [updLaunching, setUpdLaunching] = useState(false);
-  const updTimer = useRef<number | null>(null);
-  const updLaunched = useRef(false);
+  const [updSource, setUpdSource] = useState<UpdateSource | null>(null);
+  const {
+    job: updJob,
+    note: updNote,
+    launching: updLaunching,
+    pct: updPct,
+    start: startUpdateInstall,
+    setNote: setUpdNote
+  } = useUpdateInstall();
   // Настольное приложение: автозапуск, горячая клавиша мини-чата, трей
   const [dPrefs, setDPrefs] = useState<DesktopPrefs | null>(null);
   const [hkInput, setHkInput] = useState('');
@@ -933,6 +940,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     setUpdNote('');
     try {
       const res = await checkUpdate();
+      setUpdSource(res.manifest.source === 'github' ? 'github' : 'site');
       if (isUpdateAvailable({ version: APP_VERSION, build }, res.manifest)) {
         setUpd({ kind: 'available', manifest: res.manifest, env: res.env });
       } else {
@@ -942,58 +950,6 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       setUpd({ kind: 'error', message: (err as Error)?.message ?? 'Не удалось проверить обновления' });
     }
   };
-
-  /** Установка обновления в приложении: загрузка установщика. */
-  const startUpdateInstall = async () => {
-    setUpdNote('Начинаем загрузку установщика…');
-    updLaunched.current = false;
-    setUpdLaunching(false);
-    try {
-      const job = await updateApi.install();
-      setUpdJob(job);
-    } catch (err) {
-      setUpdNote('Не удалось начать установку: ' + ((err as Error)?.message ?? 'ошибка'));
-    }
-  };
-
-  // следим за загрузкой установщика обновления
-  useEffect(() => {
-    if (!updJob || updJob.state !== 'running') return;
-    updTimer.current = window.setInterval(() => {
-      void updateApi
-        .job(updJob.id)
-        .then((j) => {
-          setUpdJob(j);
-          if (j.state === 'done' && j.installerPath && !updLaunched.current) {
-            updLaunched.current = true;
-            setUpdLaunching(true);
-            setUpdNote('Установщик скачан и проверен — запускаем и перезапускаем Project Tor…');
-            void updateApi
-              .runInstaller(j.installerPath)
-              .then((ran) => {
-                if (!ran) {
-                  updLaunched.current = false;
-                  setUpdLaunching(false);
-                  setUpdNote('Установщик сохранён: ' + j.installerPath + '. Запусти его вручную, чтобы обновить Project Tor.');
-                }
-              })
-              .catch((err: Error) => {
-                updLaunched.current = false;
-                setUpdLaunching(false);
-                setUpdNote('Не удалось запустить установщик: ' + (err?.message ?? 'ошибка'));
-              });
-          }
-          if (j.state === 'error') {
-            updLaunched.current = false;
-            setUpdLaunching(false);
-          }
-        })
-        .catch(() => undefined);
-    }, 700);
-    return () => {
-      if (updTimer.current) window.clearInterval(updTimer.current);
-    };
-  }, [updJob]);
 
   const clearThumbs = () => {
     try {
@@ -1046,11 +1002,6 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
           LOCAL_MODEL_CATALOG.length +
           ' установлено · ' +
           (localStatus?.runtimeInstalled ? 'движок на месте' : 'движок не поставлен');
-
-  const updPct =
-    updJob?.state === 'running' && updJob.total
-      ? Math.min(100, Math.round((updJob.received / updJob.total) * 100))
-      : 0;
 
   const pageTitle: Record<Page, string> = {
     list: 'Настройки',
@@ -3202,6 +3153,15 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 <span className="st-badge" data-upd="where">{canTauri ? 'приложение на компьютере' : 'браузер'}</span>
               </div>
               <div className="st-data-row">
+                <span className="st-label">Откуда обновления</span>
+                <span className="st-badge" data-upd="source">
+                  {updSource === 'site'
+                    ? 'сайт Project Tor'
+                    : 'GitHub · ' +
+                      (upd.kind === 'available' ? upd.manifest.repo || UPDATE_GITHUB_REPO : UPDATE_GITHUB_REPO)}
+                </span>
+              </div>
+              <div className="st-data-row">
                 <span className="st-label">Обновления</span>
                 <span className="st-badge" data-upd="state">
                   {upd.kind === 'idle'
@@ -3250,6 +3210,17 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                         <li key={i}>{n}</li>
                       ))}
                     </ul>
+                  ) : null}
+                  {upd.manifest.releaseUrl ? (
+                    <a
+                      className="upd-release"
+                      data-upd="release"
+                      href={upd.manifest.releaseUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Открыть релиз на GitHub
+                    </a>
                   ) : null}
                   {upd.manifest.installer ? (
                     canTauri && upd.env?.canInstall ? (

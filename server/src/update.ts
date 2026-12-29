@@ -7,11 +7,14 @@ import { createReadStream, mkdirSync, rmSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import {
   APP_VERSION,
+  UPDATE_GITHUB_REPO,
   UPDATE_MANIFEST_URL,
+  parseGithubRelease,
   parseUpdateManifest,
   type UpdateManifest
 } from '@panel/core';
 import { download, type Progress } from './localModel.js';
+import { githubConsoleEnv } from './github.js';
 
 function dataRoot(): string {
   return process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data');
@@ -27,8 +30,52 @@ export function manifestUrl(): string {
   return process.env.PANEL_UPDATE_URL ?? UPDATE_MANIFEST_URL;
 }
 
-/** Скачивает и разбирает update.json. */
-export async function fetchUpdateManifest(): Promise<UpdateManifest> {
+/** Репозиторий GitHub с релизами (можно подменить для проверок). */
+export function updateRepo(): string {
+  return (process.env.PANEL_UPDATE_REPO ?? UPDATE_GITHUB_REPO).trim() || UPDATE_GITHUB_REPO;
+}
+
+function githubApiBase(): string {
+  return (process.env.GITHUB_API_BASE ?? 'https://api.github.com').replace(/\/$/, '');
+}
+
+/** Адрес последнего релиза GitHub. */
+export function githubReleaseUrl(repo = updateRepo()): string {
+  return githubApiBase() + '/repos/' + repo + '/releases/latest';
+}
+
+/**
+ * Скачивает и разбирает последний релиз GitHub (публичный репозиторий:
+ * токен не обязателен, но если владелец подключил GitHub — он поднимает лимит запросов).
+ */
+export async function fetchGithubManifest(): Promise<UpdateManifest> {
+  const repo = updateRepo();
+  const headers: Record<string, string> = {
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+    'user-agent': 'Project-Tor'
+  };
+  const token = githubConsoleEnv().GITHUB_TOKEN;
+  if (token) headers.authorization = 'Bearer ' + token;
+  let res: Response;
+  try {
+    res = await fetch(githubReleaseUrl(repo), { headers, signal: AbortSignal.timeout(10000) });
+  } catch {
+    throw new Error('GitHub не отвечает');
+  }
+  if (res.status === 404) throw new Error('На GitHub (' + repo + ') пока нет релизов');
+  if (!res.ok) throw new Error('GitHub ответил ошибкой ' + res.status);
+  let json: unknown;
+  try {
+    json = await res.json();
+  } catch {
+    throw new Error('GitHub вернул не JSON');
+  }
+  return parseGithubRelease(json, repo);
+}
+
+/** Скачивает и разбирает update.json с сайта. */
+export async function fetchSiteManifest(): Promise<UpdateManifest> {
   let res: Response;
   try {
     res = await fetch(manifestUrl(), {
@@ -47,6 +94,27 @@ export async function fetchUpdateManifest(): Promise<UpdateManifest> {
     throw new Error('Сервер обновлений вернул не JSON — попробуй позже');
   }
   return parseUpdateManifest(json);
+}
+
+/**
+ * Сведения об обновлении: сначала последний релиз на GitHub, а если его нет
+ * (или GitHub недоступен) — файл update.json на сайте.
+ */
+export async function fetchUpdateManifest(): Promise<UpdateManifest> {
+  let ghErr = '';
+  try {
+    return await fetchGithubManifest();
+  } catch (err) {
+    ghErr = (err as Error)?.message ?? 'ошибка';
+  }
+  try {
+    return await fetchSiteManifest();
+  } catch (err) {
+    const siteErr = (err as Error)?.message ?? 'ошибка';
+    // Привычная ошибка сети сайта — её и показываем, иначе добавляем причину GitHub.
+    if (/связаться с сервером обновлений/.test(siteErr)) throw new Error(siteErr);
+    throw new Error(siteErr + ' · GitHub: ' + ghErr);
+  }
 }
 
 /** Сведения о среде: версия, платформа, можно ли ставить обновление сами. */

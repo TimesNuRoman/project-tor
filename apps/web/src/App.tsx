@@ -20,6 +20,7 @@ import SettingsScreen from './components/SettingsScreen';
 import IntegrationsScreen from './components/IntegrationsScreen';
 import LibraryScreen from './components/LibraryScreen';
 import StorageScreen from './components/StorageScreen';
+import UpdateBanner from './components/UpdateBanner';
 import HelpOverlay from './components/HelpOverlay';
 import AnimSheet from './components/AnimSheet';
 import BrandBookSheet from './components/BrandBookSheet';
@@ -508,6 +509,8 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [doc, selection, setTool, select, commit, undo, redo]);
 
+  const updateBanner = <UpdateBanner onOpenSettings={() => go('settings')} />;
+
   const go = (r: Route) => {
     const hashes: Partial<Record<Route, string>> = {
       landing: '#/',
@@ -563,6 +566,7 @@ export default function App() {
           onBack={() => go('landing')}
         />
         <PreviewOverlay />
+        {updateBanner}
       </div>
     );
   }
@@ -610,6 +614,7 @@ export default function App() {
           onOpenStorage={() => go('storage')}
           onOpenIntegrations={() => go('integrations')}
         />
+        {updateBanner}
       </div>
     );
   }
@@ -626,6 +631,7 @@ export default function App() {
           onOpenForum={() => go('forum')}
           onOpenStorage={() => go('storage')}
         />
+        {updateBanner}
       </div>
     );
   }
@@ -642,6 +648,7 @@ export default function App() {
           onOpenStorage={() => go('storage')}
           onOpenIntegrations={() => go('integrations')}
         />
+        {updateBanner}
       </div>
     );
   }
@@ -668,6 +675,7 @@ export default function App() {
         <FontGenSheet />
         <MatteProgress />
         <KitSheet />
+        {updateBanner}
       </div>
     );
   }
@@ -684,6 +692,7 @@ export default function App() {
           onOpenIntegrations={() => go('integrations')}
           onBack={() => go('landing')}
         />
+        {updateBanner}
       </div>
     );
   }
@@ -831,6 +840,7 @@ export default function App() {
         <FontGenSheet />
       <MatteProgress />
       <KitSheet />
+      {updateBanner}
     </div>
   );
 }
