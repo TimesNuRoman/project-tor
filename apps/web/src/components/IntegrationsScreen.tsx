@@ -18,10 +18,14 @@ import {
   telegramLoginCode,
   telegramLoginPassword,
   telegramLoginStart,
+  telegramRename,
   telegramReset,
+  telegramSetDefault,
   telegramStatus,
   telegramTest,
-  type TelegramStatus
+  type TelegramLoginDone,
+  type TelegramStatus,
+  type TgAccountView
 } from '../lib/telegram';
 
 interface Props {
@@ -83,12 +87,16 @@ export default function IntegrationsScreen({
     cfEmail: '',
     cfKey: ''
   });
-  // Telegram (режим аккаунта): вход по коду и облачному паролю, статус.
+  // Telegram (режим аккаунта): вход по коду и облачному паролю, статус, несколько аккаунтов.
   const [tg, setTg] = useState<{ state: 'loading' | 'ready' | 'off'; st?: TelegramStatus; error?: string }>({ state: 'loading' });
   const [tgStep, setTgStep] = useState<'creds' | 'code' | 'password'>('creds');
   const [tgBusy, setTgBusy] = useState(false);
   const [tgNote, setTgNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [tgForm, setTgForm] = useState({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
+  const [tgForm, setTgForm] = useState({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
+  const [tgAdd, setTgAdd] = useState(false);
+  const [tgPending, setTgPending] = useState('');
+  const [tgRenaming, setTgRenaming] = useState('');
+  const [tgLabelDraft, setTgLabelDraft] = useState('');
 
   /* ---------- GitHub ---------- */
   async function loadGithub(refresh: boolean) {
@@ -382,16 +390,61 @@ export default function IntegrationsScreen({
     }
   }
 
+  /** Аккаунты из статуса (старый сервер может не прислать список — тогда один). */
+  function tgAccounts(): TgAccountView[] {
+    const list = tg.st?.accounts ?? [];
+    if (list.length) return list;
+    if (tg.st?.configured && tg.st.me) {
+      return [
+        {
+          id: tg.st.defaultId ?? 'default',
+          label: '',
+          isDefault: true,
+          configured: true,
+          hasSession: true,
+          connected: tg.st.connected,
+          apiId: tg.st.apiId,
+          apiHashHint: tg.st.apiHashHint,
+          phone: tg.st.phone,
+          me: tg.st.me
+        }
+      ];
+    }
+    return [];
+  }
+
+  function tgTitle(a: TgAccountView): string {
+    const name = [a.me?.firstName, a.me?.lastName].filter(Boolean).join(' ');
+    return a.label || name || (a.me?.username ? '@' + a.me.username : '') || a.id;
+  }
+
+  async function tgRefresh(note?: { ok: boolean; text: string } | null) {
+    try {
+      const st = await telegramStatus();
+      setTg({ state: 'ready', st });
+      if (note !== undefined) setTgNote(note);
+    } catch {
+      /* статус не критичен */
+    }
+  }
+
   async function tgStart() {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramLoginStart(tgForm.apiId.trim(), tgForm.apiHash.trim(), tgForm.phone.trim());
+      const r = await telegramLoginStart(
+        tgForm.apiId.trim(),
+        tgForm.apiHash.trim(),
+        tgForm.phone.trim(),
+        tgForm.label.trim() || undefined,
+        tgPending || undefined
+      );
       if (!r.ok) {
         setTgNote({ ok: false, text: r.error || 'Не удалось отправить код' });
         return;
       }
+      if (r.accountId) setTgPending(r.accountId);
       setTgStep('code');
       setTgForm((f) => ({ ...f, code: '', password: '' }));
       setTgNote({
@@ -405,19 +458,26 @@ export default function IntegrationsScreen({
     }
   }
 
+  function tgLoginDone(r: TelegramLoginDone, text: string): boolean {
+    if (r.ok && r.status) {
+      setTg({ state: 'ready', st: r.status });
+      setTgStep('creds');
+      setTgPending('');
+      setTgAdd(false);
+      setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
+      setTgNote({ ok: true, text });
+      return true;
+    }
+    return false;
+  }
+
   async function tgCode() {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramLoginCode(tgForm.code.trim());
-      if (r.ok && r.status) {
-        setTg({ state: 'ready', st: r.status });
-        setTgStep('creds');
-        setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
-        setTgNote({ ok: true, text: 'Аккаунт Телеграм подключён' });
-        return;
-      }
+      const r = await telegramLoginCode(tgForm.code.trim(), tgPending || undefined);
+      if (tgLoginDone(r, 'Аккаунт Телеграм подключён')) return;
       if (r.needPassword) {
         setTgStep('password');
         setTgNote({ ok: true, text: r.error || 'Включён облачный пароль — введи пароль Telegram' });
@@ -436,14 +496,8 @@ export default function IntegrationsScreen({
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramLoginPassword(tgForm.password);
-      if (r.ok && r.status) {
-        setTg({ state: 'ready', st: r.status });
-        setTgStep('creds');
-        setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
-        setTgNote({ ok: true, text: 'Аккаунт Телеграм подключён' });
-        return;
-      }
+      const r = await telegramLoginPassword(tgForm.password, tgPending || undefined);
+      if (tgLoginDone(r, 'Аккаунт Телеграм подключён')) return;
       setTgNote({ ok: false, text: r.error || 'Пароль не подошёл' });
     } catch (err) {
       setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось войти' });
@@ -455,23 +509,19 @@ export default function IntegrationsScreen({
   async function tgCancelLogin() {
     setTgStep('creds');
     setTgNote(null);
-    await telegramLoginCancel();
+    await telegramLoginCancel(tgPending || undefined);
+    setTgPending('');
   }
 
-  async function tgTest() {
+  async function tgTest(account?: string) {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const r = await telegramTest();
+      const r = await telegramTest(account);
       if (r.ok) {
         setTgNote({ ok: true, text: r.summary || 'Телеграм на связи' });
-        try {
-          const st = await telegramStatus();
-          setTg({ state: 'ready', st });
-        } catch {
-          /* статус не критичен */
-        }
+        await tgRefresh();
       } else {
         setTgNote({ ok: false, text: r.error || 'Проверка не прошла' });
       }
@@ -481,18 +531,52 @@ export default function IntegrationsScreen({
       setTgBusy(false);
     }
   }
-  async function tgLogout() {
+
+  async function tgLogout(account?: string) {
     if (tgBusy) return;
     setTgBusy(true);
     setTgNote(null);
     try {
-      const st = await telegramReset();
+      const st = await telegramReset(account);
       setTg({ state: 'ready', st });
       setTgStep('creds');
-      setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '' });
-      setTgNote({ ok: true, text: 'Аккаунт Телеграм отключён — сессия удалена' });
+      setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
+      setTgNote({ ok: true, text: account ? 'Аккаунт Телеграм отключён — сессия удалена' : 'Все аккаунты Телеграм отключены — сессии удалены' });
+      if (account) setTgAdd(true);
     } catch (err) {
       setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось выйти из аккаунта' });
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
+  async function tgSetDefault(account: string) {
+    if (tgBusy) return;
+    setTgBusy(true);
+    setTgNote(null);
+    try {
+      const st = await telegramSetDefault(account);
+      setTg({ state: 'ready', st });
+      setTgNote({ ok: true, text: 'Основной аккаунт выбран — агент работает с ним по умолчанию' });
+    } catch (err) {
+      setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось выбрать основной аккаунт' });
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
+  async function tgRename(account: string) {
+    if (tgBusy) return;
+    setTgBusy(true);
+    setTgNote(null);
+    try {
+      const st = await telegramRename(account, tgLabelDraft.trim());
+      setTg({ state: 'ready', st });
+      setTgRenaming('');
+      setTgLabelDraft('');
+      setTgNote({ ok: true, text: 'Название аккаунта сохранено' });
+    } catch (err) {
+      setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось переименовать аккаунт' });
     } finally {
       setTgBusy(false);
     }
@@ -1083,182 +1167,330 @@ export default function IntegrationsScreen({
                   </button>
                 </div>
               </section>
-            ) : tg.st?.configured && tg.st.me ? (
-              <section className="st-card" data-telegram="connected">
-                <div className="gh-login" data-telegram="name">
-                  {[tg.st.me.firstName, tg.st.me.lastName].filter(Boolean).join(' ') || 'Аккаунт Телеграм'}
-                </div>
-                <p className="st-note" style={{ marginTop: 8 }} data-telegram="summary">
-                  {tg.st.me.username ? '@' + tg.st.me.username + ' · ' : ''}
-                  {tg.st.phone ? 'телефон ' + tg.st.phone + ' · ' : ''}
-                  сессия на личном сервере
-                </p>
-                <p className="st-note" style={{ marginTop: 6 }}>
-                  Агент и мини-чат работают с твоими чатами от твоего имени: диалоги, чтение и поиск сообщений, отправка и
-                  пересылка, вложения. Сессия хранится на твоём личном сервере (data/telegram.json, права 0600) и не попадает в
-                  запросы к ИИ.
-                </p>
-                {tgNote ? (
-                  <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
-                    {tgNote.text}
-                  </p>
-                ) : null}
-                <div className="st-row" style={{ marginTop: 12 }}>
-                  <button className="st-btn ghost" data-telegram="test" disabled={tgBusy} onClick={() => void tgTest()}>
-                    {tgBusy ? 'Проверяем…' : 'Проверить связь'}
-                  </button>
-                  <button
-                    className="st-btn ghost st-btn-danger"
-                    data-telegram="logout"
-                    disabled={tgBusy}
-                    onClick={() => void tgLogout()}
-                  >
-                    Выйти из аккаунта
-                  </button>
-                </div>
-              </section>
             ) : (
-              <section className="st-card" data-telegram="setup">
-                <p className="st-note">
-                  Вход в аккаунт Telegram на компьютере: агент получит доступ к твоим чатам — будет читать, искать и отправлять
-                  сообщения от твоего имени. Понадобятся api_id и api_hash из{' '}
-                  <a
-                    className="st-link"
-                    href="https://my.telegram.org/apps"
-                    target="_blank"
-                    rel="noreferrer"
-                    data-telegram="api-link"
-                  >
-                    my.telegram.org → API development tools
-                  </a>
-                  .
-                </p>
-                {tgStep === 'creds' ? (
-                  <div data-telegram="form-creds">
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <input
-                        className="st-input"
-                        data-telegram="api-id"
-                        placeholder="api_id (например 12345678)"
-                        value={tgForm.apiId}
-                        onChange={(e) => setTgForm((f) => ({ ...f, apiId: e.target.value }))}
-                      />
-                      <input
-                        className="st-input"
-                        data-telegram="api-hash"
-                        type="password"
-                        autoComplete="off"
-                        placeholder="api_hash (32 символа)"
-                        value={tgForm.apiHash}
-                        onChange={(e) => setTgForm((f) => ({ ...f, apiHash: e.target.value }))}
-                      />
+              <>
+                {tgAccounts().length ? (
+                  <section className="st-card" data-telegram="connected">
+                    <div className="gh-login" data-telegram="name">
+                      Телеграм: аккаунтов {tgAccounts().length}
                     </div>
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <input
-                        className="st-input"
-                        data-telegram="phone"
-                        placeholder="Номер телефона: +375291112233"
-                        value={tgForm.phone}
-                        onChange={(e) => setTgForm((f) => ({ ...f, phone: e.target.value }))}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void tgStart();
-                        }}
-                      />
-                    </div>
-                    <div className="st-row" style={{ marginTop: 10 }}>
-                      <button
-                        className="st-btn"
-                        data-telegram="send-code"
-                        disabled={tgBusy || !tgForm.apiId.trim() || !tgForm.apiHash.trim() || !tgForm.phone.trim()}
-                        onClick={() => void tgStart()}
-                      >
-                        {tgBusy ? 'Отправляем код…' : 'Получить код в Telegram'}
-                      </button>
-                    </div>
-                  </div>
-                ) : tgStep === 'code' ? (
-                  <div data-telegram="form-code">
-                    <p className="st-note" style={{ marginTop: 8 }}>
-                      Telegram прислал код — он приходит в чат «Telegram» (или SMS). Код действует несколько минут.
+                    <p className="st-note" style={{ marginTop: 8 }} data-telegram="summary">
+                      Агент работает с основным аккаунтом по умолчанию; другой можно указать полем account (подпись, id,
+                      @username или телефон). Сессия хранится на твоём личном сервере (data/telegram.json, права 0600) и не
+                      попадает в запросы к ИИ.
                     </p>
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <input
-                        className="st-input"
-                        data-telegram="code"
-                        inputMode="numeric"
-                        autoComplete="one-time-code"
-                        placeholder="Код из Telegram"
-                        value={tgForm.code}
-                        onChange={(e) => setTgForm((f) => ({ ...f, code: e.target.value }))}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void tgCode();
-                        }}
-                      />
-                      <button
-                        className="st-btn"
-                        data-telegram="submit-code"
-                        disabled={tgBusy || !tgForm.code.trim()}
-                        onClick={() => void tgCode()}
-                      >
-                        {tgBusy ? 'Проверяем…' : 'Войти'}
-                      </button>
+                    {tgNote ? (
+                      <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
+                        {tgNote.text}
+                      </p>
+                    ) : null}
+                    <div data-telegram="accounts" style={{ marginTop: 10 }}>
+                      {tgAccounts().map((a) => (
+                        <div
+                          key={a.id}
+                          data-telegram="account"
+                          data-account={a.id}
+                          style={{
+                            border: '1px solid rgba(255,255,255,0.08)',
+                            borderRadius: 10,
+                            padding: 10,
+                            marginBottom: 8
+                          }}
+                        >
+                          <div className="gh-login" data-telegram="account-name">
+                            {tgTitle(a)}
+                          </div>
+                          <p className="st-note" style={{ marginTop: 4 }}>
+                            {a.me?.username ? '@' + a.me.username + ' · ' : ''}
+                            {a.phone ? 'телефон ' + a.phone + ' · ' : ''}
+                            {a.configured ? (a.connected ? 'на связи' : 'подключён') : 'вход не завершён'}
+                            {a.isDefault ? ' · основной' : ''}
+                          </p>
+                          {tgRenaming === a.id ? (
+                            <div className="st-row" style={{ marginTop: 8 }}>
+                              <input
+                                className="st-input"
+                                data-telegram="rename-input"
+                                placeholder="Название аккаунта (например Рабочий)"
+                                value={tgLabelDraft}
+                                onChange={(e) => setTgLabelDraft(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') void tgRename(a.id);
+                                }}
+                              />
+                              <button
+                                className="st-btn"
+                                data-telegram="rename-save"
+                                disabled={tgBusy}
+                                onClick={() => void tgRename(a.id)}
+                              >
+                                Сохранить
+                              </button>
+                              <button
+                                className="st-btn ghost"
+                                data-telegram="rename-cancel"
+                                disabled={tgBusy}
+                                onClick={() => {
+                                  setTgRenaming('');
+                                  setTgLabelDraft('');
+                                }}
+                              >
+                                Отмена
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="st-row" style={{ marginTop: 8 }}>
+                              <button
+                                className="st-btn ghost"
+                                data-telegram="test"
+                                disabled={tgBusy}
+                                onClick={() => void tgTest(a.id)}
+                              >
+                                {tgBusy ? 'Проверяем…' : 'Проверить связь'}
+                              </button>
+                              {!a.isDefault ? (
+                                <button
+                                  className="st-btn ghost"
+                                  data-telegram="make-default"
+                                  disabled={tgBusy}
+                                  onClick={() => void tgSetDefault(a.id)}
+                                >
+                                  Сделать основным
+                                </button>
+                              ) : null}
+                              <button
+                                className="st-btn ghost"
+                                data-telegram="rename"
+                                disabled={tgBusy}
+                                onClick={() => {
+                                  setTgRenaming(a.id);
+                                  setTgLabelDraft(a.label || '');
+                                }}
+                              >
+                                Переименовать
+                              </button>
+                              <button
+                                className="st-btn ghost st-btn-danger"
+                                data-telegram="logout"
+                                disabled={tgBusy}
+                                onClick={() => void tgLogout(a.id)}
+                              >
+                                Выйти
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      ))}
                     </div>
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <button className="st-btn ghost" data-telegram="cancel-code" disabled={tgBusy} onClick={() => void tgCancelLogin()}>
-                        Назад
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <div data-telegram="form-password">
-                    <p className="st-note" style={{ marginTop: 8 }}>
-                      У аккаунта включён облачный пароль (2FA). Введи пароль Telegram — он проверится здесь же и никуда не
-                      сохраняется.
-                    </p>
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <input
-                        className="st-input"
-                        data-telegram="password"
-                        type="password"
-                        autoComplete="off"
-                        placeholder="Облачный пароль Telegram"
-                        value={tgForm.password}
-                        onChange={(e) => setTgForm((f) => ({ ...f, password: e.target.value }))}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void tgPassword();
-                        }}
-                      />
-                      <button
-                        className="st-btn"
-                        data-telegram="submit-password"
-                        disabled={tgBusy || !tgForm.password}
-                        onClick={() => void tgPassword()}
-                      >
-                        {tgBusy ? 'Проверяем…' : 'Войти'}
-                      </button>
-                    </div>
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <button
-                        className="st-btn ghost"
-                        data-telegram="cancel-password"
-                        disabled={tgBusy}
-                        onClick={() => void tgCancelLogin()}
-                      >
-                        Назад
-                      </button>
-                    </div>
-                  </div>
-                )}
-                {tgNote ? (
-                  <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
-                    {tgNote.text}
-                  </p>
+                    {!tgAdd ? (
+                      <div className="st-row" style={{ marginTop: 10 }}>
+                        <button
+                          className="st-btn"
+                          data-telegram="add"
+                          disabled={tgBusy}
+                          onClick={() => {
+                            setTgAdd(true);
+                            setTgStep('creds');
+                            setTgPending('');
+                            setTgNote(null);
+                          }}
+                        >
+                          Добавить ещё аккаунт
+                        </button>
+                      </div>
+                    ) : null}
+                  </section>
                 ) : null}
-                <p className="st-note" style={{ marginTop: 10 }}>
-                  Сессия (не пароль) сохраняется на твоём личном сервере в data/telegram.json с правами 0600 — как вход в
-                  приложении Telegram. Выйти можно кнопкой «Выйти из аккаунта».
-                </p>
-              </section>
+
+                {!tgAccounts().length || tgAdd ? (
+                  <section className="st-card" data-telegram="setup">
+                    {!tgAccounts().length ? (
+                      <p className="st-note">
+                        Вход в аккаунт Telegram на компьютере: агент получит доступ к твоим чатам — будет читать, искать и
+                        отправлять сообщения от твоего имени. Аккаунтов можно подключить несколько.
+                      </p>
+                    ) : (
+                      <p className="st-note">Новый аккаунт Telegram.</p>
+                    )}
+                    <p className="st-note" style={{ marginTop: 6 }}>
+                      Понадобятся api_id и api_hash из{' '}
+                      <a
+                        className="st-link"
+                        href="https://my.telegram.org/apps"
+                        target="_blank"
+                        rel="noreferrer"
+                        data-telegram="api-link"
+                      >
+                        my.telegram.org → API development tools
+                      </a>
+                      .
+                    </p>
+                    {tgStep === 'creds' ? (
+                      <div data-telegram="form-creds">
+                        <div className="st-row" style={{ marginTop: 8 }}>
+                          <input
+                            className="st-input"
+                            data-telegram="label"
+                            placeholder="Название аккаунта (например Рабочий) — необязательно"
+                            value={tgForm.label}
+                            onChange={(e) => setTgForm((f) => ({ ...f, label: e.target.value }))}
+                          />
+                        </div>
+                        <div className="st-row" style={{ marginTop: 8 }}>
+                          <input
+                            className="st-input"
+                            data-telegram="api-id"
+                            placeholder="api_id (например 12345678)"
+                            value={tgForm.apiId}
+                            onChange={(e) => setTgForm((f) => ({ ...f, apiId: e.target.value }))}
+                          />
+                          <input
+                            className="st-input"
+                            data-telegram="api-hash"
+                            type="password"
+                            autoComplete="off"
+                            placeholder="api_hash (32 символа)"
+                            value={tgForm.apiHash}
+                            onChange={(e) => setTgForm((f) => ({ ...f, apiHash: e.target.value }))}
+                          />
+                        </div>
+                        <div className="st-row" style={{ marginTop: 8 }}>
+                          <input
+                            className="st-input"
+                            data-telegram="phone"
+                            placeholder="Номер телефона: +375291112233"
+                            value={tgForm.phone}
+                            onChange={(e) => setTgForm((f) => ({ ...f, phone: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void tgStart();
+                            }}
+                          />
+                        </div>
+                        <div className="st-row" style={{ marginTop: 10 }}>
+                          <button
+                            className="st-btn"
+                            data-telegram="send-code"
+                            disabled={tgBusy || !tgForm.apiId.trim() || !tgForm.apiHash.trim() || !tgForm.phone.trim()}
+                            onClick={() => void tgStart()}
+                          >
+                            {tgBusy ? 'Отправляем код…' : 'Получить код в Telegram'}
+                          </button>
+                          {tgAccounts().length ? (
+                            <button
+                              className="st-btn ghost"
+                              data-telegram="add-cancel"
+                              disabled={tgBusy}
+                              onClick={() => {
+                                setTgAdd(false);
+                                setTgPending('');
+                                setTgNote(null);
+                                setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
+                              }}
+                            >
+                              Отмена
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    ) : tgStep === 'code' ? (
+                      <div data-telegram="form-code">
+                        <p className="st-note" style={{ marginTop: 8 }}>
+                          Telegram прислал код — он приходит в чат «Telegram» (или SMS). Код действует несколько минут.
+                        </p>
+                        <div className="st-row" style={{ marginTop: 8 }}>
+                          <input
+                            className="st-input"
+                            data-telegram="code"
+                            inputMode="numeric"
+                            autoComplete="one-time-code"
+                            placeholder="Код из Telegram"
+                            value={tgForm.code}
+                            onChange={(e) => setTgForm((f) => ({ ...f, code: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void tgCode();
+                            }}
+                          />
+                          <button
+                            className="st-btn"
+                            data-telegram="submit-code"
+                            disabled={tgBusy || !tgForm.code.trim()}
+                            onClick={() => void tgCode()}
+                          >
+                            {tgBusy ? 'Проверяем…' : 'Войти'}
+                          </button>
+                        </div>
+                        <div className="st-row" style={{ marginTop: 8 }}>
+                          <button
+                            className="st-btn ghost"
+                            data-telegram="cancel-code"
+                            disabled={tgBusy}
+                            onClick={() => void tgCancelLogin()}
+                          >
+                            Назад
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div data-telegram="form-password">
+                        <p className="st-note" style={{ marginTop: 8 }}>
+                          У аккаунта включён облачный пароль (2FA). Введи пароль Telegram — он проверится здесь же и никуда
+                          не сохраняется.
+                        </p>
+                        <div className="st-row" style={{ marginTop: 8 }}>
+                          <input
+                            className="st-input"
+                            data-telegram="password"
+                            type="password"
+                            autoComplete="off"
+                            placeholder="Облачный пароль Telegram"
+                            value={tgForm.password}
+                            onChange={(e) => setTgForm((f) => ({ ...f, password: e.target.value }))}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void tgPassword();
+                            }}
+                          />
+                          <button
+                            className="st-btn"
+                            data-telegram="submit-password"
+                            disabled={tgBusy || !tgForm.password}
+                            onClick={() => void tgPassword()}
+                          >
+                            {tgBusy ? 'Проверяем…' : 'Войти'}
+                          </button>
+                        </div>
+                        <div className="st-row" style={{ marginTop: 8 }}>
+                          <button
+                            className="st-btn ghost"
+                            data-telegram="cancel-password"
+                            disabled={tgBusy}
+                            onClick={() => void tgCancelLogin()}
+                          >
+                            Назад
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {tgNote ? (
+                      <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
+                        {tgNote.text}
+                      </p>
+                    ) : null}
+                    <p className="st-note" style={{ marginTop: 10 }}>
+                      Сессия (не пароль) сохраняется на твоём личном сервере в data/telegram.json с правами 0600 — как вход
+                      в приложении Telegram. Выйти можно кнопкой «Выйти» у аккаунта.
+                    </p>
+                  </section>
+                ) : null}
+
+                {tgAccounts().length ? (
+                  <section className="st-card" style={{ marginTop: 10 }}>
+                    <p className="st-note">
+                      У каждого аккаунта своя сессия, свой api_id и свой номер. Один из них — основной: с ним агент и
+                      мини-чат работают, если аккаунт не указан явно.
+                    </p>
+                  </section>
+                ) : null}
+              </>
             )}
           </div>
         ) : null}
