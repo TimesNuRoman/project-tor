@@ -21,6 +21,7 @@ import {
   writeFileSync
 } from 'node:fs';
 import { dirname, join, resolve, sep } from 'node:path';
+import { githubConsoleEnv } from './github.js';
 
 const MAX_FILES = 2000;
 const MAX_BYTES = 200 * 1024 * 1024;
@@ -149,7 +150,9 @@ function sandboxEnv(root: string): NodeJS.ProcessEnv {
     PYTHONIOENCODING: 'utf-8',
     npm_config_cache: join(root, '.npm'),
     npm_config_update_notifier: 'false',
-    NODE_OPTIONS: ''
+    NODE_OPTIONS: '',
+    // Токен GitHub владельца — чтобы git, curl и gh работали из консоли агента.
+    ...githubConsoleEnv()
   };
   if (process.platform === 'win32') {
     for (const k of [

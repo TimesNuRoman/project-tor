@@ -126,6 +126,30 @@ async function ghCliToken(): Promise<string | null> {
   return t;
 }
 
+/**
+ * Окружение для консоли агента: сохранённый токен GitHub, чтобы git, curl и gh
+ * работали от имени владельца без отдельного инструмента. Заголовок git добавляется
+ * через GIT_CONFIG_* — ссылки вида https://github.com/… авторизуются сами.
+ */
+export function githubConsoleEnv(): Record<string, string> {
+  let token = '';
+  try {
+    token = String(loadConfig().token ?? '').trim();
+  } catch {
+    token = '';
+  }
+  if (!token) token = String(process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN ?? '').trim();
+  if (!token) return {};
+  const basic = Buffer.from('x-access-token:' + token, 'utf8').toString('base64');
+  return {
+    GH_TOKEN: token,
+    GITHUB_TOKEN: token,
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+    GIT_CONFIG_VALUE_0: 'Authorization: Basic ' + basic
+  };
+}
+
 async function resolveToken(): Promise<{ token: string; source: GhSource } | null> {
   const cfg = loadConfig();
   if (cfg.token) return { token: cfg.token, source: 'server' };

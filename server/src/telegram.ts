@@ -198,7 +198,7 @@ export function tgErrorText(e: unknown): string {
   if (/PHONE_NUMBER_INVALID/.test(raw)) return 'Неверный номер телефона — укажи номер с кодом страны, например +375291112233';
   if (/PHONE_NUMBER_BANNED/.test(raw)) return 'Номер заблокирован Telegram';
   if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|AUTH_KEY_INVALID|USER_DEACTIVATED|SESSION_EXPIRED/.test(raw)) {
-    return 'Сессия Telegram недействительна — войди в аккаунт заново в Настройки → Телеграм';
+    return 'Сессия Telegram недействительна — войди в аккаунт заново в Интеграции → Телеграм';
   }
   if (/USERNAME_NOT_OCCUPIED|USERNAME_INVALID|USERNAME_PURCHASE_AVAILABLE/.test(raw)) return 'Такого @username нет в Telegram';
   if (/CHAT_WRITE_FORBIDDEN/.test(raw)) return 'Нет прав писать в этот чат (канал только для чтения или ты не участник)';
@@ -358,7 +358,7 @@ export async function loginCancel(): Promise<{ ok: true }> {
 export async function testTelegram(): Promise<{ ok: boolean; summary?: string; error?: string }> {
   const cfg = loadConfig();
   if (!authorized(cfg)) {
-    return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Настройки → Телеграм' };
+    return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
   }
   try {
     const be = await ensureConnected(cfg);
@@ -431,7 +431,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
 
   const cfg = loadConfig();
   if (!authorized(cfg)) {
-    return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Настройки → Телеграм' };
+    return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
   }
   try {
     const be = await ensureConnected(cfg);
@@ -520,7 +520,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
     return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, chats, chat_info, members, read, search, send, forward, delete, mark_read, download)' };
   } catch (e) {
     if (String((e as Error)?.message) === 'TELEGRAM_NEEDS_LOGIN') {
-      return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Настройки → Телеграм' };
+      return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
     }
     return { ok: false, error: tgErrorText(e) };
   }

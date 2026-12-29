@@ -76,7 +76,7 @@ export const HOSTING_PLATFORMS: { id: HostPlatform; title: string; sub: string }
 
 /** Понятное сообщение, когда хостинг не настроен. */
 export const HOSTING_NEED_SETUP =
-  'Хостинг не настроен. Пользователю нужно открыть Настройки → Хостинг, выбрать платформу (SSH/SFTP, ISPmanager, Hoster.by API или Cloudflare) и авторизоваться: вставить данные доступа. Для SSH можно создать ключ кнопкой «Создать SSH-ключ» и добавить его в панель хостинга, для Cloudflare — вставить API-токен с правами Zone:Read, Zone:DNS:Edit и Cache Purge или email и Global API Key.';
+  'Хостинг не настроен. Пользователю нужно открыть Интеграции → Хостинг, выбрать платформу (SSH/SFTP, ISPmanager, Hoster.by API или Cloudflare) и авторизоваться: вставить данные доступа. Для SSH можно создать ключ кнопкой «Создать SSH-ключ» и добавить его в панель хостинга, для Cloudflare — вставить API-токен с правами Zone:Read, Zone:DNS:Edit и Cache Purge или email и Global API Key.';
 
 /**
  * Вызов личного сервера. null — сервера рядом нет (статическая версия сайта).
