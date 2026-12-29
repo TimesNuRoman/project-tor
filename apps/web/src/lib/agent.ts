@@ -604,7 +604,8 @@ export async function miniAgentReply(
     personas: [PERSONAS[0]],
     multitask,
     reasoning: hooks.reasoning ?? 'minimal',
-    maxSteps: hooks.call ? 24 : 48,
+    // Без искусственного предела шагов: сложную задачу агент доводит до конца,
+    // остановить его можно кнопкой «Стоп» (shouldStop) или повтором одного и того же вызова.
     noChitChat: true,
     signal: hooks.signal,
     systemOverride: systemText,
@@ -1694,6 +1695,8 @@ async function runOneNative(
   const steps: AgentStep[] = [];
   let doc = startDoc;
   let text = '';
+  let lastSignature = '';
+  let repeatCount = 0;
   const key = getLocalKey();
   const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false);
   // Запрос для отбора инструментов — весь чат: набор схем не должен меняться от реплики к реплике.
@@ -1753,7 +1756,7 @@ async function runOneNative(
           persona,
           subOpts,
           board ? board.read() : doc,
-          Math.min(maxSteps, 40),
+          maxSteps,
           [],
           board
         );
@@ -1842,6 +1845,18 @@ async function runOneNative(
     if (!calls.length) {
       text = reply.text;
       finished = true;
+      break;
+    }
+    // Повтор одного и того же вызова без изменений — выходим, чтобы не крутиться бесконечно.
+    const signature = calls.map((c) => c.name + ':' + JSON.stringify(c.input ?? {})).join('|');
+    const repeats = signature === lastSignature ? repeatCount + 1 : 0;
+    lastSignature = signature;
+    repeatCount = repeats;
+    if (repeats >= 2) {
+      const visible = (reply.text ?? '').trim();
+      text =
+        visible ||
+        'Модель повторяет один и тот же вызов без изменений — остановился, чтобы не зациклиться. Попробуй переформулировать задачу.';
       break;
     }
     if ((reply.text ?? '').trim()) opts.onTurnText?.(persona.name, reply.text ?? '');
@@ -2020,7 +2035,7 @@ async function runOneNativeOpenAI(
           persona,
           subOpts,
           board ? board.read() : doc,
-          Math.min(maxSteps, 40),
+          maxSteps,
           [],
           board
         );
@@ -2344,7 +2359,9 @@ async function runPersonaLadder(
  * тот же системный промпт, схемы и переписку (префикс запроса кэшируется) и работает в окне 200k.
  */
 export async function runAgent(opts0: AgentRunOptions): Promise<AgentRunResult> {
-  const maxSteps = opts0.maxSteps ?? 60;
+  // По умолчанию шаги не ограничены: агент работает, пока не решит задачу,
+  // его не остановят или модель не начнёт повторять один и тот же вызов.
+  const maxSteps = opts0.maxSteps ?? Number.POSITIVE_INFINITY;
   // Свои инструменты — до старта агентов: они видны в схемах.
   await loadCustomTools();
   // Контекстом агента не кормим: полная инструкция уходит только в начале чата,
