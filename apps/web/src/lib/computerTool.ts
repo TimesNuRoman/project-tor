@@ -14,7 +14,7 @@ export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
     'Компьютер пользователя, быстрые действия. launch — мгновенно открыть программу, сайт или файл по обычному названию: app «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само; ' +
     'args — аргументы программы; apps — найти установленные программы по слову (q) и посмотреть, что есть; ' +
     'screenshot — снимок экрана (x, y для click/move бери в пикселях снимка); click/move/scroll/type/key — мышь и клавиатура (key: "ctrl+c", "enter"); ' +
-    'windows — открытые окна; exec — команда в терминале (cmd; если команда начинается с powershell -Command, скрипт выполняется напрямую — кавычки можно писать как "…" или \"…\"). steps — несколько действий ввода подряд одним вызовом.',
+    'windows — открытые окна; exec — команда в терминале (cmd; если команда начинается с powershell -Command, скрипт выполняется напрямую — кавычки можно писать как "…" или \"…\"). steps — несколько действий ввода подряд одним вызовом; exec выполняется в домашней папке компьютера (другую укажи в cwd — папка всегда видна в ответе), длинные команды и многострочный ввод поддерживаются.',
   input_schema: {
     type: 'object',
     properties: {
@@ -34,6 +34,7 @@ export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
       args: { type: 'array', items: { type: 'string' }, description: 'Аргументы программы (launch)' },
       q: { type: 'string', description: 'Слово для поиска установленных программ (apps)' },
       cmd: { type: 'string', description: 'Команда терминала (exec)' },
+      cwd: { type: 'string', description: 'Папка, где выполнить команду (exec): путь на компьютере, по умолчанию домашняя папка' },
       timeoutMs: { type: 'number', description: 'Лимит времени, мс (exec)' },
       steps: {
         type: 'array',
@@ -250,15 +251,17 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
     if (action === 'exec') {
       const cmd = String(input.cmd ?? input.command ?? '').trim();
       if (!cmd) return { summary: 'Пустая команда: передай cmd — что выполнить в терминале.' };
-      const r = await computerAction({ action: 'exec', cmd, ...(input.timeoutMs ? { timeoutMs: Number(input.timeoutMs) } : {}) });
+      const cwd = String(input.cwd ?? input.dirname ?? '').trim();
+      const r = await computerAction({ action: 'exec', cmd, ...(cwd ? { cwd } : {}), ...(input.timeoutMs ? { timeoutMs: Number(input.timeoutMs) } : {}) });
       const code = r.code;
       const dur = Number(r.durationMs) || 0;
       const out = (String(r.stdout ?? '') + (r.stderr ? '\n' + String(r.stderr) : '')).trim();
       const label = cmd.length > 90 ? cmd.slice(0, 90) + '…' : cmd;
       const failed = !r.timedOut && code !== 0;
+      const where = r.cwd ? ' (папка: ' + String(r.cwd) + ')' : '';
       const head = r.timedOut
-        ? 'Терминал: ' + label + ' — не уложилась в отведённое время и остановлена'
-        : 'Терминал: ' + label + (failed ? ' — ОШИБКА' : '') + ', код ' + (code === null || code === undefined ? '—' : String(code)) + ', за ' + (dur / 1000).toFixed(1) + ' с';
+        ? 'Терминал: ' + label + where + ' — не уложилась в отведённое время и остановлена'
+        : 'Терминал: ' + label + where + (failed ? ' — ОШИБКА' : '') + ', код ' + (code === null || code === undefined ? '—' : String(code)) + ', за ' + (dur / 1000).toFixed(1) + ' с';
       return { summary: head + (out ? ':\n' + out.slice(0, 6000) : ' — вывода нет') };
     }
     if (action === 'status') {

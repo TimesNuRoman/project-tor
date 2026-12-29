@@ -37,7 +37,7 @@ import { useEditor } from '../state';
 import { MOCK_PATHS, mockSnap, writeMockFile, type MockLinkInfo, type MockSnap } from './mockLink';
 import { getToken } from './api';
 import { hostToken } from './hostAuth';
-import { wsHealth, wsServerFs } from './wsApi';
+import { wsHealth, wsServerFs, wsServerTree } from './wsApi';
 
 export interface DevLog {
   id: number;
@@ -175,6 +175,10 @@ interface DevState {
   logs: DevLog[];
   server: DevServer;
   serverMsg: string;
+  /** На сервере в папке проекта уже есть файлы: она главная, а не проект «Макет» в браузере. */
+  remote: boolean;
+  /** Папка проекта на диске сервера (как её видит терминал и git). */
+  dir: string;
   pid: string;
   flash: string;
   openStudio: () => void;
@@ -202,6 +206,8 @@ interface DevState {
   pushLog: (kind: DevLog['kind'], text: string) => void;
   clearLogs: () => void;
   connectServer: () => Promise<void>;
+  /** Перечитать папку проекта с сервера: если там есть файлы, работать с ними, а не с «Макетом». */
+  syncFromServer: () => Promise<string | null>;
   disconnectServer: () => void;
   resetProject: () => void;
 }
@@ -216,10 +222,16 @@ let syncedDoc: unknown = null;
 /** Очередь отправки правок на сервер: шаги уходят строго по порядку. */
 let pushChain: Promise<void> = Promise.resolve();
 
+/** Дождаться, пока правки доедут до диска сервера (или сервер отвалился). */
+export function awaitDevPush(): Promise<void> {
+  return pushChain.catch(() => undefined);
+}
+
 /** Копирует изменения шага на сервер (если он подключён). */
 function pushChanges(pid: string, changes: WsChange[]): void {
   const st = useDevStudio.getState();
-  if (st.server !== 'on' || !changes.length) return;
+  // В серверном режиме главные файлы — на диске: правки «Макета» их не перезаписывают.
+  if (st.server !== 'on' || st.remote || !changes.length) return;
   pushChain = pushChain
     .then(async () => {
       for (const ch of changes) if (ch.after === null) await wsServerFs(pid, { op: 'delete', path: ch.path });
@@ -232,6 +244,12 @@ function pushChanges(pid: string, changes: WsChange[]): void {
     .catch(() => {
       /* сервер пропал — редактор продолжает работать в браузере */
     });
+}
+
+/** На диске только файлы листа макета — это старая копия «Макета», а не отдельный проект. */
+function isMockOnly(entries: { path: string; dir: boolean }[]): boolean {
+  const files = entries.filter((e) => !e.dir);
+  return files.every((e) => MOCK_PATHS.includes(e.path));
 }
 
 function remapActive(active: string | null, from: string, to: string): string | null {
@@ -279,6 +297,8 @@ export const useDevStudio = create<DevState>((set, get) => {
     logs: [],
     server: 'off',
     serverMsg: '',
+    remote: false,
+    dir: '',
     pid: SERVER_PID,
     flash: '',
 
@@ -553,7 +573,17 @@ export const useDevStudio = create<DevState>((set, get) => {
         return;
       }
       try {
-        // переносим все файлы проекта на диск сервера
+        // Сначала смотрим, что уже лежит в папке проекта на диске сервера.
+        // Если там настоящий проект (клон, файлы агента) — он и главный: ничего не затираем «Макетом».
+        const tree = await wsServerTree(st.pid);
+        const entries = Array.isArray(tree?.entries) ? tree.entries : [];
+        const dir = String(tree?.dir ?? '');
+        if (entries.some((e) => !e.dir) && !isMockOnly(entries)) {
+          // на диске настоящий проект (клон, код) — он главный
+          set({ server: 'on', serverMsg: 'подключён', remote: true, dir });
+          return;
+        }
+        // папка пустая или в ней только старая копия «Макета» — переносим проект «Макет» на диск сервера
         const files = wsFiles(st.project);
         for (const ch of Object.keys(st.project.entries).filter((p) => st.project.entries[p].kind === 'dir')) {
           await wsServerFs(st.pid, { op: 'mkdir', path: ch });
@@ -561,12 +591,30 @@ export const useDevStudio = create<DevState>((set, get) => {
         for (const [path, content] of Object.entries(files)) {
           await wsServerFs(st.pid, { op: 'write', path, content });
         }
-        set({ server: 'on', serverMsg: 'подключён' });
+        set({ server: 'on', serverMsg: 'подключён', remote: false, dir });
       } catch (e) {
         set({ server: 'error', serverMsg: String((e as Error)?.message || e) });
       }
     },
-    disconnectServer: () => set({ server: 'off', serverMsg: '' }),
+
+    syncFromServer: async () => {
+      const st = get();
+      try {
+        const tree = await wsServerTree(st.pid);
+        const entries = Array.isArray(tree?.entries) ? tree.entries : [];
+        const dir = String(tree?.dir ?? '');
+        if (!entries.some((e) => !e.dir) || isMockOnly(entries)) {
+          set({ server: 'on', serverMsg: 'подключён', remote: false, dir });
+          return 'В папке проекта на сервере пока только файлы «Макета» или пусто' + (dir ? ' (' + dir + ')' : '') + '. Код проекта появится там после dev write или dev git op=clone url=… — тогда dev начнёт работать прямо с диском.';
+        }
+        set({ server: 'on', serverMsg: 'подключён', remote: true, dir });
+        return null;
+      } catch (e) {
+        return String((e as Error)?.message || e);
+      }
+    },
+
+    disconnectServer: () => set({ server: 'off', serverMsg: '', remote: false }),
 
     resetProject: () => {
       const snap = mockSnap();

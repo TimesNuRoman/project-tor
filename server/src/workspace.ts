@@ -9,19 +9,13 @@
  */
 import type { FastifyInstance } from 'fastify';
 import { spawn, execFile } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  readdirSync,
-  rmSync,
-  renameSync,
-  statSync
-} from 'node:fs';
-import { dirname, resolve, sep } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, renameSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve, sep } from 'node:path';
 import { verifyToken } from './auth.js';
 import { githubConsoleEnv } from './github.js';
+import { decodeOutput } from './wincodec.js';
 
 const DATA_ROOT = process.env.PANEL_WS_DIR ?? resolve(process.cwd(), 'data', 'ws');
 const EXEC_ENABLED = process.env.PANEL_WS_EXEC !== '0';
@@ -112,9 +106,19 @@ interface RunOut {
   durationMs: number;
   timedOut: boolean;
   truncated: boolean;
+  /** Папка, в которой выполнилась команда. */
+  cwd: string;
 }
 
 const OUT_CAP = 150000;
+const WS_CMD_LIMIT = 16000;
+
+/** Временный .cmd для Windows: UTF-8, многострочный ввод и кавычки доходят как есть. */
+function winBat(cmd: string): string {
+  const bat = join(tmpdir(), 'panel-cmd-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex') + '.cmd');
+  writeFileSync(bat, '@echo off\r\nchcp 65001>nul\r\n' + cmd + '\r\n', 'utf8');
+  return bat;
+}
 
 /** Запускает команду в оболочке и возвращает вывод, код и время. */
 function runCmd(cmd: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: number): Promise<RunOut> {
@@ -122,16 +126,40 @@ function runCmd(cmd: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: num
     const started = Date.now();
     const isWin = process.platform === 'win32';
     let child: ReturnType<typeof spawn>;
+    let bat = '';
     try {
-      child = isWin
-        ? spawn('cmd.exe', ['/d', '/s', '/c', cmd], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-        : spawn('/bin/sh', ['-lc', cmd], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      if (isWin) {
+        try {
+          bat = winBat(cmd);
+        } catch (e) {
+          resolveP({ ok: false, code: -1, signal: null, stdout: '', stderr: 'не удалось создать файл команды: ' + String((e as Error)?.message || e), durationMs: 0, timedOut: false, truncated: false, cwd });
+          return;
+        }
+        child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + bat + '"'], {
+          cwd,
+          env,
+          stdio: ['ignore', 'pipe', 'pipe'],
+          windowsHide: true,
+          windowsVerbatimArguments: true
+        });
+      } else {
+        child = spawn('/bin/sh', ['-lc', cmd], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+      }
     } catch (e) {
-      resolveP({ ok: false, code: -1, signal: null, stdout: '', stderr: String((e as Error)?.message || e), durationMs: 0, timedOut: false, truncated: false });
+      if (bat) {
+        try {
+          rmSync(bat, { force: true });
+        } catch {
+          /* */
+        }
+      }
+      resolveP({ ok: false, code: -1, signal: null, stdout: '', stderr: String((e as Error)?.message || e), durationMs: 0, timedOut: false, truncated: false, cwd });
       return;
     }
-    let out = '';
-    let err = '';
+    const outBufs: Buffer[] = [];
+    const errBufs: Buffer[] = [];
+    let outBytes = 0;
+    let errBytes = 0;
     let truncated = false;
     let timedOut = false;
     let done = false;
@@ -148,32 +176,49 @@ function runCmd(cmd: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs: num
       killTree('SIGTERM');
       setTimeout(() => killTree('SIGKILL'), 1500);
     }, Math.max(500, timeoutMs));
+    // Копим байты и декодируем один раз: кириллица не рвётся на границе кусков,
+    // а на Windows подбирается кодировка консоли (UTF-8 / cp866 / cp1251).
+    const CAPB = OUT_CAP * 4;
     child.stdout?.on('data', (d: Buffer) => {
-      if (out.length < OUT_CAP) out += d.toString('utf8');
-      else truncated = true;
+      if (outBytes < CAPB) {
+        outBufs.push(d);
+        outBytes += d.length;
+      } else truncated = true;
     });
     child.stderr?.on('data', (d: Buffer) => {
-      if (err.length < OUT_CAP) err += d.toString('utf8');
-      else truncated = true;
+      if (errBytes < CAPB) {
+        errBufs.push(d);
+        errBytes += d.length;
+      } else truncated = true;
     });
-    const finish = (code: number | null, signal: string | null) => {
+    const finish = (code: number | null, signal: string | null, spawnErr?: string) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
+      if (bat) {
+        try {
+          rmSync(bat, { force: true });
+        } catch {
+          /* */
+        }
+      }
+      const fullOut = decodeOutput(Buffer.concat(outBufs));
+      const fullErr = decodeOutput(Buffer.concat(errBufs)) + (spawnErr ? '\n' + spawnErr : '');
+      if (fullOut.length > OUT_CAP || fullErr.length > OUT_CAP) truncated = true;
       resolveP({
         ok: code === 0 && !timedOut,
         code,
         signal,
-        stdout: out.slice(0, OUT_CAP),
-        stderr: err.slice(0, OUT_CAP),
+        stdout: fullOut.slice(0, OUT_CAP),
+        stderr: fullErr.slice(0, OUT_CAP),
         durationMs: Date.now() - started,
         timedOut,
-        truncated
+        truncated,
+        cwd
       });
     };
     child.on('error', (e: Error) => {
-      err += '\n' + String(e?.message || e);
-      finish(-1, null);
+      finish(-1, null, String(e?.message || e));
     });
     child.on('close', (code: number | null, signal: string | null) => finish(code, signal));
   });
@@ -194,6 +239,7 @@ function runGit(cwd: string, args: string[], timeoutMs = 15000): Promise<{ ok: b
         maxBuffer: 2 * 1024 * 1024,
         env: {
           ...process.env,
+          ...githubConsoleEnv(),
           GIT_TERMINAL_PROMPT: '0',
           GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME || 'Project Tor',
           GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL || 'tor@local',
@@ -313,7 +359,7 @@ export function registerWorkspace(app: FastifyInstance): void {
       }
     };
     walk(dir, '', 0);
-    return { ok: true, entries };
+    return { ok: true, entries, dir };
   });
 
   // ---- Файловые операции ----
@@ -322,9 +368,10 @@ export function registerWorkspace(app: FastifyInstance): void {
     if (!dir) return reply.code(400).send({ error: 'некорректный id проекта' });
     const b = (req.body ?? {}) as Record<string, unknown>;
     const op = String(b.op ?? '');
-    const rel = relPath(b.path);
-    if (!rel) return reply.code(400).send({ error: 'некорректный путь' });
-    const abs = inDir(dir, rel);
+    const isSearch = op === 'search';
+    const rel = isSearch ? (String(b.path ?? '').trim() ? relPath(b.path) : '') : relPath(b.path);
+    if (rel === null || (!isSearch && !rel)) return reply.code(400).send({ error: 'некорректный путь' });
+    const abs = rel ? inDir(dir, rel) : dir;
     if (!abs) return reply.code(400).send({ error: 'путь вне проекта' });
     try {
       if (op === 'read') {
@@ -353,6 +400,88 @@ export function registerWorkspace(app: FastifyInstance): void {
         renameSync(abs, toAbs);
         return { ok: true, from: rel, to: toRel };
       }
+      if (op === 'search') {
+        const q = String(b.query ?? b.text ?? '').trim();
+        if (!q) return reply.code(400).send({ error: 'нужен запрос query' });
+        let re: RegExp | null = null;
+        if (b.regex) {
+          try {
+            re = new RegExp(q, 'i');
+          } catch {
+            return reply.code(400).send({ error: 'неверное регулярное выражение' });
+          }
+        }
+        const needle = q.toLowerCase();
+        const maxMatches = Math.min(300, Math.max(1, Number(b.limit) || 80));
+        const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', '__pycache__', '.venv']);
+        const matches: { path: string; line: number; text: string }[] = [];
+        let scanned = 0;
+        let truncated = false;
+        const files: string[] = [];
+        const collect = (d: string, depth: number) => {
+          if (files.length >= 4000 || depth > 12) return;
+          let names: string[] = [];
+          try {
+            names = readdirSync(d);
+          } catch {
+            return;
+          }
+          for (const n of names) {
+            const p = join(d, n);
+            let st: ReturnType<typeof lstatSync>;
+            try {
+              st = lstatSync(p);
+            } catch {
+              continue;
+            }
+            if (st.isSymbolicLink()) continue;
+            if (st.isDirectory()) {
+              if (SKIP_DIRS.has(n)) continue;
+              collect(p, depth + 1);
+            } else if (st.isFile() && st.size <= 1024 * 1024) files.push(p);
+          }
+        };
+        let start = dir;
+        if (rel) {
+          let st: ReturnType<typeof statSync> | null = null;
+          try {
+            st = statSync(abs);
+          } catch {
+            st = null;
+          }
+          if (!st) return reply.code(404).send({ error: 'папка не найдена: ' + rel });
+          if (st.isFile()) files.push(abs);
+          else start = abs;
+        }
+        if (rel === '' || !files.length) collect(start, 0);
+        for (const f of files) {
+          if (scanned >= 1500 || matches.length >= maxMatches) {
+            truncated = true;
+            break;
+          }
+          let buf: Buffer;
+          try {
+            buf = readFileSync(f);
+          } catch {
+            continue;
+          }
+          if (buf.includes(0)) continue;
+          scanned++;
+          const lines = buf.toString('utf8').split(/\r?\n/);
+          for (let i = 0; i < lines.length; i++) {
+            const line = lines[i];
+            const hit = re ? re.test(line) : line.toLowerCase().includes(needle);
+            if (!hit) continue;
+            if (matches.length >= maxMatches) {
+              truncated = true;
+              break;
+            }
+            matches.push({ path: f.slice(dir.length + 1).replace(/\\/g, '/'), line: i + 1, text: line.trim().slice(0, 240) });
+          }
+          if (truncated) break;
+        }
+        return { ok: true, query: q, matches, scanned, truncated };
+      }
       if (op === 'delete') {
         rmSync(abs, { recursive: true, force: true });
         return { ok: true, path: rel };
@@ -372,7 +501,9 @@ export function registerWorkspace(app: FastifyInstance): void {
     const b = (req.body ?? {}) as Record<string, unknown>;
     const cmd = String(b.cmd ?? '').trim();
     if (!cmd) return reply.code(400).send({ error: 'пустая команда' });
-    if (cmd.length > 4000) return reply.code(400).send({ error: 'слишком длинная команда' });
+    if (cmd.length > WS_CMD_LIMIT) {
+      return reply.code(400).send({ error: 'слишком длинная команда (до ' + WS_CMD_LIMIT + ' знаков) — длинный скрипт запиши файлом и запусти его' });
+    }
     const timeoutMs = Math.max(500, Math.min(120000, Number(b.timeoutMs) || 30000));
     const res = await runCmd(cmd, dir, envFor(req.user.id, pid), timeoutMs);
     return { ...res, issues: parseIssues(res.stdout + '\n' + res.stderr) };
@@ -501,17 +632,27 @@ export function registerWorkspace(app: FastifyInstance): void {
       if (mine.some((p) => p.status === 'running')) return reply.code(409).send({ error: 'Уже работает процесс: сначала останови его' });
       const isWin = process.platform === 'win32';
       let child: ReturnType<typeof spawn>;
+      let bat = '';
       try {
-        child = isWin
-          ? spawn('cmd.exe', ['/d', '/s', '/c', cmd], { cwd: dir, env: envFor(user, pid), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
-          : spawn('/bin/sh', ['-lc', cmd], { cwd: dir, env: envFor(user, pid), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+        if (isWin) {
+          bat = winBat(cmd);
+          child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + bat + '"'], {
+            cwd: dir,
+            env: envFor(user, pid),
+            stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
+            windowsVerbatimArguments: true
+          });
+        } else {
+          child = spawn('/bin/sh', ['-lc', cmd], { cwd: dir, env: envFor(user, pid), stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+        }
       } catch (e) {
         return reply.code(400).send({ error: String((e as Error)?.message || e) });
       }
       const id = 'p' + procSeq++;
       const rec: ProcRec = { id, user, pid, cmd, status: 'running', exitCode: null, startedAt: Date.now(), logs: [], child };
       const push = (chunk: Buffer, isErr: boolean) => {
-        for (const line of stripAnsi(chunk.toString('utf8')).split(/\r?\n/)) {
+        for (const line of stripAnsi(decodeOutput(chunk)).split(/\r?\n/)) {
           const t = line.trimEnd();
           if (!t) continue;
           rec.logs.push((isErr ? '[err] ' : '') + t.slice(0, 400));
@@ -528,6 +669,13 @@ export function registerWorkspace(app: FastifyInstance): void {
       child.on('close', (code: number | null) => {
         if (rec.status === 'running') rec.status = 'exited';
         rec.exitCode = code;
+        if (bat) {
+          try {
+            rmSync(bat, { force: true });
+          } catch {
+            /* */
+          }
+        }
       });
       PROCS.set(id, rec);
       return { ok: true, id, cmd };
@@ -560,6 +708,36 @@ export function registerWorkspace(app: FastifyInstance): void {
     };
     try {
       if (action === 'status') return { ok: true, ...(await status()) };
+      if (action === 'clone') {
+        if (!EXEC_ENABLED) return reply.code(403).send({ error: 'Выполнение команд отключено на сервере (PANEL_WS_EXEC=0)' });
+        const url = String(b.url ?? '').trim();
+        if (!/^(https?:\/\/|git@|ssh:\/\/|file:\/\/)[^\s]{2,500}$/i.test(url)) {
+          return reply.code(400).send({ error: 'нужен адрес репозитория url: https://github.com/…, git@…, ssh://… или file://…' });
+        }
+        const root = userRoot(req.user.id);
+        const stage = resolve(root, pid + '.clone.' + Date.now().toString(36));
+        const r = await runGit(root, ['clone', '--', url, stage], 120000);
+        if (!r.ok) {
+          try {
+            rmSync(stage, { recursive: true, force: true });
+          } catch {
+            /* */
+          }
+          return reply.code(400).send({ error: (r.stderr || r.stdout || 'git clone не удался').slice(0, 800) });
+        }
+        try {
+          cpSync(stage, dir, { recursive: true, force: true });
+        } catch (e) {
+          return reply.code(400).send({ error: 'склонировано, но не перенеслось в папку проекта: ' + String((e as Error)?.message || e) });
+        } finally {
+          try {
+            rmSync(stage, { recursive: true, force: true });
+          } catch {
+            /* */
+          }
+        }
+        return { ok: true, cloned: url, ...(await status()) };
+      }
       if (action === 'init') {
         const r = await runGit(dir, ['init', '-q']);
         if (!r.ok) return reply.code(400).send({ error: r.stderr || 'git init не удался' });

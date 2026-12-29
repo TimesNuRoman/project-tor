@@ -24,7 +24,6 @@ import {
   type PairCode
 } from '../lib/remoteAccess';
 import QrCode from './QrCode';
-import { useFilesSync } from '../lib/cloudFiles';
 import {
   APP_VERSION,
   LOCAL_MODEL_CATALOG,
@@ -127,7 +126,7 @@ interface Props {
   onOpenIntegrations: () => void;
 }
 
-type Page = 'list' | 'account' | 'cloud' | 'ai' | 'local' | 'sandbox' | 'planner' | 'view' | 'notify' | 'data' | 'about' | 'desktop';
+type Page = 'list' | 'account' | 'ai' | 'local' | 'sandbox' | 'planner' | 'view' | 'notify' | 'data' | 'about' | 'desktop';
 
 
 
@@ -195,8 +194,6 @@ function humanSize(bytes: number): string {
  */
 export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, onOpenLibrary, onOpenForum, onOpenStorage, onOpenIntegrations }: Props) {
   const cloud = useCloud();
-  const filesSync = useFilesSync();
-  const [pendingCloudDel, setPendingCloudDel] = useState<string | null>(null);
   const [page, setPage] = useState<Page>('list');
   const [serverOpen, setServerOpen] = useState(false);
   const [serverUrl, setServerUrl] = useState(cloud.serverUrl);
@@ -570,14 +567,6 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       setHkNote({ ok: false, text: (err as Error)?.message ?? 'Не получилось назначить сочетание' });
     }
   };
-
-  // Настройки → Облако: подтягиваем локальные и облачные файлы
-  useEffect(() => {
-    if (page !== 'cloud') return;
-    setPendingCloudDel(null);
-    void filesSync.refresh();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page]);
 
   // ── Доступ с телефона ────────────────────────────────────────────────
   const loadRemote = async () => {
@@ -1006,7 +995,6 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const pageTitle: Record<Page, string> = {
     list: 'Настройки',
     account: 'Аккаунт',
-    cloud: 'Облако',
     ai: 'ИИ-агент',
     local: 'Локальные модели',
     sandbox: 'Песочница',
@@ -1024,17 +1012,6 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       icon: 'group',
       title: 'Аккаунт',
       sub: cloudOn ? cloud.user?.email ?? 'Облако подключено' : 'Локальный режим',
-      tone: 'st-i1'
-    },
-    {
-      id: 'cloud',
-      icon: 'cloud',
-      title: 'Облако',
-      sub: !cloudOn
-        ? 'не подключено'
-        : filesSync.summary?.cloudCount
-          ? 'файлов в облаке: ' + filesSync.summary.cloudCount + ' · ' + humanSize(filesSync.summary.used)
-          : cloud.user?.email ?? 'подключено',
       tone: 'st-i1'
     },
     {
@@ -1127,20 +1104,6 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     }
   ];
 
-  const cfRows = (() => {
-    const localMap = new Map(filesSync.local.map((f) => [f.id, f]));
-    const cloudMap = new Map(filesSync.cloud.map((f) => [f.id, f]));
-    const ids = new Set<string>([...localMap.keys(), ...cloudMap.keys()]);
-    return [...ids]
-      .map((id) => {
-        const l = localMap.get(id);
-        const c = cloudMap.get(id);
-        const status: 'synced' | 'local' | 'cloud' = l && c ? 'synced' : l ? 'local' : 'cloud';
-        const src = (l ?? c)!;
-        return { id, name: src.name, size: src.size, updatedAt: l?.updatedAt ?? c?.updatedAt ?? 0, status };
-      })
-      .sort((a, b) => b.updatedAt - a.updatedAt);
-  })();
 
   return (
     <div className="pm st">
@@ -1172,322 +1135,6 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               </button>
             ))}
             <div className="st-foot">Project Tor · сборка {build}</div>
-          </div>
-        ) : null}
-
-        {page === 'cloud' ? (
-          <div data-cloud="page">
-            {!cloud.serverEnabled ? (
-              <section className="st-card">
-                <p className="st-note">
-                  Облако — это твой сервер Project Tor. Подключи его адрес и войди в аккаунт, чтобы файлы хранилища
-                  (экспорт, загрузки, вложения) уходили в облако и были доступны на других устройствах.
-                </p>
-                <div className="st-row">
-                  <input
-                    className="st-input"
-                    data-cloud="server"
-                    type="text"
-                    placeholder="https://panel.example.com"
-                    value={serverUrl}
-                    onChange={(e) => setServerUrl(e.target.value)}
-                  />
-                  <button
-                    className="st-btn"
-                    data-cloud="connect"
-                    disabled={!serverUrl.trim()}
-                    onClick={() => {
-                      cloud.setServer(serverUrl.trim());
-                      setNote('Сервер подключён');
-                    }}
-                  >
-                    <Icon name="check" size={16} />
-                    Подключить
-                  </button>
-                </div>
-                <p className="st-note">Адрес личного сервера с компьютера — в «Настройки → Приложение → Доступ с телефона».</p>
-              </section>
-            ) : null}
-
-            {cloud.serverEnabled && !cloud.user ? (
-              <section className="st-card" data-cloud="auth">
-                <div className="st-row">
-                  <input
-                    className="st-input"
-                    data-cloud="email"
-                    type="email"
-                    placeholder="Почта"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                  <input
-                    className="st-input"
-                    data-cloud="password"
-                    type="password"
-                    placeholder="Пароль"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </div>
-                <div className="st-row">
-                  <button
-                    className="st-btn block"
-                    data-cloud="login"
-                    disabled={cloud.busy || !email || !password}
-                    onClick={() => {
-                      const em = email;
-                      const pw = password;
-                      setEmail('');
-                      setPassword('');
-                      void cloud
-                        .login(em, pw)
-                        .then(() => {
-                          setNote('Вход выполнен — файлы можно синхронизировать');
-                          void filesSync.refresh();
-                        })
-                        .catch(() => undefined);
-                    }}
-                  >
-                    Войти
-                  </button>
-                  <button
-                    className="st-btn ghost block"
-                    data-cloud="register"
-                    disabled={cloud.busy || !email || !password}
-                    onClick={() => {
-                      const em = email;
-                      const pw = password;
-                      setEmail('');
-                      setPassword('');
-                      void cloud
-                        .register(em, pw)
-                        .then(() => {
-                          setNote('Аккаунт создан — облако готово');
-                          void filesSync.refresh();
-                        })
-                        .catch(() => undefined);
-                    }}
-                  >
-                    Регистрация
-                  </button>
-                </div>
-                <button
-                  className="st-btn ghost"
-                  data-cloud="guest"
-                  disabled={cloud.busy}
-                  onClick={() => {
-                    void cloud
-                      .enterGuest()
-                      .then(() => {
-                        setNote('Гостевая сессия — файлы сохранятся в облаке');
-                        void filesSync.refresh();
-                      })
-                      .catch(() => undefined);
-                  }}
-                >
-                  <Icon name="monitor" size={16} />
-                  Войти как гость
-                </button>
-                <p className="st-note">
-                  Аккаунт хранит файлы в облаке, синхронизирует проекты, подходы и заготовки. Сервер:{' '}
-                  <b>{cloud.serverUrl}</b>
-                </p>
-                <button className="st-btn ghost" onClick={() => cloud.setServer('')}>
-                  <Icon name="logout" size={16} />
-                  Сменить адрес сервера
-                </button>
-                {note ? <div className="st-note st-note-ok" data-cloud="note">{note}</div> : null}
-                {cloud.error ? <div className="st-note st-note-err">{cloud.error}</div> : null}
-              </section>
-            ) : null}
-
-            {cloudOn ? (
-              <>
-                <section className="st-card" data-cloud="account">
-                  <div className="st-row-between">
-                    <span className="st-label" data-cloud="who">{cloud.user?.email ?? 'Облако'}</span>
-                    <span className="st-badge is-on" data-cloud="badge">облако подключено</span>
-                  </div>
-                  <p className="st-note">Сервер: {cloud.serverUrl}</p>
-                  <div className="st-row">
-                    <button
-                      className="st-btn ghost block"
-                      data-cloud="logout"
-                      onClick={() => {
-                        cloud.logout();
-                        setNote('');
-                      }}
-                    >
-                      <Icon name="logout" size={16} />
-                      Выйти
-                    </button>
-                  </div>
-                </section>
-
-                <section className="st-card" data-cloud="sync-card">
-                  <div className="st-row-between">
-                    <span className="st-label">Синхронизация файлов</span>
-                    <span
-                      className={'st-badge' + (!filesSync.busy && (filesSync.summary?.cloudCount ?? 0) > 0 ? ' is-on' : '')}
-                      data-cloud="status"
-                    >
-                      {filesSync.busy
-                        ? 'синхронизация…'
-                        : (filesSync.summary?.cloudCount ?? 0) > 0
-                          ? 'в облаке ' + filesSync.summary?.cloudCount
-                          : 'ещё не синхронизировано'}
-                    </span>
-                  </div>
-                  <div className="st-data-row">
-                    <span className="st-label">На этом устройстве</span>
-                    <span className="st-badge" data-cloud="local-count">
-                      {filesSync.local.length} · {humanSize(filesSync.local.reduce((s, f) => s + f.size, 0))}
-                    </span>
-                  </div>
-                  <div className="st-data-row">
-                    <span className="st-label">В облаке</span>
-                    <span className="st-badge" data-cloud="cloud-count">
-                      {filesSync.cloud.length} · {humanSize(filesSync.cloud.reduce((s, f) => s + f.size, 0))}
-                    </span>
-                  </div>
-                  <div className="st-data-row">
-                    <span className="st-label">Занято в облаке</span>
-                    <span className="st-badge" data-cloud="usage">
-                      {humanSize(filesSync.used)}
-                      {filesSync.limit ? ' из ' + humanSize(filesSync.limit) : ''}
-                    </span>
-                  </div>
-                  <p className="st-note" data-cloud="last">
-                    {filesSync.summary
-                      ? 'Последняя синхронизация: ' + new Date(filesSync.summary.at).toLocaleString('ru-RU')
-                      : 'Файлы ещё не синхронизировались — нажми кнопку ниже'}
-                  </p>
-                  {filesSync.busy ? (
-                    <div className="cl-prog" data-cloud="progress">
-                      <div className="cl-bar">
-                        <i
-                          style={{
-                            width: filesSync.total
-                              ? Math.round((filesSync.done / filesSync.total) * 100) + '%'
-                              : '10%'
-                          }}
-                        />
-                      </div>
-                      <span className="cl-prog-text">
-                        {filesSync.current || 'Готовим файлы…'}
-                        {filesSync.total ? ' (' + filesSync.done + '/' + filesSync.total + ')' : ''}
-                      </span>
-                    </div>
-                  ) : null}
-                  <div className="st-row">
-                    <button
-                      className="st-btn block"
-                      data-cloud="sync"
-                      disabled={filesSync.busy}
-                      onClick={() => {
-                        setNote('');
-                        void filesSync.sync();
-                      }}
-                    >
-                      <Icon name="cloud" size={16} />
-                      {filesSync.busy ? 'Синхронизируем…' : 'Синхронизировать файлы'}
-                    </button>
-                    <button
-                      className={'st-btn ghost block' + (filesSync.auto ? ' is-on' : '')}
-                      data-cloud="auto"
-                      onClick={() => filesSync.setAuto(!filesSync.auto)}
-                    >
-                      <Icon name={filesSync.auto ? 'check' : 'close'} size={16} />
-                      Автосинхронизация: {filesSync.auto ? 'вкл' : 'выкл'}
-                    </button>
-                  </div>
-                  {filesSync.lastError ? (
-                    <div className="st-note st-note-err" data-cloud="error">
-                      {filesSync.lastError}
-                    </div>
-                  ) : null}
-                  {note ? (
-                    <div className="st-note st-note-ok" data-cloud="note">
-                      {note}
-                    </div>
-                  ) : null}
-                  <p className="st-note">
-                    Файлы уходят с устройства в облако при экспорте и загрузке, а те, что есть только в облаке,
-                    скачиваются сюда. Удаление файла из хранилища удаляет его и из облака.
-                  </p>
-                </section>
-
-                <section className="st-card" data-cloud="files">
-                  <div className="st-row-between">
-                    <span className="st-label">Файлы</span>
-                    <span className="st-badge">{cfRows.length}</span>
-                  </div>
-                  {cfRows.length ? (
-                    <div className="cl-list" data-cloud="list">
-                      {cfRows.map((r) => (
-                        <div key={r.id} className="cl-file" data-cf-row={r.id} data-cf-status={r.status}>
-                          <span className="cl-file-ic">
-                            <Icon name="file" size={16} />
-                          </span>
-                          <span className="cl-file-text">
-                            <span className="cl-file-name">{r.name}</span>
-                            <span className="cl-file-meta">
-                              {humanSize(r.size)}
-                              {r.updatedAt ? ' · ' + new Date(r.updatedAt).toLocaleDateString('ru-RU') : ''}
-                            </span>
-                          </span>
-                          <span className={'cl-tag cl-tag-' + r.status} data-cf-tag>
-                            {r.status === 'synced'
-                              ? 'в облаке'
-                              : r.status === 'local'
-                                ? 'только тут'
-                                : 'только в облаке'}
-                          </span>
-                          {r.status === 'local' ? (
-                            <button
-                              className="st-btn ghost cl-mini"
-                              data-cf-upload
-                              disabled={filesSync.busy}
-                              title="Загрузить в облако"
-                              onClick={() => void filesSync.uploadOne(r.id)}
-                            >
-                              <Icon name="upload" size={14} />
-                            </button>
-                          ) : (
-                            <button
-                              className={'st-btn ghost cl-mini' + (pendingCloudDel === r.id ? ' is-arm' : '')}
-                              data-cf-del
-                              disabled={filesSync.busy}
-                              title={
-                                pendingCloudDel === r.id
-                                  ? 'Нажми ещё раз — файл удалится из облака'
-                                  : 'Удалить из облака'
-                              }
-                              onClick={() => {
-                                if (pendingCloudDel === r.id) {
-                                  setPendingCloudDel(null);
-                                  void filesSync.removeCloud(r.id);
-                                } else {
-                                  setPendingCloudDel(r.id);
-                                }
-                              }}
-                            >
-                              <Icon name="trash" size={14} />
-                              {pendingCloudDel === r.id ? 'Точно?' : ''}
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="st-note" data-cloud="empty">
-                      Пока нет файлов. Экспортируй макет или загрузи файл в «Хранилище» — он появится здесь и уйдёт
-                      в облако.
-                    </p>
-                  )}
-                </section>
-              </>
-            ) : null}
           </div>
         ) : null}
 

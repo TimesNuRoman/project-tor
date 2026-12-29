@@ -9,7 +9,7 @@
  * или владельцу по токену; из облака (не host-режим) их нет.
  */
 import { execFile, spawn } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, statSync } from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -19,6 +19,9 @@ import { deleteReplay, findReplayByName, getReplay, listReplays, recordReplayRun
 import { ensureWinHelper } from './winHelper.js';
 import { clientIp, isHostMode, isHostUser, isLocalOrigin, isLoopbackIp } from './host.js';
 import { githubConsoleEnv } from './github.js';
+import { decodeWinOutput } from './wincodec.js';
+
+export { decodeWinOutput };
 
 function dataRoot(): string {
   return process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data');
@@ -978,30 +981,8 @@ export interface ExecResult {
   durationMs: number;
   timedOut: boolean;
   truncated: boolean;
-}
-
-/** Текст из консоли Windows: UTF-8, если байты валидные; иначе OEM-кодировка (cp866) или ANSI (cp1251). */
-export function decodeWinOutput(buf: Buffer): string {
-  if (!buf.length) return '';
-  try {
-    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
-  } catch {
-    /* старые консольные программы пишут в кодировке консоли, а не в UTF-8 */
-  }
-  let high = 0;
-  let low = 0;
-  for (const b of buf) {
-    if (b >= 0x80) {
-      high++;
-      if (b < 0xc0) low++;
-    }
-  }
-  const enc = high > 0 && low / high > 0.12 ? 'ibm866' : 'windows-1251';
-  try {
-    return new TextDecoder(enc).decode(buf);
-  } catch {
-    return buf.toString('utf8');
-  }
+  /** Папка, в которой выполнялась команда (видно агенту, чтобы не гадать с путями). */
+  cwd?: string;
 }
 
 const PS_VALUE_FLAGS = new Set([
@@ -1122,6 +1103,7 @@ interface SpawnOpts {
   winDecode?: boolean;
   verbatim?: boolean;
   cleanup?: string;
+  cwd?: string;
 }
 
 function spawnExec(bin: string, args: string[], ms: number, LIMIT: number, opts: SpawnOpts = {}): Promise<ExecResult> {
@@ -1131,7 +1113,7 @@ function spawnExec(bin: string, args: string[], ms: number, LIMIT: number, opts:
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(bin, args, {
-        cwd: homedir(),
+        cwd: opts.cwd || homedir(),
         env: { ...process.env, ...githubConsoleEnv() },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
@@ -1205,7 +1187,8 @@ function spawnExec(bin: string, args: string[], ms: number, LIMIT: number, opts:
         stderr,
         durationMs: Date.now() - started,
         timedOut,
-        truncated
+        truncated,
+        cwd: opts.cwd || homedir()
       });
     };
     child.on('error', (e) => finish(null, e.message));
@@ -1213,17 +1196,20 @@ function spawnExec(bin: string, args: string[], ms: number, LIMIT: number, opts:
   });
 }
 
-export function execShell(cmdRaw: string, timeoutMsRaw?: number): Promise<ExecResult> {
+/** Команда длиннее — проси писать файлом: инлайн-команда в терминал не резиновая. */
+export const EXEC_CMD_LIMIT = 32000;
+
+export function execShell(cmdRaw: string, timeoutMsRaw?: number, cwdRaw?: string): Promise<ExecResult> {
   const cmd = String(cmdRaw ?? '').trim();
   if (!cmd) {
     return Promise.resolve({ ok: false, code: null, stdout: '', stderr: 'пустая команда', durationMs: 0, timedOut: false, truncated: false });
   }
-  if (cmd.length > 4000) {
+  if (cmd.length > EXEC_CMD_LIMIT) {
     return Promise.resolve({
       ok: false,
       code: null,
       stdout: '',
-      stderr: 'слишком длинная команда (до 4000 знаков)',
+      stderr: 'слишком длинная команда (до ' + EXEC_CMD_LIMIT + ' знаков) — большой скрипт или файл запиши файлом и запусти его',
       durationMs: 0,
       timedOut: false,
       truncated: false
@@ -1231,8 +1217,31 @@ export function execShell(cmdRaw: string, timeoutMsRaw?: number): Promise<ExecRe
   }
   const ms = Math.max(500, Math.min(120000, Math.round(Number(timeoutMsRaw) || 30000)));
   const LIMIT = 16000;
+  const wantCwd = String(cwdRaw ?? '').trim();
+  let cwd = homedir();
+  if (wantCwd) {
+    const abs = resolve(wantCwd.replace(/^~(?=$|[\\/])/, homedir()));
+    let st: ReturnType<typeof statSync> | null = null;
+    try {
+      st = statSync(abs);
+    } catch {
+      st = null;
+    }
+    if (!st || !st.isDirectory()) {
+      return Promise.resolve({
+        ok: false,
+        code: null,
+        stdout: '',
+        stderr: 'папка не найдена: ' + wantCwd.slice(0, 200),
+        durationMs: 0,
+        timedOut: false,
+        truncated: false
+      });
+    }
+    cwd = abs;
+  }
   if (process.platform !== 'win32') {
-    return spawnExec('/bin/sh', ['-lc', cmd], ms, LIMIT);
+    return spawnExec('/bin/sh', ['-lc', cmd], ms, LIMIT, { cwd });
   }
   // Прямой вызов PowerShell: скрипт передаём целиком через EncodedCommand (UTF-16LE),
   // чтобы ни cmd.exe, ни экранирование кавычек бэкслешем его не портили.
@@ -1246,7 +1255,7 @@ export function execShell(cmdRaw: string, timeoutMsRaw?: number): Promise<ExecRe
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc],
       ms,
       LIMIT,
-      { winDecode: true }
+      { winDecode: true, cwd }
     );
   }
   // Обычная команда — во временном .cmd: кавычки, \" и кириллица доходят как есть,
@@ -1268,7 +1277,8 @@ export function execShell(cmdRaw: string, timeoutMsRaw?: number): Promise<ExecRe
   return spawnExec(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + bat + '"'], ms, LIMIT, {
     winDecode: true,
     verbatim: true,
-    cleanup: bat
+    cleanup: bat,
+    cwd
   });
 }
 
@@ -1535,7 +1545,7 @@ export function registerComputer(app: any): void {
         return { ok: true, apps: await findApps(q, limit) };
       }
       if (action === 'windows') return await listWindows();
-      if (action === 'exec') return await execShell(String(body.cmd ?? ''), Number(body.timeoutMs) || undefined);
+      if (action === 'exec') return await execShell(String(body.cmd ?? ''), Number(body.timeoutMs) || undefined, body.cwd ? String(body.cwd) : undefined);
       return reply.code(400).send({ ok: false, error: 'неизвестное действие: ' + action });
     } catch (e) {
       return reply.code(500).send({ ok: false, error: String((e as Error)?.message || e).slice(0, 300) });

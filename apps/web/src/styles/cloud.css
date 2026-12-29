@@ -76,6 +76,24 @@
   white-space: nowrap;
 }
 
+/* Имя папки на облачном диске — кнопка, открывающая папку. */
+.drv-open {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.drv-open:hover {
+  color: var(--accent, #ff4d2e);
+  text-decoration: underline;
+}
+
 .cl-file-meta {
   font-size: calc(11.5px * var(--ui-fs, 1));
   color: var(--muted);

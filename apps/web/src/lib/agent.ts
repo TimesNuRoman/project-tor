@@ -64,6 +64,7 @@ import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
 import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
+import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
 import { readPageSmart, runWeather, runWebSearch, WEATHER_TOOL_SCHEMA, WEB_SEARCH_TOOL_SCHEMA } from './webTools';
@@ -465,10 +466,12 @@ const MINI_AGENT_SYSTEM =
   ' hosting — хостинг пользователя (SSH/SFTP: команды на сервере, файлы и выкладка папки сайта; ISPmanager: сайты и базы данных;' +
   ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Интеграции → Хостинг, выбрать платформу и авторизоваться;' +
   ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Интеграции → Телеграм и войти по api_id и api_hash с my.telegram.org;' +
-  ' sandbox — изолированная песочница агента: своя рабочая папка на сервере и команды только внутри неё, без доступа к системе (файлы, поиск, скрипты, тесты; токен GitHub для консоли — в GH_TOKEN); сам пиши туда код и запускай, если нужно что-то проверить или посчитать;' +
+  ' drive — облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV): список файлов и папок, скачивание и чтение, загрузка, создание папок, удаление, перемещение; если диск не подключён — скажи открыть Интеграции → Облачный диск и выбрать сервис;' +
+  ' sandbox — изолированная песочница агента: отдельная пустая рабочая папка на сервере и команды только внутри неё, без доступа к системе (файлы, поиск, скрипты, тесты; токен GitHub для консоли — в GH_TOKEN); это НЕ папка проекта — сам пиши туда код и запускай, если нужно что-то проверить, посчитать или собрать на стороне без файлов проекта;' +
+  ' Три места, где выполняются команды, не путай: computer exec — компьютер пользователя (по умолчанию домашняя папка, другую укажи в cwd), dev — папка проекта на сервере (cwd команд — она; где именно — действие where), sandbox — своя изолированная папка; в ответе каждого видно, в какой папке выполнилась команда;' +
   ' planner — календарь и список дел пользователя (Настройки → Календарь и дела): сам записывай события и задачи, отмечай сделанное и смотри повестку;' +
   ' schedule — отложенные задания агента: по расписанию Project Tor запускает тебя с заданием (один раз, каждый день или с интервалом) и присылает итог пользователю;' +
-  ' dev — файлы, поиск по коду, терминал и команды, тесты, git, сборка;' +
+  ' dev — файлы, поиск по коду, терминал и команды, тесты, git (включая clone репозитория в папку проекта), сборка; если в папке проекта на сервере уже есть файлы (клон, код), dev читает и пишет прямо по диску — это и есть проект, а не «Макет»;' +
   ' browser — открыть сайт, консоль и логи страницы, ошибки JS, DOM, клики и eval; live — живые страницы;' +
   ' search — поиск по памяти, библиотеке, навыкам и проектам; web_search — быстрый поиск в интернете (факты, новости, сайты, статьи);' +
   ' read_page — прочитать найденную страницу целиком; weather — погода в городе на дни вперёд; notify — позвать пользователя звонком или уведомлением;' +
@@ -499,6 +502,7 @@ const MINI_AGENT_TOOLS = new Set([
   'replay',
   'hosting',
   'telegram',
+  'drive',
   'sandbox',
   'planner',
   'schedule',
@@ -545,7 +549,7 @@ export interface MiniAgentResult {
 const QUICK_OPEN_RE =
   /^(?:плиз\s+|пожалуйста\s+|may\s+)?(?:открой(?:те)?|открыть|запусти(?:те)?|запустить|включи(?:те)?|вруби|стартуй|open|start|launch|run)\s+(.+)$/i;
 const QUICK_OPEN_SKIP_RE =
-  /проект|доск|лист|холст|вкладк|форум|библиотек|хранилищ|настройк[иа] приложен|истори|сесси|мини-?чат|редактор|репл|сценар|github|гитхаб|\bissue|issues|репозитор|пулл|pull request|\bpr\b|коммит|хостинг|\bssh\b|sftp|cloudflare|клаудфлейр|телеграм|\btelegram\b|песочниц|sandbox|календар|\bplanner\b|расписан|отложенн|напомин|\bschedule\b|список дел|сделать на завтра/i;
+  /проект|доск|лист|холст|вкладк|форум|библиотек|хранилищ|настройк[иа] приложен|истори|сесси|мини-?чат|редактор|репл|сценар|github|гитхаб|\bissue|issues|репозитор|пулл|pull request|\bpr\b|коммит|хостинг|\bssh\b|sftp|cloudflare|клаудфлейр|телеграм|\btelegram\b|облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|песочниц|sandbox|календар|\bplanner\b|расписан|отложенн|напомин|\bschedule\b|список дел|сделать на завтра/i;
 
 function quickOpenTarget(text: string): string | null {
   const raw = String(text ?? '').trim();
@@ -710,7 +714,8 @@ function capToolSummary(s: string): string {
 /** Роль агента. */
 const AGENT_ROLE =
   'Ты агент-дизайнер в редакторе Project Tor.' +
-  ' GitHub — без отдельного инструмента: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN, git по https://github.com/… авторизуется сам.' +
+  ' GitHub — без отдельного инструмента: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN, git по https://github.com/… авторизуется сам. Для проекта используй dev (папка проекта на сервере, dev git op=clone — взять репозиторий), для проверок вне проекта — sandbox, для команд на компьютере пользователя — computer exec (другую папку укажи в cwd).' +
+  ' Облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV) — инструмент drive: список, скачивание, загрузка, папки, удаление, перемещение.' +
   ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
   ' а повод сказать, что не вышло, и попробовать иначе.';
 
@@ -773,6 +778,7 @@ function agentToolSchemas(includeSubagent = true) {
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
+    compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
     compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
     compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
@@ -818,6 +824,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/github|гитхаб|репозитор|\bissues?\b|\bpr\b|пулл|pull request|коммит|\bstars?\b|форк|мерж|git push/i, ['computer', 'dev', 'sandbox']],
   [/хостинг|\bssh\b|sftp|ispmanager|хостера?|днс|\bdns\b|поддомен|выложи|залей|опубликуй|vps|облачн\w* сервер|файл\w* на сервер|сайт на хостинг|cloudflare|клаудфлейр|оранжев\w* облак|очист\w* кэш|кэш cloudflare/i, ['hosting']],
   [/телеграм|\btelegram\b|\bтг\b|в телегу|непрочитанн|перешл[иё]|сообщени\w* в чат/i, ['telegram']],
+  [/облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|файл\w* на диск|загрузи\w* на диск|скачай\w* с диск|папк\w* на диск/i, ['drive']],
   [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
   [/календар|\bplanner\b|список дел|дела на|добавь дело|задач[аи] на|событи|встреч|напомин|\bschedule\b|расписан|отложенн|каждый день|регулярн/i, ['planner', 'schedule']],
   [/seo|метатег|ключев|поисков|индексац/i, ['seo']],
@@ -1311,6 +1318,11 @@ async function applyCall(
   // Telegram пользователя: чаты, сообщения, поиск, отправка и вложения.
   if (name === 'telegram') {
     const out = await runTelegramAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Облачный диск пользователя: Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV.
+  if (name === 'drive') {
+    const out = await runDriveAction(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Песочница агента: изолированная папка и команды только внутри неё.
