@@ -6,7 +6,12 @@ import {
   compareVersions,
   isBuildStamp,
   isUpdateAvailable,
+  parseGithubRelease,
+  parseReleaseNotes,
+  parseReleaseTag,
   parseUpdateManifest,
+  releaseTag,
+  UPDATE_GITHUB_REPO,
   versionParts,
   type UpdateManifest
 } from '../src/update';
@@ -112,3 +117,112 @@ describe('разбор update.json', () => {
     expect(() => parseUpdateManifest({ version: '   ' })).toThrow(/не указана версия/);
   });
 });
+
+describe('релизы GitHub', () => {
+  const rel = (over: Record<string, unknown> = {}) => ({
+    tag_name: 'v0.1.0-my999zzz',
+    name: 'Project Tor 0.1.0',
+    body: '- Каталог моделей\n- Проверка обновлений\n\nbuild: my999zzz\nsha256: ' + 'a'.repeat(64),
+    published_at: '2026-12-27T10:00:00Z',
+    html_url: 'https://github.com/TimesNuRoman/project-tor/releases/tag/v0.1.0-my999zzz',
+    draft: false,
+    prerelease: false,
+    assets: [
+      { name: 'sources.zip', size: 100, browser_download_url: 'https://github.com/x/sources.zip' },
+      {
+        name: 'project-tor-setup-0.1.0-my999zzz-x64.exe',
+        size: 12345,
+        browser_download_url: 'https://github.com/TimesNuRoman/project-tor/releases/download/v0.1.0-my999zzz/setup.exe',
+        digest: null
+      }
+    ],
+    ...over
+  });
+
+  it('репозиторий обновлений — публичный репозиторий проекта', () => {
+    expect(UPDATE_GITHUB_REPO).toBe('TimesNuRoman/project-tor');
+  });
+
+  it('тег релиза собирается и разбирается', () => {
+    expect(releaseTag('0.1.0', 'my97db1r')).toBe('v0.1.0-my97db1r');
+    expect(releaseTag('0.2.0')).toBe('v0.2.0');
+    expect(parseReleaseTag('v0.1.0-my97db1r')).toEqual({ version: '0.1.0', build: 'my97db1r' });
+    expect(parseReleaseTag('v0.2.0')).toEqual({ version: '0.2.0', build: '' });
+    expect(parseReleaseTag('0.1.0')).toEqual({ version: '0.1.0', build: '' });
+    expect(parseReleaseTag('v1.0.0+my123abc')).toEqual({ version: '1.0.0', build: 'my123abc' });
+    expect(() => parseReleaseTag('')).toThrow(/не указан тег/);
+    expect(() => parseReleaseTag('release-latest')).toThrow(/не похож на версию/);
+  });
+
+  it('заметки из описания релиза без служебных строк', () => {
+    const p = parseReleaseNotes('- Первое\n* Второе\n\nbuild: my1\nsha256: ' + 'b'.repeat(64) + '\nСтрока без маркера');
+    expect(p.notes).toEqual(['Первое', 'Второе', 'Строка без маркера']);
+    expect(p.sha256).toBe('b'.repeat(64));
+  });
+
+  it('релиз превращается в манифест обновления', () => {
+    const m = parseGithubRelease(rel(), 'TimesNuRoman/project-tor');
+    expect(m.version).toBe('0.1.0');
+    expect(m.build).toBe('my999zzz');
+    expect(m.releasedAt).toBe('2026-12-27');
+    expect(m.notes).toEqual(['Каталог моделей', 'Проверка обновлений']);
+    expect(m.source).toBe('github');
+    expect(m.repo).toBe('TimesNuRoman/project-tor');
+    expect(m.releaseUrl).toBe('https://github.com/TimesNuRoman/project-tor/releases/tag/v0.1.0-my999zzz');
+    expect(m.installer).toEqual({
+      url: 'https://github.com/TimesNuRoman/project-tor/releases/download/v0.1.0-my999zzz/setup.exe',
+      size: 12345,
+      sha256: 'a'.repeat(64),
+      name: 'project-tor-setup-0.1.0-my999zzz-x64.exe'
+    });
+    expect(isUpdateAvailable({ version: APP_VERSION, build: 'my97db1r' }, m)).toBe(true);
+    expect(isUpdateAvailable({ version: APP_VERSION, build: 'my999zzz' }, m)).toBe(false);
+  });
+
+  it('digest ассета важнее строки sha256 в описании', () => {
+    const m = parseGithubRelease(
+      rel({
+        assets: [
+          {
+            name: 'Project.Tor.Setup.exe',
+            size: 777,
+            browser_download_url: 'https://github.com/x/setup.exe',
+            digest: 'sha256:' + 'c'.repeat(64)
+          }
+        ]
+      })
+    );
+    expect(m.installer && m.installer.sha256).toBe('c'.repeat(64));
+    expect(m.installer && m.installer.size).toBe(777);
+  });
+
+  it('без .exe в ассетах установщика нет, новая версия всё равно видна', () => {
+    const m = parseGithubRelease(rel({ tag_name: 'v0.2.0', assets: [{ name: 'readme.txt', size: 1 }] }));
+    expect(m.installer).toBeNull();
+    expect(m.version).toBe('0.2.0');
+    expect(m.build).toBe('');
+    expect(isUpdateAvailable({ version: '0.1.0', build: 'my97db1r' }, m)).toBe(true);
+  });
+
+  it('черновик, предрелиз и кривой тег отклоняются', () => {
+    expect(() => parseGithubRelease(rel({ draft: true }))).toThrow(/черновик/);
+    expect(() => parseGithubRelease(rel({ prerelease: true }))).toThrow(/предварительный/);
+    expect(() => parseGithubRelease(rel({ tag_name: 'nightly' }))).toThrow(/не похож на версию/);
+    expect(() => parseGithubRelease(null)).toThrow(/пустой ответ/);
+  });
+
+  it('update.json с сайта — источник site, поля GitHub сохраняются', () => {
+    expect(parseUpdateManifest({ version: '0.1.0' }).source).toBe('site');
+    const m = parseUpdateManifest({
+      version: '0.1.0',
+      build: 'my1',
+      source: 'github',
+      repo: 'TimesNuRoman/project-tor',
+      releaseUrl: 'https://github.com/TimesNuRoman/project-tor/releases/tag/v0.1.0-my1'
+    });
+    expect(m.source).toBe('github');
+    expect(m.repo).toBe('TimesNuRoman/project-tor');
+    expect(m.releaseUrl).toContain('/releases/tag/');
+  });
+});
+

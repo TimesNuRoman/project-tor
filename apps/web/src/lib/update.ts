@@ -1,9 +1,15 @@
 /**
- * Обновление приложения: проверка через локальный сервер (в приложении Project Tor)
- * или напрямую с сайта (в браузере), загрузка установщика и его запуск.
+ * Обновление приложения: проверка через локальный сервер (в приложении Project Tor),
+ * напрямую из релизов GitHub (на сайте и в браузере) или из update.json на сайте,
+ * загрузка установщика и его запуск.
  */
 import { localRequest } from './localModel';
-import { parseUpdateManifest, type UpdateManifest } from '@panel/core';
+import {
+  UPDATE_GITHUB_REPO,
+  parseGithubRelease,
+  parseUpdateManifest,
+  type UpdateManifest
+} from '@panel/core';
 
 /** Среда, в которой открыто приложение (отвечает локальный сервер). */
 export interface UpdateEnv {
@@ -42,9 +48,17 @@ export function tauriInvoke(): Invoke | null {
   return t?.core?.invoke ? t.core.invoke.bind(t.core) : null;
 }
 
+const EMPTY_ENV: UpdateEnv = { version: '', platform: '', arch: '', canInstall: false, desktop: false };
+
+/** Адрес последнего релиза GitHub (публичный репозиторий — токен не нужен). */
+export function githubReleaseApiUrl(repo = UPDATE_GITHUB_REPO): string {
+  return 'https://api.github.com/repos/' + repo + '/releases/latest';
+}
+
 /**
- * Проверка обновлений: в приложении спрашиваем локальный сервер (он сам сходит
- * за update.json, без проблем с CORS), в браузере читаем update.json с сайта.
+ * Проверка обновлений:
+ * 1) в приложении — локальный сервер (он сам сходит за релизом GitHub или update.json, без CORS);
+ * 2) в браузере — сначала релиз GitHub напрямую, затем update.json рядом с сайтом.
  */
 export async function checkUpdate(): Promise<UpdateCheckResult> {
   try {
@@ -54,7 +68,22 @@ export async function checkUpdate(): Promise<UpdateCheckResult> {
     const e = err as Error & { httpStatus?: number };
     // Локальный сервер ответил и объяснил причину (не сеть и не «старый сервер»).
     if (e.httpStatus && e.httpStatus !== 404 && e.httpStatus !== 405) throw new Error(e.message);
-    // Иначе — работаем как сайт: файл обновлений лежит рядом с index.html.
+    // Иначе — работаем как сайт: спрашиваем GitHub и файл обновлений на сайте.
+  }
+  let ghErr = '';
+  try {
+    const res = await fetch(githubReleaseApiUrl(), {
+      headers: { accept: 'application/vnd.github+json' },
+      cache: 'no-store'
+    });
+    if (res.status === 404) ghErr = 'На GitHub пока нет релизов';
+    else if (!res.ok) ghErr = 'GitHub ответил ошибкой ' + res.status;
+    else {
+      const json: unknown = await res.json();
+      return { manifest: parseGithubRelease(json, UPDATE_GITHUB_REPO), env: EMPTY_ENV };
+    }
+  } catch (err) {
+    ghErr = (err as Error)?.message ?? 'GitHub не отвечает';
   }
   let res: Response;
   try {
@@ -62,7 +91,13 @@ export async function checkUpdate(): Promise<UpdateCheckResult> {
   } catch {
     throw new Error('Не удалось проверить обновления — проверь интернет и повтори');
   }
-  if (!res.ok) throw new Error('Файл обновлений не найден на сайте (HTTP ' + res.status + ')');
+  if (!res.ok) {
+    throw new Error(
+      ghErr
+        ? 'Не удалось проверить обновления: ' + ghErr + ', а файл на сайте — HTTP ' + res.status
+        : 'Файл обновлений не найден на сайте (HTTP ' + res.status + ')'
+    );
+  }
   const text = await res.text();
   let json: unknown;
   try {
@@ -72,8 +107,21 @@ export async function checkUpdate(): Promise<UpdateCheckResult> {
   }
   return {
     manifest: parseUpdateManifest(json),
-    env: { version: '', platform: '', arch: '', canInstall: false, desktop: false }
+    env: EMPTY_ENV
   };
+}
+
+let cachedCheck: { at: number; promise: Promise<UpdateCheckResult> } | null = null;
+
+/** Проверка обновлений с кэшем на несколько минут — для автоматического предложения обновиться. */
+export function checkUpdateCached(maxAgeMs = 5 * 60 * 1000): Promise<UpdateCheckResult> {
+  if (cachedCheck && Date.now() - cachedCheck.at < maxAgeMs) return cachedCheck.promise;
+  const promise = checkUpdate();
+  cachedCheck = { at: Date.now(), promise };
+  promise.catch(() => {
+    if (cachedCheck?.promise === promise) cachedCheck = null;
+  });
+  return promise;
 }
 
 /** Установка обновления в приложении: загрузка установщика и его запуск. */
