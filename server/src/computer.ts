@@ -18,6 +18,7 @@ import { findApps, openApp } from './apps.js';
 import { deleteReplay, findReplayByName, getReplay, listReplays, recordReplayRun, saveReplay } from './replays.js';
 import { ensureWinHelper } from './winHelper.js';
 import { clientIp, isHostMode, isHostUser, isLocalOrigin, isLoopbackIp } from './host.js';
+import { githubConsoleEnv } from './github.js';
 
 function dataRoot(): string {
   return process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data');
@@ -1131,6 +1132,7 @@ function spawnExec(bin: string, args: string[], ms: number, LIMIT: number, opts:
     try {
       child = spawn(bin, args, {
         cwd: homedir(),
+        env: { ...process.env, ...githubConsoleEnv() },
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
         detached: !win,

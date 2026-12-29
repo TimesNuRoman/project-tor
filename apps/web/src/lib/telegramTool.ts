@@ -9,7 +9,7 @@ import { TG_NEED_SETUP, telegramRun, telegramStatus, type TelegramStatus } from 
 export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   name: 'telegram',
   description:
-    'Telegram пользователя (его аккаунт, вход Настройки → Телеграм): чаты и сообщения от его имени. ' +
+    'Telegram пользователя (его аккаунт, вход Интеграции → Телеграм): чаты и сообщения от его имени. ' +
     'action: status|test|chats|chat_info|members|read|search|send|forward|delete|mark_read|download. ' +
     'chat — имя, @username, id, t.me/…; chats — filter all|unread|archive, query; read — offsetId, topic; ' +
     'search — query, chat; send — text, replyTo; forward — from, to, ids; delete — ids; download — id. ' +

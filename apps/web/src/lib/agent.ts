@@ -62,7 +62,6 @@ import { KIT_TOOL_SCHEMA, runKitAction } from './kitTool';
 import { DEV_TOOL_SCHEMA, runDevAction } from './devTool';
 import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
 import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
-import { GITHUB_TOOL_SCHEMA, runGithubAction } from './githubTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
@@ -460,12 +459,13 @@ const MINI_AGENT_SYSTEM =
   ' быстрый запуск программ (launch: «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само),' +
   ' поиск установленных программ (apps), список окон и терминал (exec); replay — реплеи, сохранённые сценарии типовых' +
   ' задач компьютера (список шагов; выполняются быстро без тебя, а итог сверяется по снимку экрана с целью реплея);' +
-  ' github — GitHub пользователя (профиль, репозитории, issues, pull request, коммиты, файлы, поиск, уведомления),' +
-  ' а если он не подключён — скажи открыть Настройки → GitHub и подключить аккаунт;' +
+  ' GitHub — отдельного инструмента нет: работай через консоль (computer exec, dev exec или sandbox exec): токен GitHub владельца уже в переменных окружения GH_TOKEN и GITHUB_TOKEN,' +
+  ' запросы к api.github.com — curl с заголовком Authorization: Bearer (в PowerShell $env:GH_TOKEN, в cmd %GH_TOKEN%), git clone/push по https://github.com/… авторизуются сами (заголовок уже настроен через GIT_CONFIG_*), установленный gh использует GH_TOKEN сам;' +
+  ' если токена в окружении нет — скажи открыть раздел Интеграции → GitHub и подключить аккаунт;' +
   ' hosting — хостинг пользователя (SSH/SFTP: команды на сервере, файлы и выкладка папки сайта; ISPmanager: сайты и базы данных;' +
-  ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Настройки → Хостинг, выбрать платформу и авторизоваться;' +
-  ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Настройки → Телеграм и войти по api_id и api_hash с my.telegram.org;' +
-  ' sandbox — изолированная песочница агента: своя рабочая папка на сервере и команды только внутри неё, без доступа к системе и секретам (файлы, поиск, скрипты, тесты); сам пиши туда код и запускай, если нужно что-то проверить или посчитать;' +
+  ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Интеграции → Хостинг, выбрать платформу и авторизоваться;' +
+  ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Интеграции → Телеграм и войти по api_id и api_hash с my.telegram.org;' +
+  ' sandbox — изолированная песочница агента: своя рабочая папка на сервере и команды только внутри неё, без доступа к системе (файлы, поиск, скрипты, тесты; токен GitHub для консоли — в GH_TOKEN); сам пиши туда код и запускай, если нужно что-то проверить или посчитать;' +
   ' planner — календарь и список дел пользователя (Настройки → Календарь и дела): сам записывай события и задачи, отмечай сделанное и смотри повестку;' +
   ' schedule — отложенные задания агента: по расписанию Project Tor запускает тебя с заданием (один раз, каждый день или с интервалом) и присылает итог пользователю;' +
   ' dev — файлы, поиск по коду, терминал и команды, тесты, git, сборка;' +
@@ -497,7 +497,6 @@ const MINI_AGENT_TOOLS = new Set([
   'live',
   'search',
   'replay',
-  'github',
   'hosting',
   'telegram',
   'sandbox',
@@ -710,6 +709,7 @@ function capToolSummary(s: string): string {
 /** Роль агента. */
 const AGENT_ROLE =
   'Ты агент-дизайнер в редакторе Project Tor.' +
+  ' GitHub — без отдельного инструмента: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN, git по https://github.com/… авторизуется сам.' +
   ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
   ' а повод сказать, что не вышло, и попробовать иначе.';
 
@@ -770,7 +770,6 @@ function agentToolSchemas(includeSubagent = true) {
     compactSchema(DEV_TOOL_SCHEMA, 160, 36),
     compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46),
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
-    compactSchema(GITHUB_TOOL_SCHEMA, 460, 46),
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
@@ -815,7 +814,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/скриншот|снимок экрана|экран|клик|мышк|мышь|блокнот|калькулятор|проводник|рабочий стол|курсор/i, ['computer']],
   [/открой|открыть|запусти|запустить|включи|приложени|программу|ярлык|exe\b|браузер|ютуб|youtube|телеграм/i, ['computer']],
   [/репл|сценар|макрос|однотипн|повторя|каждый (день|раз|утро|вечер)|автоматиз|запомни как/i, ['replay', 'computer']],
-  [/github|гитхаб|репозитор|\bissues?\b|\bpr\b|пулл|pull request|коммит|\bstars?\b|форк|мерж|git push/i, ['github']],
+  [/github|гитхаб|репозитор|\bissues?\b|\bpr\b|пулл|pull request|коммит|\bstars?\b|форк|мерж|git push/i, ['computer', 'dev', 'sandbox']],
   [/хостинг|\bssh\b|sftp|ispmanager|хостера?|днс|\bdns\b|поддомен|выложи|залей|опубликуй|vps|облачн\w* сервер|файл\w* на сервер|сайт на хостинг|cloudflare|клаудфлейр|оранжев\w* облак|очист\w* кэш|кэш cloudflare/i, ['hosting']],
   [/телеграм|\btelegram\b|\bтг\b|в телегу|непрочитанн|перешл[иё]|сообщени\w* в чат/i, ['telegram']],
   [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
@@ -1302,11 +1301,6 @@ async function applyCall(
   if (name === 'replay') {
     const out = await runReplayAction(input ?? {}, { onShow: hooks?.onShow });
     return { doc: base, summary: out.summary, ...(out.image ? { image: out.image } : {}) };
-  }
-  // GitHub пользователя: репозитории, issues, PR, файлы, поиск.
-  if (name === 'github') {
-    const out = await runGithubAction(input ?? {});
-    return { doc: base, summary: out.summary };
   }
   // Хостинг пользователя: SSH-команды и файлы, выкладка сайта, ISPmanager, DNS Hoster.by.
   if (name === 'hosting') {

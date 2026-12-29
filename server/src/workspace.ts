@@ -21,6 +21,7 @@ import {
 } from 'node:fs';
 import { dirname, resolve, sep } from 'node:path';
 import { verifyToken } from './auth.js';
+import { githubConsoleEnv } from './github.js';
 
 const DATA_ROOT = process.env.PANEL_WS_DIR ?? resolve(process.cwd(), 'data', 'ws');
 const EXEC_ENABLED = process.env.PANEL_WS_EXEC !== '0';
@@ -272,6 +273,7 @@ export function registerWorkspace(app: FastifyInstance): void {
 
   const envFor = (user: string, pid: string): NodeJS.ProcessEnv => ({
     ...process.env,
+    ...githubConsoleEnv(),
     ...readSecrets(user),
     PANEL_WORKSPACE: pid,
     FORCE_COLOR: '0',

@@ -11,7 +11,7 @@ import { HOSTING_NEED_SETUP, hostingRun, hostingStatus, hostingTest, type Hostin
 export const HOSTING_TOOL_SCHEMA: ToolSchema = {
   name: 'hosting',
   description:
-    'Хостинг пользователя (настраивается в Настройки → Хостинг). ' +
+    'Хостинг пользователя (настраивается в Интеграции → Хостинг). ' +
     'action: status | test | ssh_exec | ssh_upload | deploy | sites | databases | dns_list | dns_records | dns_add | dns_update | dns_delete | vps_list | ' +
     'cf_zones | cf_dns_records | cf_dns_add | cf_dns_update | cf_dns_delete | cf_zone_settings | cf_zone_set | cf_purge_cache. ' +
     'ssh_exec — выполнить команду на сервере (cmd); ssh_upload — записать файлы в папку хостинга (files [{path, content}]); ' +
@@ -133,7 +133,7 @@ function fmtStatus(st: HostingStatus): string {
             : 'для Hoster.by API: Access-Key и Secret-Key';
     return (
       'Хостинг: выбрана платформа ' + label + ', но доступы заполнены не до конца (' + need + '). ' +
-      'Открой Настройки → Хостинг и заверши настройку.'
+      'Открой Интеграции → Хостинг и заверши настройку.'
     );
   }
   if (st.platform === 'ssh') {

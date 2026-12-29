@@ -956,13 +956,13 @@ async function runAction(input: Record<string, unknown>): Promise<ActionOut> {
   const cfg = loadConfig();
   const action = String(input.action ?? '').trim().toLowerCase();
   const platform = activePlatform(cfg);
-  if (!platform) return { ok: false, error: 'Хостинг не настроен: выбери платформу в Настройки → Хостинг' };
+  if (!platform) return { ok: false, error: 'Хостинг не настроен: выбери платформу в Интеграции → Хостинг' };
   const platformLabel = PLATFORM_LABELS[platform];
   const need = (p: HostPlatform, what: string): ActionOut | null => {
     if (platform === p) return null;
     return {
       ok: false,
-      error: 'Действие «' + what + '» работает на платформе ' + PLATFORM_LABELS[p] + ', а сейчас выбрана ' + platformLabel + '. Сменить платформу или действие можно в Настройки → Хостинг.'
+      error: 'Действие «' + what + '» работает на платформе ' + PLATFORM_LABELS[p] + ', а сейчас выбрана ' + platformLabel + '. Сменить платформу или действие можно в Интеграции → Хостинг.'
     };
   };
 
@@ -1114,7 +1114,7 @@ async function runAction(input: Record<string, unknown>): Promise<ActionOut> {
     if (bad) return bad;
     const c = cfg.cf ?? {};
     if (!cfReady(c)) {
-      return { ok: false, error: 'Cloudflare не настроен: вставь API-токен или email и Global API Key в Настройки → Хостинг' };
+      return { ok: false, error: 'Cloudflare не настроен: вставь API-токен или email и Global API Key в Интеграции → Хостинг' };
     }
     if (action === 'cf_zones') return (await cfZonesAction(c)) as ActionOut;
     if (action === 'cf_dns_records') return (await cfDnsRecords(c, input.domain, input.type)) as ActionOut;
@@ -1298,7 +1298,7 @@ export function registerHosting(app: any, guard: Guard): void {
     const cfg = loadConfig();
     const p = String(req.body?.platform ?? '').trim();
     const platform = p && PLATFORMS.includes(p as HostPlatform) ? (p as HostPlatform) : activePlatform(cfg);
-    if (!platform) return { ok: false, error: 'Хостинг не настроен: выбери платформу в Настройки → Хостинг' };
+    if (!platform) return { ok: false, error: 'Хостинг не настроен: выбери платформу в Интеграции → Хостинг' };
     if (platform === 'ssh') return await testSsh(cfg.ssh ?? {});
     if (platform === 'isp') return await testIsp(cfg.isp ?? {});
     if (platform === 'cf') {
