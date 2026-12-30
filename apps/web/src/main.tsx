@@ -13,6 +13,7 @@ import { startScheduleRunner } from './lib/scheduleRunner';
 import { setServerUrl } from './lib/api';
 import { isDesktopShell } from './lib/desktopWin';
 import { installViewportSync } from './lib/viewportSync';
+import { installExternalLinks } from './lib/externalLinks';
 import { installUiPrefs } from './lib/ui';
 import './styles.css';
 import './styles/fonts.css';
@@ -69,6 +70,8 @@ async function desktopBootstrap(): Promise<void> {
 
 installViewportSync();
 installUiPrefs();
+// Внешние ссылки (OAuth Threads/Meta/Telegram, GitHub, релизы) — в системный браузер.
+installExternalLinks();
 
 // Окно мини-чата (горячая клавиша): своя шапка, своя вёрстка — без редактора и его шапки.
 const isMini = location.hash.startsWith('#/mini');
