@@ -70,10 +70,23 @@ export default function QrScanner({
         return;
       }
       try {
-        stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
-          audio: false
-        });
+        // Тыльная камера: сначала строго задняя, затем мягко, затем любая.
+        // На части Android «ideal» выбирает фронтальную — поэтому exact первым.
+        const variants: MediaTrackConstraints[] = [
+          { facingMode: { exact: 'environment' } },
+          { facingMode: { ideal: 'environment' } },
+          {}
+        ];
+        let lastErr: unknown = null;
+        for (const video of variants) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+            if (stream) break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (!stream) throw lastErr ?? new Error('камера недоступна');
         if (stopped) {
           cleanup();
           return;
@@ -128,8 +141,9 @@ export default function QrScanner({
           </div>
         ) : (
           <p className="st-note">
-            QR-код открой на компьютере: Настройки → Приложение → Доступ с телефона → «Включить доступ».
-            Ссылка из QR подключит веб-версию к проектам и локальным моделям на компьютере.
+            QR-код открой на компьютере: Настройки → Аккаунт → Связь с компьютером (или Приложение → Доступ
+            с телефона) → «Включить доступ». Ссылка из QR подключит веб-версию к проектам и локальным моделям
+            на компьютере.
           </p>
         )}
         <button className="st-btn ghost" type="button" onClick={onClose}>

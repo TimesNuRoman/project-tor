@@ -539,6 +539,12 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [linkBusy, setLinkBusy] = useState(false);
   const [linkNote, setLinkNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [scanOpen, setScanOpen] = useState(false);
+  // Камеру предлагаем только на устройствах с сенсором (телефон/планшет):
+  // с экрана компьютера QR не отсканируешь.
+  const canScanQr =
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(pointer: coarse)').matches
+      : true;
 
   const probeLocal = async () => {
     try {
@@ -712,14 +718,15 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   };
 
   useEffect(() => {
-    if (page !== 'desktop' || !isDesktopShell()) return;
+    // Доступ с телефона нужен и в «Аккаунте» (на ПК там QR для телефона), и в «Приложении».
+    if ((page !== 'desktop' && page !== 'account') || !isDesktopShell()) return;
     void loadRemote();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
   // Пока карточка открыта — следим за туннелем и обновляем обратный отсчёт кода
   useEffect(() => {
-    if (page !== 'desktop' || !remoteOn) return;
+    if ((page !== 'desktop' && page !== 'account') || !remoteOn) return;
     const t = window.setInterval(() => {
       setRaTick((v) => v + 1);
       void tunnelStatus()
@@ -1203,6 +1210,102 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const pairLeftText =
     String(Math.floor(pairLeft / 60)).padStart(2, '0') + ':' + String(pairLeft % 60).padStart(2, '0');
 
+  /** Общий блок для ПК: QR-код подключения телефона, код, ссылка и интернет-туннель. */
+  const phonePairBlock = () => (
+    <>
+      <div className="ra-grid">
+        <div className="ra-qr-wrap">
+          {pairUrl ? (
+            <QrCode text={pairUrl} size={184} />
+          ) : (
+            <div className="ra-qr-empty">Готовим ссылку…</div>
+          )}
+        </div>
+        <div className="ra-info">
+          <div className="ra-code-row">
+            <span className="ra-label">Код подключения</span>
+            <span className="ra-code" data-remote="code">
+              {pair ? pair.code : '—'}
+            </span>
+            <button
+              className="st-btn ghost ra-mini"
+              data-remote="new-code"
+              onClick={() => void refreshPair()}
+            >
+              Новый код
+            </button>
+          </div>
+          <p className="st-note" data-t={raTick} data-remote="left">
+            {pair
+              ? pairLeft > 0
+                ? 'Код одноразовый, действует ещё ' + pairLeftText
+                : 'Код устарел — нажми «Новый код»'
+              : 'Готовим код…'}
+          </p>
+          <div className="ra-link-row">
+            <span className="ra-label">Ссылка для телефона</span>
+            <code className="ra-link" data-remote="link">
+              {pairUrl || '—'}
+            </code>
+            <div className="st-row">
+              <button
+                className="st-btn ghost ra-mini"
+                data-remote="copy"
+                disabled={!pairUrl}
+                onClick={() => void copyPairLink(pairUrl)}
+              >
+                <Icon name="copy" size={14} />
+                Скопировать ссылку
+              </button>
+            </div>
+          </div>
+          <p className="st-note">
+            Дома: телефон в той же Wi-Fi — наведи камеру на QR или открой ссылку. Вне дома: включи доступ
+            через интернет (ниже), и QR переключится на защищённую ссылку.
+          </p>
+          <div className="st-row">
+            {tunnel?.state === 'on' ? (
+              <>
+                <span className="st-badge is-on" data-remote="tunnel-on">
+                  интернет включён
+                </span>
+                <button className="st-btn ghost" data-remote="tunnel-stop" onClick={() => void stopInternet()}>
+                  <Icon name="close" size={16} />
+                  Выключить интернет-доступ
+                </button>
+              </>
+            ) : tunnel?.state === 'starting' ? (
+              <button className="st-btn ghost" data-remote="tunnel-stop" onClick={() => void stopInternet()}>
+                <span className="join-spin" />
+                Подключаемся к Cloudflare… (отменить)
+              </button>
+            ) : (
+              <button className="st-btn ghost" data-remote="tunnel-start" onClick={() => void startInternet()}>
+                <Icon name="monitor" size={16} />
+                Открыть доступ через интернет
+              </button>
+            )}
+          </div>
+          {tunnel?.state === 'error' ? (
+            <div className="st-note st-note-err" data-remote="tunnel-err">
+              {tunnel.error || 'Туннель не поднялся — попробуй ещё раз'}
+            </div>
+          ) : null}
+        </div>
+      </div>
+      {raNote ? (
+        <div className={'st-note ' + (raNote.ok ? 'st-note-ok' : 'st-note-err')} data-remote="note">
+          {raNote.text}
+        </div>
+      ) : null}
+      <p className="st-note">
+        На телефоне откроются проекты, созданные на этом компьютере (они синхронизируются в обе стороны),
+        и локальные модели, запущенные здесь. Не редактируй один проект одновременно на двух устройствах —
+        победит последняя правка.
+      </p>
+    </>
+  );
+
   const localSub =
     localOk === null
       ? 'проверяем локальный сервер…'
@@ -1379,99 +1482,147 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               <span className={'st-badge' + (cloudOn ? ' is-on' : '')}>{cloudOn ? 'онлайн' : 'локально'}</span>
             </section>
 
-            <section className="st-card" data-pc="card">
+            <section className="st-card" data-pc="card" data-pc-view={isDesktopShell() ? 'host' : 'client'}>
               <div className="st-row-between">
                 <span className="st-label">Связь с компьютером</span>
-                <span className={'st-badge' + (cloudOn ? ' is-on' : '')}>
-                  {cloudOn ? 'сервер подключён' : 'не подключён'}
+                <span
+                  className={
+                    'st-badge' + ((isDesktopShell() ? remoteOn : cloudOn) ? ' is-on' : '')
+                  }
+                >
+                  {isDesktopShell()
+                    ? remoteAvailable
+                      ? remoteOn
+                        ? 'доступ включён'
+                        : 'выключен'
+                      : '…'
+                    : cloudOn
+                      ? 'сервер подключён'
+                      : 'не подключён'}
                 </span>
               </div>
-              <p className="st-note">
-                Открой проекты и локальные модели с компьютера в этой веб-версии. На компьютере: Настройки →
-                Приложение → Доступ с телефона → «Включить доступ» — покажется QR и одноразовый код на 10 минут.
-              </p>
-              <div className="st-row">
-                <button
-                  className="st-btn"
-                  type="button"
-                  data-pc="scan"
-                  disabled={linkBusy}
-                  onClick={() => {
-                    setLinkNote(null);
-                    setScanOpen(true);
-                  }}
-                >
-                  <Icon name="aim" size={16} />
-                  Сканировать QR
-                </button>
-                <button
-                  className="st-btn ghost"
-                  type="button"
-                  data-pc="paste-link"
-                  onClick={async () => {
-                    try {
-                      const text = await navigator.clipboard.readText();
-                      if (text && text.trim()) {
-                        setLinkCode(text.trim());
-                        await linkToPc(text.trim());
-                      } else setLinkNote({ ok: false, text: 'Буфер обмена пуст' });
-                    } catch {
-                      setLinkNote({ ok: false, text: 'Вставь ссылку в поле ниже вручную' });
-                    }
-                  }}
-                >
-                  <Icon name="copy" size={16} />
-                  Вставить ссылку
-                </button>
-              </div>
-              <div className="st-row">
-                <input
-                  className="st-input"
-                  data-pc="code"
-                  placeholder="Код с компьютера, например AB12-CD34"
-                  value={linkCode}
-                  autoCapitalize="characters"
-                  autoComplete="off"
-                  spellCheck={false}
-                  onChange={(e) => {
-                    setLinkCode(e.target.value);
-                    setLinkNote(null);
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') void linkToPc(linkCode);
-                  }}
-                />
-                <button
-                  className="st-btn"
-                  type="button"
-                  data-pc="connect"
-                  disabled={linkBusy || !linkCode.trim()}
-                  onClick={() => void linkToPc(linkCode)}
-                >
-                  {linkBusy ? 'Подключаем…' : 'Подключиться'}
-                </button>
-              </div>
-              <div className="st-row">
-                <input
-                  className="st-input"
-                  data-pc="base"
-                  placeholder="Адрес компьютера для кода: http://192.168.1.5:8787"
-                  value={linkBase}
-                  onChange={(e) => {
-                    setLinkBase(e.target.value);
-                    setLinkNote(null);
-                  }}
-                />
-              </div>
-              <p className="st-note">
-                Для кода вручную нужен адрес компьютера (он виден в ссылке на ПК или в QR). Если вставить или
-                отсканировать ссылку целиком — адрес и код подставятся сами.
-              </p>
-              {linkNote ? (
-                <div className={'st-note ' + (linkNote.ok ? 'st-note-ok' : 'st-note-err')} data-pc="note">
-                  {linkNote.text}
-                </div>
-              ) : null}
+              {isDesktopShell() ? (
+                <>
+                  <p className="st-note">
+                    Это компьютер: открой камеру на телефоне и наведи её на QR-код ниже — или введи одноразовый
+                    код в «Настройки → Аккаунт → Связь с компьютером» на телефоне. Так телефон получит проекты
+                    и локальные модели с этого ПК.
+                  </p>
+                  {remoteAvailable ? (
+                    <div className="st-row">
+                      <button
+                        className="st-btn"
+                        type="button"
+                        data-pc="toggle"
+                        data-remote="toggle"
+                        disabled={remoteBusy}
+                        onClick={() => void toggleRemoteAccess()}
+                      >
+                        <Icon name={remoteOn ? 'close' : 'check'} size={16} />
+                        {remoteOn ? 'Выключить доступ' : 'Включить доступ'}
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="st-note">
+                      Личный сервер пока не ответил — доступ настраивается в «Приложение → Доступ с телефона».
+                    </p>
+                  )}
+                  {remoteOn ? phonePairBlock() : null}
+                </>
+              ) : (
+                <>
+                  <p className="st-note">
+                    Открой проекты и локальные модели с компьютера в этой веб-версии. На компьютере: Настройки →
+                    Аккаунт (или Приложение → Доступ с телефона) → «Включить доступ» — покажется QR и
+                    одноразовый код на 10 минут.
+                  </p>
+                  <div className="st-row">
+                    {canScanQr ? (
+                      <button
+                        className="st-btn"
+                        type="button"
+                        data-pc="scan"
+                        disabled={linkBusy}
+                        onClick={() => {
+                          setLinkNote(null);
+                          setScanOpen(true);
+                        }}
+                      >
+                        <Icon name="aim" size={16} />
+                        Сканировать QR
+                      </button>
+                    ) : null}
+                    <button
+                      className="st-btn ghost"
+                      type="button"
+                      data-pc="paste-link"
+                      onClick={async () => {
+                        try {
+                          const text = await navigator.clipboard.readText();
+                          if (text && text.trim()) {
+                            setLinkCode(text.trim());
+                            await linkToPc(text.trim());
+                          } else setLinkNote({ ok: false, text: 'Буфер обмена пуст' });
+                        } catch {
+                          setLinkNote({ ok: false, text: 'Вставь ссылку в поле ниже вручную' });
+                        }
+                      }}
+                    >
+                      <Icon name="copy" size={16} />
+                      Вставить ссылку
+                    </button>
+                  </div>
+                  <div className="st-row">
+                    <input
+                      className="st-input"
+                      data-pc="code"
+                      placeholder="Код с компьютера, например AB12-CD34"
+                      value={linkCode}
+                      autoCapitalize="characters"
+                      autoComplete="off"
+                      spellCheck={false}
+                      onChange={(e) => {
+                        setLinkCode(e.target.value);
+                        setLinkNote(null);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void linkToPc(linkCode);
+                      }}
+                    />
+                    <button
+                      className="st-btn"
+                      type="button"
+                      data-pc="connect"
+                      disabled={linkBusy || !linkCode.trim()}
+                      onClick={() => void linkToPc(linkCode)}
+                    >
+                      {linkBusy ? 'Подключаем…' : 'Подключиться'}
+                    </button>
+                  </div>
+                  <div className="st-row">
+                    <input
+                      className="st-input"
+                      data-pc="base"
+                      placeholder="Адрес компьютера для кода: http://192.168.1.5:8787"
+                      value={linkBase}
+                      onChange={(e) => {
+                        setLinkBase(e.target.value);
+                        setLinkNote(null);
+                      }}
+                    />
+                  </div>
+                  <p className="st-note">
+                    {canScanQr
+                      ? 'Для кода вручную нужен адрес компьютера (он виден в ссылке на ПК или в QR). Если вставить или отсканировать ссылку целиком — адрес и код подставятся сами.'
+                      : 'С телефона отсканируй QR-код, а здесь можно вставить ссылку с компьютера или ввести код и адрес вручную.'}
+                  </p>
+                  {linkNote ? (
+                    <div className={'st-note ' + (linkNote.ok ? 'st-note-ok' : 'st-note-err')} data-pc="note">
+                      {linkNote.text}
+                    </div>
+                  ) : null}
+                </>
+              )}
             </section>
 
             {scanOpen ? (
@@ -2615,96 +2766,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 <p className="st-note">Личный сервер доступен в приложении Project Tor на компьютере.</p>
               )}
 
-              {remoteOn ? (
-                <>
-                  <div className="ra-grid">
-                    <div className="ra-qr-wrap">
-                      {pairUrl ? (
-                        <QrCode text={pairUrl} size={184} />
-                      ) : (
-                        <div className="ra-qr-empty">Готовим ссылку…</div>
-                      )}
-                    </div>
-                    <div className="ra-info">
-                      <div className="ra-code-row">
-                        <span className="ra-label">Код подключения</span>
-                        <span className="ra-code" data-remote="code">
-                          {pair ? pair.code : '—'}
-                        </span>
-                        <button className="st-btn ghost ra-mini" data-remote="new-code" onClick={() => void refreshPair()}>
-                          Новый код
-                        </button>
-                      </div>
-                      <p className="st-note" data-t={raTick} data-remote="left">
-                        {pair
-                          ? pairLeft > 0
-                            ? 'Код одноразовый, действует ещё ' + pairLeftText
-                            : 'Код устарел — нажми «Новый код»'
-                          : 'Готовим код…'}
-                      </p>
-                      <div className="ra-link-row">
-                        <span className="ra-label">Ссылка для телефона</span>
-                        <code className="ra-link" data-remote="link">
-                          {pairUrl || '—'}
-                        </code>
-                        <div className="st-row">
-                          <button
-                            className="st-btn ghost ra-mini"
-                            data-remote="copy"
-                            disabled={!pairUrl}
-                            onClick={() => void copyPairLink(pairUrl)}
-                          >
-                            <Icon name="copy" size={14} />
-                            Скопировать ссылку
-                          </button>
-                        </div>
-                      </div>
-                      <p className="st-note">
-                        Дома: телефон в той же Wi-Fi — наведи камеру на QR или открой ссылку. Вне дома: включи доступ
-                        через интернет (ниже), и QR переключится на защищённую ссылку.
-                      </p>
-                      <div className="st-row">
-                        {tunnel?.state === 'on' ? (
-                          <>
-                            <span className="st-badge is-on" data-remote="tunnel-on">
-                              интернет включён
-                            </span>
-                            <button className="st-btn ghost" data-remote="tunnel-stop" onClick={() => void stopInternet()}>
-                              <Icon name="close" size={16} />
-                              Выключить интернет-доступ
-                            </button>
-                          </>
-                        ) : tunnel?.state === 'starting' ? (
-                          <button className="st-btn ghost" data-remote="tunnel-stop" onClick={() => void stopInternet()}>
-                            <span className="join-spin" />
-                            Подключаемся к Cloudflare… (отменить)
-                          </button>
-                        ) : (
-                          <button className="st-btn ghost" data-remote="tunnel-start" onClick={() => void startInternet()}>
-                            <Icon name="monitor" size={16} />
-                            Открыть доступ через интернет
-                          </button>
-                        )}
-                      </div>
-                      {tunnel?.state === 'error' ? (
-                        <div className="st-note st-note-err" data-remote="tunnel-err">
-                          {tunnel.error || 'Туннель не поднялся — попробуй ещё раз'}
-                        </div>
-                      ) : null}
-                    </div>
-                  </div>
-                  {raNote ? (
-                    <div className={'st-note ' + (raNote.ok ? 'st-note-ok' : 'st-note-err')} data-remote="note">
-                      {raNote.text}
-                    </div>
-                  ) : null}
-                  <p className="st-note">
-                    На телефоне откроются проекты, созданные на этом компьютере (они синхронизируются в обе стороны),
-                    и локальные модели, запущенные здесь. Не редактируй один проект одновременно на двух устройствах —
-                    победит последняя правка.
-                  </p>
-                </>
-              ) : null}
+              {remoteOn ? phonePairBlock() : null}
             </section>
 
             <section className="st-card">
