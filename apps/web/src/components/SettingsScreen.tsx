@@ -18,13 +18,16 @@ import {
   type TunnelInfo
 } from '../lib/desktopApp';
 import {
+  claimPair,
   fetchHostState,
   fetchPairCode,
   pairLink,
+  rememberJoin,
   setHostRemoteAccess,
   type PairCode
 } from '../lib/remoteAccess';
 import QrCode from './QrCode';
+import QrScanner from './QrScanner';
 import {
   APP_VERSION,
   LOCAL_MODEL_CATALOG,
@@ -524,6 +527,18 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [tunnel, setTunnel] = useState<TunnelInfo | null>(null);
   const [raNote, setRaNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [raTick, setRaTick] = useState(0);
+  // Веб-версия → компьютер: подключение по QR или коду из «Доступ с телефона»
+  const [linkCode, setLinkCode] = useState('');
+  const [linkBase, setLinkBase] = useState(() => {
+    try {
+      return localStorage.getItem('panel.pcBase') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [linkBusy, setLinkBusy] = useState(false);
+  const [linkNote, setLinkNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [scanOpen, setScanOpen] = useState(false);
 
   const probeLocal = async () => {
     try {
@@ -1012,6 +1027,89 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     }
   };
 
+  /** Разобрать ссылку из QR (#/join?c=КОД) — вернуть адрес компьютера и код. */
+  const parsePairLink = (raw: string): { base: string; code: string } | null => {
+    const s = raw.trim();
+    if (!/^https?:\/\//i.test(s)) return null;
+    try {
+      const u = new URL(s);
+      const q = u.hash.includes('?') ? u.hash.slice(u.hash.indexOf('?') + 1) : u.search.replace(/^\?/, '');
+      const c = new URLSearchParams(q).get('c');
+      if (c && c.trim()) return { base: u.origin, code: c.trim() };
+    } catch {
+      /* попробуем строкой ниже */
+    }
+    const m = s.match(/^(https?:\/\/[^#\s]+).*[?&]c=([^&\s]+)/i);
+    if (m) {
+      try {
+        return { base: m[1].replace(/\/+$/, ''), code: decodeURIComponent(m[2]).trim() };
+      } catch {
+        return { base: m[1].replace(/\/+$/, ''), code: m[2].trim() };
+      }
+    }
+    return null;
+  };
+
+  /** Подключить веб-версию к компьютеру по коду (или по ссылке из QR). */
+  const linkToPc = async (rawInput: string) => {
+    const raw = rawInput.trim();
+    setLinkNote(null);
+    if (!raw) {
+      setLinkNote({ ok: false, text: 'Впиши код с компьютера или отсканируй QR-код' });
+      return;
+    }
+    const parsed = parsePairLink(raw);
+    const base = String(parsed?.base || linkBase.trim()).replace(/\/+$/, '');
+    const code = parsed?.code ?? raw;
+    if (!base) {
+      setLinkNote({ ok: false, text: 'Укажи адрес компьютера (например http://192.168.1.5:8787) или отсканируй QR' });
+      return;
+    }
+    if (!/^https?:\/\//i.test(base)) {
+      setLinkNote({ ok: false, text: 'Адрес компьютера должен начинаться с http:// или https://' });
+      return;
+    }
+    setLinkBusy(true);
+    try {
+      const res = await claimPair(base, code);
+      rememberJoin(base, res.token);
+      try {
+        localStorage.setItem('panel.pcBase', base);
+      } catch {
+        /* нет доступа к localStorage */
+      }
+      setLinkCode('');
+      setScanOpen(false);
+      setLinkNote({ ok: true, text: 'Компьютер подключён — открываем проекты…' });
+      window.setTimeout(() => {
+        location.hash = '#/app/projects';
+        location.reload();
+      }, 800);
+    } catch (err) {
+      setLinkNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось подключиться к компьютеру' });
+    } finally {
+      setLinkBusy(false);
+    }
+  };
+
+  /** Результат сканирования QR: ссылка с кодом или просто код при заполненном адресе. */
+  const onScanResult = (text: string) => {
+    const parsed = parsePairLink(text);
+    if (parsed) {
+      setLinkBase(parsed.base);
+      void linkToPc(text);
+      return;
+    }
+    if (linkBase.trim()) {
+      setLinkCode(text);
+      void linkToPc(text);
+      return;
+    }
+    setScanOpen(false);
+    setLinkCode(text);
+    setLinkNote({ ok: false, text: 'В QR нет адреса компьютера — укажи адрес и нажми «Подключиться»' });
+  };
+
   const checkServer = async () => {
     setServerCheck('Проверяем…');
     try {
@@ -1256,6 +1354,105 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               </div>
               <span className={'st-badge' + (cloudOn ? ' is-on' : '')}>{cloudOn ? 'онлайн' : 'локально'}</span>
             </section>
+
+            <section className="st-card" data-pc="card">
+              <div className="st-row-between">
+                <span className="st-label">Связь с компьютером</span>
+                <span className={'st-badge' + (cloudOn ? ' is-on' : '')}>
+                  {cloudOn ? 'сервер подключён' : 'не подключён'}
+                </span>
+              </div>
+              <p className="st-note">
+                Открой проекты и локальные модели с компьютера в этой веб-версии. На компьютере: Настройки →
+                Приложение → Доступ с телефона → «Включить доступ» — покажется QR и одноразовый код на 10 минут.
+              </p>
+              <div className="st-row">
+                <button
+                  className="st-btn"
+                  type="button"
+                  data-pc="scan"
+                  disabled={linkBusy}
+                  onClick={() => {
+                    setLinkNote(null);
+                    setScanOpen(true);
+                  }}
+                >
+                  <Icon name="aim" size={16} />
+                  Сканировать QR
+                </button>
+                <button
+                  className="st-btn ghost"
+                  type="button"
+                  data-pc="paste-link"
+                  onClick={async () => {
+                    try {
+                      const text = await navigator.clipboard.readText();
+                      if (text && text.trim()) {
+                        setLinkCode(text.trim());
+                        await linkToPc(text.trim());
+                      } else setLinkNote({ ok: false, text: 'Буфер обмена пуст' });
+                    } catch {
+                      setLinkNote({ ok: false, text: 'Вставь ссылку в поле ниже вручную' });
+                    }
+                  }}
+                >
+                  <Icon name="copy" size={16} />
+                  Вставить ссылку
+                </button>
+              </div>
+              <div className="st-row">
+                <input
+                  className="st-input"
+                  data-pc="code"
+                  placeholder="Код с компьютера, например AB12-CD34"
+                  value={linkCode}
+                  autoCapitalize="characters"
+                  autoComplete="off"
+                  spellCheck={false}
+                  onChange={(e) => {
+                    setLinkCode(e.target.value);
+                    setLinkNote(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void linkToPc(linkCode);
+                  }}
+                />
+                <button
+                  className="st-btn"
+                  type="button"
+                  data-pc="connect"
+                  disabled={linkBusy || !linkCode.trim()}
+                  onClick={() => void linkToPc(linkCode)}
+                >
+                  {linkBusy ? 'Подключаем…' : 'Подключиться'}
+                </button>
+              </div>
+              <div className="st-row">
+                <input
+                  className="st-input"
+                  data-pc="base"
+                  placeholder="Адрес компьютера для кода: http://192.168.1.5:8787"
+                  value={linkBase}
+                  onChange={(e) => {
+                    setLinkBase(e.target.value);
+                    setLinkNote(null);
+                  }}
+                />
+              </div>
+              <p className="st-note">
+                Для кода вручную нужен адрес компьютера (он виден в ссылке на ПК или в QR). Если вставить или
+                отсканировать ссылку целиком — адрес и код подставятся сами.
+              </p>
+              {linkNote ? (
+                <div className={'st-note ' + (linkNote.ok ? 'st-note-ok' : 'st-note-err')} data-pc="note">
+                  {linkNote.text}
+                </div>
+              ) : null}
+            </section>
+
+            {scanOpen ? (
+              <QrScanner onResult={onScanResult} onClose={() => setScanOpen(false)} />
+            ) : null}
 
             {!cloud.serverEnabled && !serverOpen ? (
               <section className="st-card">

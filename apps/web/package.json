@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@panel/core": "*",
+    "jsqr": "^1.4.0",
     "onnxruntime-web": "^1.22.0",
     "qrcode-generator": "^2.0.4",
     "react": "^19.0.0",
