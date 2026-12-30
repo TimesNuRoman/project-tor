@@ -73,19 +73,40 @@ export function registerAppBridge(handler: AppCommandHandler): () => void {
     }
   };
 
+  // Один запрос приходит и по BroadcastChannel, и событием Tauri — не выполняем
+  // команду дважды; на дубль просто повторяем готовый ответ.
+  const recent = new Map<string, WireReply>();
+  const remember = (res: WireReply): void => {
+    recent.set(res.id, res);
+    if (recent.size > 200) {
+      const first = recent.keys().next().value;
+      if (first !== undefined) recent.delete(first);
+    }
+  };
   const onCmd = (raw: unknown): void => {
     const rawCmd = raw as ({ __req?: unknown } & Record<string, unknown>) | null;
     if (!rawCmd || typeof rawCmd !== 'object' || typeof rawCmd.__req !== 'string') return;
     const id = rawCmd.__req;
+    const done = recent.get(id);
+    if (done) {
+      reply(done);
+      return;
+    }
     // Служебный ключ запроса не отдаём обработчику: у команд бывает своё поле id (проект).
     const cmd: Record<string, unknown> = { ...rawCmd };
     delete cmd.__req;
     Promise.resolve()
       .then(() => handler(cmd))
-      .then((r) => reply({ id, ...normalizeResult(r) }))
-      .catch((err) =>
-        reply({ id, ok: false, summary: String((err as Error)?.message ?? err ?? 'ошибка в приложении') })
-      );
+      .then((r) => {
+        const res = { id, ...normalizeResult(r) };
+        remember(res);
+        reply(res);
+      })
+      .catch((err) => {
+        const res: WireReply = { id, ok: false, summary: String((err as Error)?.message ?? err ?? 'ошибка в приложении') };
+        remember(res);
+        reply(res);
+      });
   };
 
   if (typeof BroadcastChannel !== 'undefined') {

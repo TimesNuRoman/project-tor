@@ -135,6 +135,14 @@ const dup = await tg.runTelegramAction({ action: 'test_incoming', text: 'При�
 const afterDup = await tg.pollTelegramInbox(baseCursor, 0);
 ok('дубль по тому же id не добавляется', dup.ok && afterDup.events.filter((e) => e.messageId === a.messageId).length === 1, afterDup.events);
 
+// Запоминание виденных входящих переживает перезапуск сервера: свежий модуль
+// с тем же каталогом данных не должен снова отдать уже обработанное сообщение.
+await new Promise((r2) => setTimeout(r2, 450));
+const tgRestart = await import(new URL('../src/telegram.ts?restart=1', import.meta.url).href);
+const again = await tgRestart.runTelegramAction({ action: 'test_incoming', text: 'Привет от Анны', chat: '777', messageId: a.messageId });
+const afterRestart = await tgRestart.pollTelegramInbox(0, 0);
+ok('после перезапуска уже виденное входящее не отдаётся снова', again.ok && !afterRestart.events.some((e) => e.messageId === a.messageId), afterRestart.events);
+
 const chan = await tg.runTelegramAction({ action: 'test_incoming', text: 'Новость канала', chat: '-100123', chatType: 'channel', from: 'Канал', title: 'Новости' });
 const afterChan = await tg.pollTelegramInbox(baseCursor, 0);
 ok('сообщения каналов не попадают в уведомления', chan.ok && !afterChan.events.some((e) => e.chatId === '-100123'), afterChan.events);
