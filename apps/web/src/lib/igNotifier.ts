@@ -17,8 +17,8 @@ const CURSOR_KEY = 'panel.ig.cursor';
 const WAIT_MS = 20000;
 const RETRY_MS = 4000;
 /** Сколько ждём продолжения пачки сообщений из одного диалога и максимум с первого. */
-const BATCH_MS = 1300;
-const BATCH_MAX_MS = 4200;
+const BATCH_MS = 800;
+const BATCH_MAX_MS = 3500;
 
 let started = false;
 let autoRunning = false;
@@ -150,7 +150,7 @@ async function pumpAutoReplies(): Promise<void> {
     while (autoQueue.length) {
       const job = autoQueue.shift()!;
       try {
-        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: true });
+        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: 'instagram' });
       } catch (e) {
         console.warn('[instagram] автоответ не удался:', (e as Error)?.message ?? e);
       }
@@ -189,7 +189,7 @@ async function flushBatch(key: string): Promise<void> {
   const prompt = buildAutoPrompt(b, fresh);
   let handed = false;
   try {
-    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt });
+    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt, source: 'instagram' });
   } catch {
     handed = false;
   }

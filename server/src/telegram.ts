@@ -467,6 +467,10 @@ function saveSeenIncomingSoon(): void {
   }
 }
 let lastSweepAt = 0;
+let sweepPromise: Promise<number> | null = null;
+let sweepDeadline = 0;
+/** Бюджет одной фоновой сверки: входящие приходят потоком событий, сверка — только страховка. */
+const SWEEP_BUDGET_MS = 6000;
 const watchedBackends = new WeakSet<TgBackend>();
 const inboxWaiters = new Set<() => void>();
 let watchTimer: ReturnType<typeof setInterval> | null = null;
@@ -592,14 +596,30 @@ function attachWatch(accountId: string, be: TgBackend): void {
  * попадают в очередь как обычные события — с дедупликацией по чату и id.
  */
 async function sweepInbox(minIntervalMs = 0): Promise<number> {
+  // Одна сверка за раз: если она уже идёт, ждём её же — параллельные проходы
+  // заваливают Telegram запросами, и события начинают приходить с задержкой.
+  if (sweepPromise) return sweepPromise;
   const now = Date.now();
   if (minIntervalMs > 0 && now - lastSweepAt < minIntervalMs) return 0;
+  const cfg = loadConfig();
+  if (!watchEnabled(cfg)) return 0;
+  const list = Object.values(cfg.accounts).filter((a) => authorized(a));
+  if (!list.length) return 0;
+  lastSweepAt = now;
+  sweepDeadline = now + SWEEP_BUDGET_MS;
+  sweepPromise = sweepInboxRun().finally(() => {
+    sweepPromise = null;
+  });
+  return sweepPromise;
+}
+
+/** Сама сверка: ограничена по времени, остаток чатов доберут следующие проходы. */
+async function sweepInboxRun(): Promise<number> {
   const cfg = loadConfig();
   if (!watchEnabled(cfg)) return 0;
   loadSeenIncoming();
   const list = Object.values(cfg.accounts).filter((a) => authorized(a));
   if (!list.length) return 0;
-  lastSweepAt = now;
   let added = 0;
   const selfSeenUpdates: Record<string, number> = {};
   /** Расшифровать голосовое при сверке (если ещё не расшифровано). */
@@ -625,11 +645,13 @@ async function sweepInbox(minIntervalMs = 0): Promise<number> {
     return new RegExp('@' + u + '(?![A-Za-z0-9_])', 'i');
   };
   for (const acct of list) {
+    if (Date.now() > sweepDeadline) break;
     try {
       const be = await ensureConnected(acct);
-      const res = await be.listChats({ filter: 'unread', limit: 50 });
+      const res = await be.listChats({ filter: 'unread', limit: 30 });
       const unameRe = mentionRe(String(acct.me?.username ?? ''));
       for (const chat of res.chats ?? []) {
+        if (Date.now() > sweepDeadline) break;
         if (!chat || !chat.id || !chat.unread) continue;
         if (chat.type === 'channel') continue;
         try {
@@ -762,12 +784,8 @@ async function syncWatch(): Promise<void> {
   } finally {
     watchSyncing = false;
   }
-  // Раз в ~16 секунд сверяем непрочитанные чаты: пропущенные события всё равно дойдут.
-  try {
-    await sweepInbox(16000);
-  } catch {
-    /* сверка не должна ронять наблюдение */
-  }
+  // Иногда сверяем непрочитанные чаты (в фоне): пропущенные события всё равно дойдут.
+  void sweepInbox(20000).catch(() => 0);
 }
 
 /** Опросить ботов: их сообщения попадают в ту же очередь входящих. */
@@ -824,15 +842,24 @@ export interface TgInboxPoll {
  * wait — сколько миллисекунд держать long-poll в ожидании нового сообщения.
  */
 export async function pollTelegramInbox(afterRaw?: unknown, waitRaw?: unknown): Promise<TgInboxPoll> {
-  // Перед ожиданием сверяем непрочитанные чаты: событие могло потеряться.
-  try {
-    await sweepInbox(4000);
-  } catch {
-    /* */
-  }
   const waitMs = Math.min(25000, Math.max(0, Number(waitRaw) || 0));
   const afterNum = afterRaw === undefined || afterRaw === null || afterRaw === '' ? NaN : Number(afterRaw);
   const hasAfter = Number.isFinite(afterNum);
+  if (hasAfter) {
+    // Сверку непрочитанных запускаем ЗА КАДРОМ и не ждём её: иначе каждый long-poll
+    // сначала стоял на запросах к Telegram, и входящее приходило с задержкой. Новые
+    // сообщения будят ожидание сразу через pushIncoming, а сверка (если что-то
+    // пропущено) тоже разбудит его, как только найдёт сообщение.
+    void sweepInbox(6000).catch(() => 0);
+  } else {
+    // Первый опрос окна (курса ещё нет): даём сверке закончиться и только потом
+    // запоминаем границу очереди — старые непрочитанные не прилетят как новые.
+    try {
+      await sweepInbox(6000);
+    } catch {
+      /* */
+    }
+  }
   // Сервер мог перезапуститься (нумерация началась заново) — тогда отдаём то, что есть.
   let baseline = !hasAfter ? inboxSeq : afterNum > inboxSeq ? 0 : afterNum;
   const snapshot = () => inbox.filter((e) => e.seq > baseline).slice(0, 50);

@@ -258,11 +258,11 @@ export default function MiniChat() {
   busyRef.current = busy;
   /** Сообщения, написанные во время работы агента: уходят в модель на следующем шаге. */
   const pendingRef = useRef<{ qid: string; text: string }[]>([]);
-  /** Входящие из Telegram, присланные основным окном: показываем и отвечаем сразу. */
-  const incomingRef = useRef<{ shown: string; prompt: string }[]>([]);
+  /** Входящие (Telegram/Instagram), присланные основным окном: показываем и отвечаем сразу. */
+  const incomingRef = useRef<{ shown: string; prompt: string; source?: 'telegram' | 'instagram' }[]>([]);
   const pumpIncomingRef = useRef<() => void>(() => {});
-  /** Входящие Telegram, пришедшие во время работы агента: отвечаем в Telegram сразу фоном. */
-  const bgIncomingRef = useRef<{ shown: string; prompt: string }[]>([]);
+  /** Входящие, пришедшие во время работы агента: отвечаем в мессенджер сразу фоном. */
+  const bgIncomingRef = useRef<{ shown: string; prompt: string; source?: 'telegram' | 'instagram' }[]>([]);
   const bgRunningRef = useRef(false);
   const pumpBgRef = useRef<() => void>(() => {});
   /** Реплики фонового автоответа, которые покажем в ленте, когда основной ответ дописан. */
@@ -301,10 +301,10 @@ export default function MiniChat() {
         if (busyRef.current) {
           // Агент занят — не ждём конца его работы: отвечаем в Telegram сразу фоном,
           // а этап диалога встанет в ленту после текущего ответа.
-          bgIncomingRef.current.push({ shown: msg.shown, prompt: msg.prompt });
+          bgIncomingRef.current.push({ shown: msg.shown, prompt: msg.prompt, source: msg.source });
           pumpBgRef.current();
         } else {
-          incomingRef.current.push({ shown: msg.shown, prompt: msg.prompt });
+          incomingRef.current.push({ shown: msg.shown, prompt: msg.prompt, source: msg.source });
           pumpIncomingRef.current();
         }
       }
@@ -419,7 +419,10 @@ export default function MiniChat() {
   };
 
   /** Отправить сообщение модели и дописать потоковый ответ. Возвращает текст ответа. */
-  const runReply = async (text: string, opts?: { queued?: boolean; display?: string; autoReply?: boolean }): Promise<string> => {
+  const runReply = async (
+    text: string,
+    opts?: { queued?: boolean; display?: string; autoReply?: boolean | 'telegram' | 'instagram' }
+  ): Promise<string> => {
     if (busyRef.current || (!text && !opts?.queued)) return '';
     const now = Date.now();
     const started = Date.now();
@@ -476,7 +479,7 @@ export default function MiniChat() {
         multitask,
         branching,
         call: call.activeRef.current.active,
-        autoReply: opts?.autoReply === true,
+        autoReply: opts?.autoReply ?? false,
         // Сообщения, которые пользователь написал во время работы, забираем перед следующим шагом.
         takeUserMessages: () => {
           const q = pendingRef.current;
@@ -686,7 +689,7 @@ export default function MiniChat() {
           let err = false;
           try {
             const res = await miniAgentReply([{ role: 'user', content: job.prompt }], useCloud.getState().chatModel, {
-              autoReply: true
+              autoReply: job.source ?? true
             });
             text = String(res.text ?? '').trim();
           } catch (e) {
@@ -712,7 +715,7 @@ export default function MiniChat() {
     const next = incomingRef.current.shift();
     if (!next) return;
     void showMiniChat();
-    void runReplyRef.current(next.prompt, { display: next.shown, autoReply: true });
+    void runReplyRef.current(next.prompt, { display: next.shown, autoReply: next.source ?? true });
   };
 
   const send = async () => {

@@ -6,7 +6,7 @@
  * показывает его в ленте и запускает агента; если нет — окно отвечает напрямую.
  */
 export type MiniBridgePayload =
-  | { kind: 'incoming'; shown: string; prompt: string }
+  | { kind: 'incoming'; shown: string; prompt: string; source?: 'telegram' | 'instagram' }
   | { kind: 'prefill'; text: string };
 
 const BC_NAME = 'panel-mini-bridge';

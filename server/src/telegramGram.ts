@@ -516,8 +516,11 @@ export function createTelegramBackend(): TgBackend {
     return '';
   }
 
-  async function dialogsList(c: TelegramClient, folder = 0): Promise<any[]> {
-    const res: any = await c.getDialogs({ limit: folder ? 100 : 200, ...(folder ? { folder } : {}) } as any);
+  async function dialogsList(c: TelegramClient, folder = 0, limit?: number): Promise<any[]> {
+    const res: any = await c.getDialogs({
+      limit: limit && limit > 0 ? Math.min(200, limit) : folder ? 100 : 200,
+      ...(folder ? { folder } : {})
+    } as any);
     return Array.isArray(res) ? res : [];
   }
 
@@ -671,7 +674,12 @@ export function createTelegramBackend(): TgBackend {
       const c = requireClient();
       const filter = opts.filter ?? 'all';
       const limit = Math.min(100, Math.max(1, opts.limit ?? 30));
-      const raw = filter === 'archive' ? await dialogsList(c, 1) : await dialogsList(c, 0);
+      const raw =
+        filter === 'archive'
+          ? await dialogsList(c, 1)
+          : filter === 'unread'
+            ? await dialogsList(c, 0, Math.min(120, Math.max(60, limit * 2)))
+            : await dialogsList(c, 0);
       let list = raw.filter((d) => d && d.entity);
       if (filter === 'unread') list = list.filter((d) => Number(d.unreadCount) > 0);
       const q = String(opts.query ?? '').trim().toLowerCase().replace(/^@/, '');

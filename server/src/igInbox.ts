@@ -270,9 +270,11 @@ export interface IgInboxPoll {
 /** Отдать новые входящие после cursor. Без after — только запомнить позицию. */
 export async function pollIgInbox(afterRaw?: unknown, waitRaw?: unknown): Promise<IgInboxPoll> {
   const c = loadCfg();
+  // Опрос Instagram (запросы к сайту идти могут долго) идёт за кадром и не
+  // задерживает long-poll: найденные входящие сами разбудят ожидание.
   if (watchEnabled(c)) {
     try {
-      await pollOnce();
+      void pollOnce();
     } catch {
       /* сбой опроса — просто отдадим, что уже есть */
     }

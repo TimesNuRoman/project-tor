@@ -592,6 +592,7 @@ const MINI_AGENT_TOOLS = new Set([
   'replay',
   'hosting',
   'telegram',
+  'instagram',
   'bugreport',
   'vmemory',
   'drive',
@@ -632,8 +633,8 @@ export interface MiniAgentHooks {
   call?: boolean;
   /** Настройка ветвления контекста (по умолчанию — как в основном чате: веер research). */
   branching?: BranchingMode;
-  /** Автоответ на входящее в Telegram: только telegram/vmemory/notify, без веток и лишних шагов. */
-  autoReply?: boolean;
+  /** Автоответ на входящее (Telegram или Instagram): только нужные инструменты, без веток и лишних шагов. */
+  autoReply?: boolean | 'telegram' | 'instagram';
   /** Сообщения, которые пользователь написал в мини-чате, пока агент работает. */
   takeUserMessages?: () => string[];
   /** События ветки: старт с кнопкой остановки, финиш с итогом и логом. */
@@ -697,21 +698,24 @@ export async function miniAgentReply(
     .map((m): AgentMessage => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }));
   // Быстрый путь: «открой хром» открывается сразу, без запроса к модели.
   const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-  const autoOnly = hooks.autoReply === true;
+  // Автоответ на входящее: источник важен для подсказки, каким инструментом отвечать.
+  const autoKind: 'telegram' | 'instagram' | null =
+    hooks.autoReply === 'instagram' ? 'instagram' : hooks.autoReply === true || hooks.autoReply === 'telegram' ? 'telegram' : null;
+  const autoOnly = autoKind !== null;
   const quick = lastUserText && !autoOnly ? await quickOpen(String(lastUserText), hooks) : null;
   if (quick) return quick;
   const multitask = hooks.multitask !== false && !autoOnly;
   // Ветвление — как в основном чате: выключено в настройках → инструмента нет и подсказки нет.
   const branching: BranchingMode = autoOnly ? 'off' : hooks.branching ?? 'fanout';
   const strict = strictBranching(branching, model, 0);
-  // Автоответ на входящее в Telegram: только telegram (отправить ответ), vmemory (факты о владельце)
-  // и notify — меньше схем и шагов, ответ уходит быстрее и агент не уходит в сторону.
-  const AUTO_REPLY_TOOLS = new Set(['telegram', 'vmemory', 'notify']);
+  // Автоответ на входящее: только мессенджер источника (отправить ответ), vmemory (факты о
+  // владельце) и notify — меньше схем и шагов, ответ уходит быстрее и агент не уходит в сторону.
+  const autoTools = autoKind === 'instagram' ? new Set(['instagram', 'vmemory', 'notify']) : new Set(['telegram', 'vmemory', 'notify']);
   const schemas = withoutDirectResearch(
     [
       ...agentToolSchemas(multitask && !autoOnly, branching !== 'off')
         .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
-        .filter((s) => !autoOnly || AUTO_REPLY_TOOLS.has(fitToolName(s)))
+        .filter((s) => !autoOnly || autoTools.has(fitToolName(s)))
         .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46) : s)),
       ...(autoOnly
         ? []
@@ -725,9 +729,12 @@ export async function miniAgentReply(
   // Подсказка о ветках добавляется только когда инструмент branch реально выдан —
   // системный префикс остаётся стабильным (кэш провайдера не сбрасывается).
   const branchHint = branching !== 'off' ? BRANCH_ROLE_HINT + (strict ? STRICT_BRANCH_HINT : '') : '';
-  const autoHint = autoOnly
-    ? ' Это автоматический ответ на входящее сообщение в Telegram: сам реши, нужно ли отвечать (на спам и флуд не отвечай, из нескольких сообщений ответь на важные); если отвечаешь — отправь готовый ответ инструментом telegram (action send, или action send_voice, если владелец пишет голосовыми), коротко, в манере владельца и по контексту переписки. Если сообщение пришло боту (в запросе сказано «Telegram-бот @…») — отвечай от имени бота действием telegram action bot_send с полем bot, его chat и text (и replyTo); другие инструменты и вопросы пользователю не нужны.'
-    : '';
+  const autoHint =
+    autoKind === 'instagram'
+      ? ' Это автоматический ответ на входящее сообщение в Instagram: сам реши, нужно ли отвечать (на спам и флуд не отвечай, из нескольких сообщений ответь на важные); если отвечаешь — сначала прочитай переписку инструментом instagram (action messages, chat), затем отправь готовый ответ инструментом instagram: action send, to — id собеседника, text; коротко, в манере владельца и по контексту переписки. Instagram доставляет ответ только в течение 24 часов с последнего сообщения человека — отвечай сразу. Другие инструменты и вопросы пользователю не нужны.'
+      : autoOnly
+        ? ' Это автоматический ответ на входящее сообщение в Telegram: сам реши, нужно ли отвечать (на спам и флуд не отвечай, из нескольких сообщений ответь на важные); если отвечаешь — отправь готовый ответ инструментом telegram (action send, или action send_voice, если владелец пишет голосовыми), коротко, в манере владельца и по контексту переписки. Если сообщение пришло боту (в запросе сказано «Telegram-бот @…») — отвечай от имени бота действием telegram action bot_send с полем bot, его chat и text (и replyTo); другие инструменты и вопросы пользователю не нужны.'
+        : '';
   const systemText = MINI_AGENT_SYSTEM + branchHint + autoHint + (hooks.call ? callVoiceHint(true) : '');
   const res = await runAgent({
     messages: history,

@@ -132,6 +132,9 @@ export function createTelegramBackend(): TgBackend {
     },
     async listChats(opts) {
       needConnected();
+      // Тестовая задержка сети (PANEL_TELEGRAM_FAKE_LAG_MS): проверка, что входящие не ждут сверку.
+      const lag = Number(process.env.PANEL_TELEGRAM_FAKE_LAG_MS ?? 0);
+      if (lag > 0) await new Promise((res) => setTimeout(res, lag));
       let list = state.chats.slice();
       const filter = opts.filter ?? 'all';
       if (filter === 'unread') list = list.filter((c) => (c.unread ?? 0) > 0);

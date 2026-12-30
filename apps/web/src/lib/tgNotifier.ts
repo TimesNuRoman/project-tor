@@ -17,8 +17,8 @@ const CURSOR_KEY = 'panel.tg.cursor';
 const WAIT_MS = 20000;
 const RETRY_MS = 4000;
 /** Сколько ждём продолжения пачки сообщений из одного чата и максимум с первого сообщения. */
-const BATCH_MS = 1300;
-const BATCH_MAX_MS = 4200;
+const BATCH_MS = 800;
+const BATCH_MAX_MS = 3500;
 
 const MEDIA_LABEL: Record<string, string> = {
   photo: 'фото',
@@ -227,7 +227,7 @@ async function buildBotPrompt(b: Batch, evs: TgIncomingEvent[], bot: TgIncomingE
 }
 
 /** Собрать запрос агенту на пачку входящих из одного чата. */
-async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[]): Promise<string> {
+async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[], preloaded?: string[]): Promise<string> {
   const botEv = evs.find((e) => isBotEvent(e));
   if (botEv) return await buildBotPrompt(b, evs, botEv);
   const first = evs[0];
@@ -236,7 +236,7 @@ async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[]): Promise<string
   const selfChat = b.selfChat || isSelfEvent(first);
   const many = evs.length > 1;
   const exclude = new Set(evs.map((e) => Number(e.messageId)));
-  const history = await chatHistoryLines(first.chatId, exclude);
+  const history = preloaded ?? (await chatHistoryLines(first.chatId, exclude));
 
   const addressed = evs.some((e) => e.mentionsMe || e.replyToMe);
   const kind = selfChat
@@ -305,7 +305,7 @@ async function pumpAutoReplies(): Promise<void> {
     while (autoQueue.length) {
       const job = autoQueue.shift()!;
       try {
-        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: true });
+        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: 'telegram' });
       } catch (e) {
         console.warn('[telegram] автоответ не удался:', (e as Error)?.message ?? e);
       }
@@ -346,6 +346,11 @@ async function flushBatch(key: string): Promise<void> {
   // Два открытых окна (приложение в трее и браузер) получат одно входящее — отвечает
   // только то, которое первым застолбило сообщение на сервере. Уже занятые другим
   // окном сообщения из пачки выбрасываем, остальные обрабатываем (иначе терялись бы).
+  // Историю чата тянем параллельно с захватом сообщений — не задерживаем показ входящего в чате.
+  const firstEv = evs[0];
+  const historyP = isBotEvent(firstEv)
+    ? Promise.resolve<string[]>([])
+    : chatHistoryLines(String(firstEv.chatId), new Set(evs.map((e) => Number(e.messageId))));
   const fresh: TgIncomingEvent[] = [];
   for (const ev of evs) {
     try {
@@ -354,10 +359,11 @@ async function flushBatch(key: string): Promise<void> {
       /* если claim не сработал, не рискуем дублем — пропускаем сообщение */
     }
   }
+  const history = await historyP.catch(() => []);
   if (!fresh.length) return;
   let prompt = '';
   try {
-    prompt = await buildAutoPrompt(b, fresh);
+    prompt = await buildAutoPrompt(b, fresh, history);
   } catch {
     // Совсем редкий сбой сборки запроса — не теряем входящее, отвечаем по простому шаблону.
     prompt = replyPromptFor(fresh[fresh.length - 1]) +
@@ -368,7 +374,7 @@ async function flushBatch(key: string): Promise<void> {
   // отвечаем прямо из этого окна, чтобы сообщение не осталось без ответа.
   let handed = false;
   try {
-    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt });
+    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt, source: 'telegram' });
   } catch {
     handed = false;
   }
