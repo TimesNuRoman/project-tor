@@ -98,6 +98,7 @@ function messageText(ev: TgIncomingEvent): string {
 
 function mediaNote(ev: TgIncomingEvent): string {
   if (ev.media === 'voice' && ev.text && ev.text.trim()) return ' (голосовое, расшифровка)';
+  if (ev.media === 'voice') return ' (голосовое, расшифровать не удалось)';
   if (ev.media) return ' [' + (MEDIA_LABEL[ev.media] ?? ev.media) + ']';
   return '';
 }
@@ -111,13 +112,19 @@ function isGroupAddressed(ev: TgIncomingEvent): boolean {
   return ev.chatType === 'group' && (ev.mentionsMe === true || ev.replyToMe === true);
 }
 
-/** Стоит ли вообще запускать автоответ на это входящее. */
+/**
+ * Кому из входящих вообще передаём агенту. Отсекаем только служебное:
+ * исходящие владельца в обычных чатах (не «Избранное») и ботов (иначе возможен
+ * цикл «бот → агент → бот»). Всё остальное — личка, группы, «Избранное», в том числе
+ * вложения, стикеры и нерасшифрованные голосовые, — доходит до агента, а он сам решает,
+ * на что отвечать. В группах без обращения агент молчит (правило в запросе). */
 function autoEligible(ev: TgIncomingEvent, autoReply: boolean): boolean {
   if (!autoReply) return false;
-  if (!ev.text || !ev.text.trim()) return false;
   if (isSelfEvent(ev)) return true;
-  if (ev.chatType === 'user' && !ev.out) return true;
-  return isGroupAddressed(ev);
+  if (ev.chatType === 'bot') return false;
+  if (ev.chatType === 'user') return !ev.out;
+  if (ev.chatType === 'group') return !ev.out;
+  return false;
 }
 
 function replyPromptFor(ev: TgIncomingEvent): string {
@@ -163,18 +170,43 @@ async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[]): Promise<string
   const exclude = new Set(evs.map((e) => Number(e.messageId)));
   const history = await chatHistoryLines(first.chatId, exclude);
 
+  const addressed = evs.some((e) => e.mentionsMe || e.replyToMe);
   const kind = selfChat
     ? 'Владелец сам написал в чат «' + first.chatTitle + '» (его личный чат с тобой — «Избранное»)'
     : isGroup
-      ? 'В групповом чате «' + first.chatTitle + '» обратились к владельцу'
+      ? addressed
+        ? 'В групповом чате «' + first.chatTitle + '» обратились к владельцу'
+        : 'В групповом чате «' + first.chatTitle + '» пишет ' + (first.from || 'участник') + ' (сообщение не адресовано владельцу)'
       : 'Написал(а) ' + first.from + ' в личном чате «' + first.chatTitle + '»';
 
   const list = evs
-    .map((ev) => '- id ' + ev.messageId + ' · ' + (selfChat ? 'Владелец' : ev.from || ev.chatTitle) + ': «' + String(ev.text || '').trim().slice(0, 1200) + '»' + mediaNote(ev))
+    .map((ev) => {
+      const mark = [
+        ev.mentionsMe ? 'упомянули владельца' : '',
+        ev.replyToMe ? 'ответ на сообщение владельца' : ''
+      ].filter(Boolean);
+      const body = String(ev.text || '').trim().slice(0, 1200);
+      return (
+        '- id ' + ev.messageId + ' · ' + (selfChat ? 'Владелец' : ev.from || ev.chatTitle) + ': «' + body + '»' +
+        mediaNote(ev) + (mark.length ? ' [' + mark.join(', ') + ']' : '')
+      );
+    })
     .join('\n');
 
-  const voiceNote = evs.some((e) => e.transcribed || (e.media === 'voice' && e.text))
+  const hasVoice = evs.some((e) => e.media === 'voice');
+  const hasVoiceText = evs.some((e) => e.transcribed || (e.media === 'voice' && e.text && e.text.trim()));
+  const voiceNote = hasVoiceText
     ? ' Голосовое сообщение уже расшифровано в текст — отвечай по нему.'
+    : hasVoice
+      ? ' Голосовое расшифровать не удалось: не выдумывай его содержание — если оно важно, коротко скажи, что не смог послушать, и попроси написать текстом.'
+      : '';
+  const attachmentNote = evs.some((e) => e.media && !(String(e.text || '').trim()))
+    ? ' У части сообщений только вложение без текста — суди по подписи к типу вложения, не выдумывай подробностей.'
+    : '';
+  const groupRule = isGroup
+    ? (evs.some((e) => e.mentionsMe || e.replyToMe)
+        ? ' В группе обращаются к владельцу — ответь именно на это, коротко и по делу.'
+        : ' В группе это сообщение не адресовано владельцу: обычную болтовню, флуд и переписку других пропускай — ничего не отправляй и коротко напиши почему. Отвечай только если прямо спрашивают владельца или нужно коротко вмешаться по сути.')
     : '';
   const batchRule = many
     ? ' Сообщений несколько — сначала пойми их общий смысл. Сам реши, на что отвечать: продолжение одной мысли — один ответ на последнее по смыслу (replyTo — его id); разные вопросы — ответь на важные, можно объединить; на флуд, спам, стикеры, «ок» и то, что не требует ответа, не отвечай. Отвечать на каждое сообщение необязательно.'
@@ -192,9 +224,9 @@ async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[]): Promise<string
 
   return (
     'Это автоматический ответ на входящее сообщение в Telegram — отвечай сразу, одним действием. ' +
-    'Аккаунт Telegram: ' + first.accountLabel + '. ' + kind + ' (chat id: ' + first.chatId + ').' + voiceNote +
+    'Аккаунт Telegram: ' + first.accountLabel + '. ' + kind + ' (chat id: ' + first.chatId + ').' + voiceNote + attachmentNote +
     (many ? '\nСообщения подряд (' + evs.length + '):\n' : ' Сообщение (id ' + last.messageId + '): ') +
-    list + historyBlock + '\n' + batchRule + styleRule + sendRule + skipRule
+    list + historyBlock + '\n' + groupRule + batchRule + styleRule + sendRule + skipRule
   );
 }
 
@@ -238,28 +270,36 @@ async function flushBatch(key: string): Promise<void> {
   const evs = b.events.slice().sort((a, c) => Number(a.messageId) - Number(c.messageId));
   if (!evs.length) return;
   // Два открытых окна (приложение в трее и браузер) получат одно входящее — отвечает
-  // только то, которое первым застолбило сообщение на сервере.
-  let mine = false;
+  // только то, которое первым застолбило сообщение на сервере. Уже занятые другим
+  // окном сообщения из пачки выбрасываем, остальные обрабатываем (иначе терялись бы).
+  const fresh: TgIncomingEvent[] = [];
   for (const ev of evs) {
     try {
-      if (await telegramClaim(ev.accountId || '', String(ev.chatId), Number(ev.messageId))) mine = true;
+      if (await telegramClaim(ev.accountId || '', String(ev.chatId), Number(ev.messageId))) fresh.push(ev);
     } catch {
-      /* если claim не сработал, решает сервер */
+      /* если claim не сработал, не рискуем дублем — пропускаем сообщение */
     }
   }
-  if (!mine) return;
-  const prompt = await buildAutoPrompt(b, evs);
+  if (!fresh.length) return;
+  let prompt = '';
+  try {
+    prompt = await buildAutoPrompt(b, fresh);
+  } catch {
+    // Совсем редкий сбой сборки запроса — не теряем входящее, отвечаем по простому шаблону.
+    prompt = replyPromptFor(fresh[fresh.length - 1]) +
+      ' Ответь в манере владельца. Если отвечать не нужно — ничего не отправляй.';
+  }
   // Сначала отдаём входящее в окно мини-чата: там оно появляется в ленте и агент
   // сразу отвечает сам. Если мини-чат не открыт (браузер без вкладки #/mini) —
   // отвечаем прямо из этого окна, чтобы сообщение не осталось без ответа.
   let handed = false;
   try {
-    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(evs), prompt });
+    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt });
   } catch {
     handed = false;
   }
   if (handed) return;
-  autoQueue.push({ ev: evs[evs.length - 1], prompt });
+  autoQueue.push({ ev: fresh[fresh.length - 1], prompt });
   void pumpAutoReplies();
 }
 
@@ -320,12 +360,20 @@ export function startTelegramNotifier(): void {
       try {
         const res = await telegramInbox(cursor, WAIT_MS);
         const events = Array.isArray(res.events) ? res.events : [];
+        // Обрабатываем все события пачки и только потом сдвигаем курсор: если одно
+        // событие упадёт, остальные не должны потеряться вместе с курсором.
+        if (res.notify !== false || res.autoReply === true) {
+          for (const ev of events) {
+            try {
+              handleEvent(ev, res.notify !== false, res.autoReply === true);
+            } catch (e) {
+              console.warn('[telegram] входящее не обработано:', (e as Error)?.message ?? e);
+            }
+          }
+        }
         if (typeof res.cursor === 'number' && Number.isFinite(res.cursor)) {
           cursor = res.cursor;
           writeCursor(cursor);
-        }
-        if (res.notify !== false || res.autoReply === true) {
-          for (const ev of events) handleEvent(ev, res.notify !== false, res.autoReply === true);
         }
       } catch {
         await sleep(RETRY_MS);

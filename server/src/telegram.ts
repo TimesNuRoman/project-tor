@@ -36,6 +36,8 @@ export interface TgAccount {
   session?: string;
   me?: TgMe;
   connectedAt?: number;
+  /** Последний обработанный id своего сообщения в «Избранном» (для догрузки пропущенного). */
+  selfSeenId?: number;
 }
 
 export interface TgCfg {
@@ -150,6 +152,8 @@ export interface TgBackend {
   downloadMedia(ref: string, id: number): Promise<{ path: string; name: string; kind: string; size: number; mime?: string }>;
   /** Расшифровать голосовое сообщение (сначала сервер Telegram, затем локальный STT). */
   transcribeVoice?(ref: string, id: number): Promise<string>;
+  /** Отправлено ли это сообщение самим агентом (чтобы не принять эхо за входящее). */
+  wasSentByAgent?(chatId: string, id: number): boolean;
   /** Подписаться на входящие сообщения; бэкенд зовёт cb на каждое новое входящее. */
   onIncoming(cb: (msg: TgIncomingRaw) => void): void;
   /** Тестовый бэкенд: вызвать cb, будто пришло сообщение. */
@@ -192,6 +196,8 @@ function normAccount(id: string, raw: any): TgAccount {
   }
   const at = Number(raw.connectedAt);
   if (Number.isFinite(at) && at > 0) a.connectedAt = at;
+  const ss = Number(raw.selfSeenId);
+  if (Number.isFinite(ss) && ss > 0) a.selfSeenId = ss;
   return a;
 }
 
@@ -480,29 +486,59 @@ async function sweepInbox(minIntervalMs = 0): Promise<number> {
   if (!list.length) return 0;
   lastSweepAt = now;
   let added = 0;
+  const selfSeenUpdates: Record<string, number> = {};
+  /** Расшифровать голосовое при сверке (если ещё не расшифровано). */
+  const transcribeSweep = async (be: TgBackend, chatId: string, m: TgMessage): Promise<{ text: string; transcribed: boolean }> => {
+    let text = String(m.text ?? '');
+    let transcribed = false;
+    if (!text && m.media === 'voice' && typeof be.transcribeVoice === 'function') {
+      try {
+        const t = await be.transcribeVoice(chatId, m.id);
+        if (t) {
+          text = t;
+          transcribed = true;
+        }
+      } catch {
+        /* не удалось расшифровать — придёт как [голосовое] */
+      }
+    }
+    return { text, transcribed };
+  };
+  const mentionRe = (username: string): RegExp | null => {
+    if (!username) return null;
+    const u = username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('@' + u + '(?![A-Za-z0-9_])', 'i');
+  };
   for (const acct of list) {
     try {
       const be = await ensureConnected(acct);
-      const res = await be.listChats({ filter: 'unread', limit: 30 });
+      const res = await be.listChats({ filter: 'unread', limit: 50 });
+      const unameRe = mentionRe(String(acct.me?.username ?? ''));
       for (const chat of res.chats ?? []) {
         if (!chat || !chat.id || !chat.unread) continue;
         if (chat.type === 'channel') continue;
         try {
-          const r = await be.readMessages(String(chat.id), { limit: Math.min(10, Math.max(1, chat.unread || 3)) });
-          for (const m of r.messages ?? []) {
+          // Читаем все непрочитанные (в пределах разумного), а не только последние 10:
+          // иначе старые сообщения из длинной пачки терялись навсегда.
+          const limit = Math.min(80, Math.max(1, chat.unread || 3));
+          const r = await be.readMessages(String(chat.id), { limit });
+          const msgs = (r.messages ?? []).slice();
+          const byId = new Map<number, TgMessage>();
+          for (const m of msgs) if (m && m.id) byId.set(Number(m.id), m);
+          for (const m of msgs) {
             if (!m || m.out || !m.id) continue;
+            const key = acct.id + ':' + String(chat.id) + ':' + String(m.id);
+            // Уже видели — не тратим время на повторную расшифровку.
+            if (seenIncoming.has(key)) continue;
             const before = inboxSeq;
-            let text = String(m.text ?? '');
-            let transcribed = false;
-            if (!text && m.media === 'voice' && typeof be.transcribeVoice === 'function') {
-              try {
-                const t = await be.transcribeVoice(String(chat.id), m.id);
-                if (t) {
-                  text = t;
-                  transcribed = true;
-                }
-              } catch {
-                /* не удалось расшифровать — придёт как [голосовое] */
+            const { text, transcribed } = await transcribeSweep(be, String(chat.id), m);
+            let mentionsMe = false;
+            let replyToMe = false;
+            if ((chat.type || 'user') === 'group') {
+              if (unameRe && unameRe.test(String(m.text ?? ''))) mentionsMe = true;
+              if (!mentionsMe && m.replyTo) {
+                const target = byId.get(Number(m.replyTo));
+                if (target && target.out) replyToMe = true;
               }
             }
             pushIncoming(acct.id, {
@@ -515,6 +551,8 @@ async function sweepInbox(minIntervalMs = 0): Promise<number> {
               text,
               ...(m.media ? { media: m.media } : {}),
               ...(transcribed ? { transcribed: true } : {}),
+              ...(mentionsMe ? { mentionsMe: true } : {}),
+              ...(replyToMe ? { replyToMe: true } : {}),
               date: Number(m.date) || 0
             });
             if (inboxSeq > before) added++;
@@ -523,9 +561,65 @@ async function sweepInbox(minIntervalMs = 0): Promise<number> {
           /* один чат не должен ломать сверку остальных */
         }
       }
+      // «Избранное»: сообщения владельца не попадают в непрочитанные, поэтому догружаем
+      // их отдельно — чтобы написанное в «Избранное» не терялось (например, после перезапуска).
+      const selfId = String(acct.me?.id ?? '');
+      if (selfId && typeof be.wasSentByAgent === 'function') {
+        try {
+          const r = await be.readMessages(selfId, { limit: 12 });
+          const own = (r.messages ?? [])
+            .filter((m) => m && m.out && m.id && !be.wasSentByAgent!(selfId, Number(m.id)))
+            .sort((a, b) => Number(a.id) - Number(b.id));
+          const maxId = own.reduce((mx, m) => Math.max(mx, Number(m.id)), 0);
+          const prev = Number(acct.selfSeenId ?? 0);
+          if (!prev) {
+            // Первый запуск: запоминаем текущую границу без рассылки старой переписки.
+            if (maxId) selfSeenUpdates[acct.id] = maxId;
+          } else if (maxId > prev) {
+            for (const m of own) {
+              if (Number(m.id) <= prev) continue;
+              const key = acct.id + ':' + selfId + ':' + String(m.id);
+              if (seenIncoming.has(key)) continue;
+              const before = inboxSeq;
+              const { text, transcribed } = await transcribeSweep(be, selfId, m);
+              pushIncoming(acct.id, {
+                chatId: selfId,
+                chatTitle: 'Избранное',
+                chatType: 'user',
+                messageId: Number(m.id),
+                from: 'Вы',
+                text,
+                ...(m.media ? { media: m.media } : {}),
+                ...(transcribed ? { transcribed: true } : {}),
+                out: true,
+                self: true,
+                date: Number(m.date) || 0
+              });
+              if (inboxSeq > before) added++;
+            }
+            if (maxId > prev) selfSeenUpdates[acct.id] = maxId;
+          }
+        } catch {
+          /* «Избранное» недоступно — не критично */
+        }
+      }
     } catch {
       /* нет связи с аккаунтом — попробуем в следующий раз */
     }
+  }
+  // Границу «Избранного» сохраняем в свежую копию конфига, чтобы не затереть
+  // изменения настроек, сделанные во время долгой сверки.
+  if (Object.keys(selfSeenUpdates).length) {
+    const fresh = loadConfig();
+    let changed = false;
+    for (const id of Object.keys(selfSeenUpdates)) {
+      const a = fresh.accounts[id];
+      if (a && (!a.selfSeenId || selfSeenUpdates[id] > a.selfSeenId)) {
+        a.selfSeenId = selfSeenUpdates[id];
+        changed = true;
+      }
+    }
+    if (changed) saveConfig(fresh);
   }
   return added;
 }
