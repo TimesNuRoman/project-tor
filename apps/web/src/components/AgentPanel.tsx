@@ -145,6 +145,17 @@ function firstLine(text: string | undefined, max = 110): string {
   return line.length > max ? line.slice(0, max).trimEnd() + '…' : line;
 }
 
+/** Последние ~две строки текста агента — живое превью в свёрнутом чате. */
+function tailPreview(text: string | undefined, max = 110): string {
+  const clean = (text ?? '').replace(/[*`#>_~]+/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (clean.length <= max) return clean;
+  let tail = clean.slice(clean.length - max);
+  const cut = tail.search(/\s/);
+  if (cut > 0 && cut < max * 0.4) tail = tail.slice(cut + 1);
+  return '…' + tail.trimStart();
+}
+
 /** Разбирает data URL картинки на mime и base64. */
 function dataUrlParts(src: string): { mime: string; data: string } | null {
   const m = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(src);
@@ -384,7 +395,6 @@ export default function AgentPanel({
   const [rosterMap, setRosterMap] = useState<Record<string, Record<string, 'wait' | 'work' | 'done'>>>({});
   const roster = rosterMap[activeId] ?? {};
   const [codeOpen, setCodeOpen] = useState(false);
-  const [compactStepsOpen, setCompactStepsOpen] = useState(false);
   const [chatsOpen, setChatsOpen] = useState(false);
   const [chatsAnchor, setChatsAnchor] = useState<DOMRect | null>(null);
   const chatsTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -2161,39 +2171,18 @@ export default function AgentPanel({
   );
 
   const last = messages[messages.length - 1];
-  const lastAgent = [...messages].reverse().find((m) => m.role === 'agent');
-  // В команде шаги идут от разных агентов сразу: в короткой строке показываем
-  // все вызовы текущего хода (план ведущего + шаги исполнителей).
-  const turnStart = messages.map((m) => m.role).lastIndexOf('user');
-  const turnMsgs = turnStart >= 0 ? messages.slice(turnStart + 1) : messages;
-  const turnSteps = turnMsgs.flatMap((m) => (m.role === 'agent' ? m.calls ?? [] : []));
-  // В коротком виде показываем всё, что делает модель: размышления, реплики
-  // и вызовы — по порядку. Старые сообщения без ленты событий — только вызовы.
-  const turnEvents = turnMsgs.flatMap(
-    (m): { label: string; detail: string; status: 'run' | 'done' }[] =>
-      m.role === 'agent'
-        ? buildTimeline(m).flatMap((ev) => {
-            if (ev.kind === 'tool') {
-              return [{ label: ev.label ?? '', detail: ev.detail ?? '', status: ev.status ?? 'done' }];
-            }
-            const t = firstLine(ev.text, 140);
-            if (!t) return [];
-            if (ev.kind === 'note') {
-              return [{ label: 'Контекст', detail: t, status: 'done' }];
-            }
-            const label =
-              ev.kind === 'say'
-                ? 'Говорит'
-                : ev.status === 'run'
-                  ? 'Размышляет…'
-                  : 'Размышляет';
-            return [{ label, detail: t, status: ev.status ?? 'done' }];
-          })
-        : []
-  );
-  const stepsForCompact = (
-    turnEvents.length ? turnEvents : turnSteps.length ? turnSteps : lastAgent?.calls ?? []
-  ).slice(-8);
+  // В свёрнутом чате вместо ленты шагов — живой текст: последние две строки того,
+  // что агент пишет прямо сейчас (лента шагов остаётся в развёрнутом чате).
+  const liveTextRaw = (() => {
+    if (!busy) return '';
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === 'user') break;
+      if (m.role === 'agent' && m.text && m.text.trim()) return m.text.trim();
+    }
+    return '';
+  })();
+  const livePreview = tailPreview(liveTextRaw);
 
   const hasFilesDrag = (e: DragEvent<HTMLElement>) =>
     Array.from(e.dataTransfer?.types ?? []).includes('Files');
@@ -2255,39 +2244,9 @@ export default function AgentPanel({
               {last.usage ? (last.durationMs !== undefined ? ' · ' : '') + usageLine(last.usage) : ''}
             </div>
           ) : null}
-          {stepsForCompact.length ? (
-            <div className={'compact-steps' + (compactStepsOpen ? ' open' : '')}>
-              <div className="compact-steps-live">
-                {stepsForCompact.slice(-3).map((c, j) => (
-                  <div key={'live' + j} className={'agent-step ' + c.status}>
-                    <span className="agent-step-dot">
-                      <Icon name={c.status === 'done' ? 'check' : 'sparkles'} size={11} />
-                    </span>
-                    <span className="agent-step-label">{c.label}</span>
-                    {c.detail ? <span className="agent-step-detail">{c.detail}</span> : null}
-                  </div>
-                ))}
-              </div>
-              {stepsForCompact.length > 3 ? (
-                <button className="compact-steps-head" onClick={() => setCompactStepsOpen((v) => !v)}>
-                  <Icon name="sliders" size={13} />
-                  все {stepsForCompact.length} шагов
-                  <Icon name={compactStepsOpen ? 'chevronUp' : 'chevronDown'} size={14} />
-                </button>
-              ) : null}
-              {compactStepsOpen ? (
-                <div className="compact-steps-list">
-                  {stepsForCompact.map((c, j) => (
-                    <div key={j} className={'agent-step ' + c.status}>
-                      <span className="agent-step-dot">
-                        <Icon name={c.status === 'done' ? 'check' : 'sparkles'} size={12} />
-                      </span>
-                      <span className="agent-step-label">{c.label}</span>
-                      {c.detail ? <span className="agent-step-detail">{c.detail}</span> : null}
-                    </div>
-                  ))}
-                </div>
-              ) : null}
+          {busy && livePreview ? (
+            <div className="compact-live-text" onClick={onExpand} title={livePreview} data-compact-live="1">
+              {livePreview}
             </div>
           ) : null}
         </div>
