@@ -469,7 +469,16 @@ export default function MiniChat() {
           if (!q.length) return [];
           pendingRef.current = [];
           const ids = new Set(q.map((x) => x.qid));
-          applyMsgs(messagesRef.current.map((m) => (m.qid && ids.has(m.qid) ? { ...m, queued: false } : m)));
+          const next = messagesRef.current.map((m) => (m.qid && ids.has(m.qid) ? { ...m, queued: false } : m));
+          // Ответ на реплики, написанные во время работы, — новой строкой агента под ними,
+          // а не в старый пузырь выше: иначе ответ остаётся над сообщением пользователя,
+          // а само сообщение «зависает» внизу ленты без ответа под ним.
+          const tail = next[next.length - 1];
+          applyMsgs(
+            tail && tail.role === 'assistant'
+              ? next
+              : [...next, { role: 'assistant' as const, text: '', at: Date.now() }]
+          );
           return q.map((x) => x.text);
         },
         // Ветка контекста: карточка с шагами, токенами, кнопкой остановки и логом.
