@@ -232,6 +232,21 @@ html.tor-mini #root {
 }
 .mc-usage.is-live { color: var(--accent, #ff4d2e); }
 
+/* Строка «За разговор» под шапкой мини-чата: суммарный расход токенов переписки */
+.mc-conv-usage {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 5px 12px 4px;
+  border-bottom: 1px solid var(--line, var(--line));
+  background: var(--panel);
+  font-size: calc(11px * var(--ui-fs, 1));
+  line-height: 1.35;
+  color: var(--muted, var(--muted));
+}
+
 .mc-agent-body .md {
   font-size: inherit;
   line-height: inherit;

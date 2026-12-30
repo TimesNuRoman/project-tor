@@ -398,6 +398,7 @@ export default function MiniChat() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     let finalText = '';
+    let usageTaken = false;
 
     // Хронологическая лента ответа: думал → выполнил → написал → снова подумал…
     const pushTimeline = (item: Omit<MiniTimelineItem, 'at'>, merge = false) => {
@@ -529,6 +530,7 @@ export default function MiniChat() {
         }
       });
       const turnUsage = takeTurnUsage();
+      usageTaken = true;
       finalText = String(res.text ?? '').trim();
       const elapsedMs = Date.now() - started;
       patchLast((last) => {
@@ -584,7 +586,10 @@ export default function MiniChat() {
         return { ...last, timeline: tl, text: msg, error: true };
       });
     } finally {
+      // Ответ остановили или он упал с ошибкой — уже потраченные токены всё равно показываем.
+      const restUsage = usageTaken ? null : takeTurnUsage();
       resetTurnUsage();
+      if (restUsage) patchLast((last) => ({ ...last, usage: restUsage }));
       abortRef.current = null;
       busyRef.current = false;
       setBusy(false);
@@ -643,6 +648,50 @@ export default function MiniChat() {
   const lastUser = call.lastUser;
   const lastAgent = call.lastAgent;
 
+  // Индекс последнего ответа агента: пока он пишется, в ленте после него могут стоять
+  // сообщения пользователя, отправленные во время работы (очередь).
+  const lastAssistantIdx = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === 'assistant') return i;
+    return -1;
+  }, [messages]);
+
+  // Расход токенов за весь разговор: сумма по ответам с учётом кэша и стоимости.
+  const convUsage = useMemo(() => {
+    let turns = 0;
+    let requests = 0;
+    let promptTokens = 0;
+    let completionTokens = 0;
+    let cacheReadTokens = 0;
+    let cacheWriteTokens = 0;
+    let estimated = 0;
+    let costUsd = 0;
+    for (const m of messages) {
+      const u = m.usage;
+      if (!u) continue;
+      turns += 1;
+      requests += u.requests;
+      promptTokens += u.promptTokens;
+      completionTokens += u.completionTokens;
+      cacheReadTokens += u.cacheReadTokens;
+      cacheWriteTokens += u.cacheWriteTokens;
+      estimated += u.estimated;
+      costUsd += u.costUsd;
+    }
+    if (!turns) return null;
+    const total: TurnUsage = {
+      requests,
+      promptTokens,
+      completionTokens,
+      totalTokens: promptTokens + completionTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      cacheHitRate: promptTokens > 0 ? Math.min(1, cacheReadTokens / promptTokens) : 0,
+      estimated,
+      costUsd: Math.round(costUsd * 1e6) / 1e6
+    };
+    return total;
+  }, [messages]);
+
   return (
     <div className={'mc' + (inCall ? ' is-call' : '')} data-mini-chat="1" data-mini-chat-style="board">
       <header className="mc-head" data-tauri-drag-region="deep">
@@ -682,6 +731,14 @@ export default function MiniChat() {
           <Icon name="close" size={16} />
         </button>
       </header>
+
+      {convUsage ? (
+        <div className="mc-conv-usage" data-mini-conv-usage="1" title={'За весь разговор: ' + usageDetails(convUsage)}>
+          <span>За разговор: </span>
+          <span className="mc-usage-tokens">{usageSummary(convUsage)}</span>
+          {convUsage.requests > 1 ? <span className="mc-usage-req">{pluralRequests(convUsage.requests)}</span> : null}
+        </div>
+      ) : null}
 
       <div className="mc-body" ref={bodyRef}>
         {messages.length === 0 ? (
@@ -826,7 +883,7 @@ export default function MiniChat() {
                             text: s.summary,
                             at: m.at
                           }));
-                    const isLive = busy && i === messages.length - 1;
+                    const isLive = busy && m.role === 'assistant' && i === lastAssistantIdx;
                     const lastIdx = tl.length - 1;
                     const stepCount = tl.filter((it) => it.kind === 'step').length;
                     const hasText = tl.some((it) => it.kind === 'text' && it.text.trim() !== '');
@@ -902,7 +959,7 @@ export default function MiniChat() {
                     );
                   })()}
                   {(() => {
-                    const isLast = busy && i === messages.length - 1;
+                    const isLast = busy && m.role === 'assistant' && i === lastAssistantIdx;
                     const u = m.usage ?? (isLast ? liveUsage : null);
                     if (!u) return null;
                     const done = !!m.usage;
