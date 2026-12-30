@@ -7,8 +7,8 @@
 
 | Путь | Назначение |
 |---|---|
-| `index.html` | лендинг: хиро, возможности, скриншоты, кнопка скачивания |
-| `assets/` | знак и анимации интерфейса (gif) |
+| `index.html` | лендинг в стиле sparkfly.org (кремовая карточка, Playfair Display + Golos Text): хиро, возможности, анимации интерфейса, кнопка скачивания |
+| `assets/` | знак, анимации интерфейса (gif) и шрифты Golos Text / Playfair Display / Manrope (как на sparkfly.org) |
 | `functions/api/latest.js` | `GET /api/latest` — последний релиз с GitHub (JSON) |
 | `functions/download.js` | `GET /download` — 302 на установщик последнего релиза |
 | `functions/api/meta/*`, `functions/api/threads/*` | OAuth-эндпоинты Meta и Threads |
