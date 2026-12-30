@@ -497,7 +497,7 @@
   font-size: calc(13px * var(--ui-fs, 1));
 }
 
-/* ===== Навигация: телефон — обычная нижняя панель вкладок; ПК — стеклянный рельс в desktop.css ===== */
+/* ===== Навигация: телефон — плавающая капсула из 4 разделов; ПК — стеклянный рельс в desktop.css ===== */
 .pm-nav {
   /* Переменные стекла и зерна нужны десктопному рельсу из desktop.css */
   --nav-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)'/%3E%3C/svg%3E");
@@ -506,26 +506,48 @@
   --nav-glass-line: rgba(255, 255, 255, 0.52);
   --nav-glass-shadow: 0 12px 26px -14px rgba(18, 22, 28, 0.32);
   --nav-glass-hi: rgba(255, 255, 255, 0.62);
+  --mnav-blue: #3b76ef;
   flex: none;
   position: relative;
   z-index: 35;
   display: flex;
-  flex-direction: row;
+  flex-direction: column;
   align-items: stretch;
   justify-content: flex-start;
   gap: 0;
-  padding: 0;
-  background: var(--panel);
-  border-top: 1px solid var(--line);
+  padding: 6px 14px calc(10px + env(safe-area-inset-bottom, 0px));
+  background: transparent;
+  border-top: none;
+  box-sizing: border-box;
 }
 :root[data-theme="dark"] .pm-nav {
   --nav-glass: rgba(42, 48, 60, 0.38);
   --nav-glass-line: rgba(255, 255, 255, 0.14);
   --nav-glass-shadow: 0 14px 28px -14px rgba(0, 0, 0, 0.6);
   --nav-glass-hi: rgba(255, 255, 255, 0.14);
-  background: var(--panel);
-  border-top-color: var(--line);
+  --mnav-blue: #78a6ff;
+  background: transparent;
+  border-top-color: transparent;
 }
+/* Телефон: одна плавающая капсула (Главная, Проекты, Интеграции, Настройки) */
+.pm-nav-pill {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 30px;
+  background: color-mix(in srgb, var(--panel) 84%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  backdrop-filter: blur(22px) saturate(1.5);
+  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
+  box-shadow: 0 14px 30px -16px rgba(18, 22, 28, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+:root[data-theme="dark"] .pm-nav-pill {
+  background: rgba(40, 42, 48, 0.9);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: 0 16px 34px -14px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.pm-nav-desktop { display: none; }
 .pm-nav-sep { display: none; }
 .pm-nav-group { display: contents; }
 .pm-nav-thumb { display: none; }
@@ -533,11 +555,10 @@
   flex: 1 1 0;
   min-width: 0;
   width: auto;
-  height: calc(66px + env(safe-area-inset-bottom, 0px));
-  padding: 6px 0 env(safe-area-inset-bottom, 0px);
-  box-sizing: border-box;
   border: 0;
-  border-radius: 0;
+  border-radius: 24px;
+  padding: 8px 0 7px;
+  box-sizing: border-box;
   background: transparent;
   color: var(--gray);
   font: inherit;
@@ -545,9 +566,9 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 4px;
+  gap: 3px;
   cursor: pointer;
-  transition: color 0.18s ease, opacity 0.18s ease;
+  transition: color 0.18s ease, background-color 0.22s ease, opacity 0.18s ease, transform 0.12s ease;
   -webkit-tap-highlight-color: transparent;
 }
 /* Иконка нужна, но не подсвечивается: знак одноцветный, как подпись вкладки */
@@ -568,16 +589,26 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  /* Девять вкладок в мобильной панели: подпись чуть подстраивается под ширину экрана, чтобы не обрезаться */
-  font-size: calc(clamp(6.8px, 1.95vw, 9.2px) * var(--ui-fs, 1));
+  font-size: calc(11px * var(--ui-fs, 1));
   line-height: 1.15;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 .pm-nav-btn:hover { color: var(--ink); }
-.pm-nav-btn:active { opacity: 0.6; }
-.pm-nav-btn.is-current { color: var(--ink); }
+.pm-nav-btn:active { transform: scale(0.96); opacity: 0.85; }
+.pm-nav-btn.is-current {
+  color: var(--mnav-blue);
+  background: color-mix(in srgb, var(--mnav-blue) 11%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mnav-blue) 16%, transparent);
+}
 .pm-nav-btn.is-current span { font-weight: 700; }
+:root[data-theme="dark"] .pm-nav-btn { color: rgba(255, 255, 255, 0.78); }
+:root[data-theme="dark"] .pm-nav-btn:hover { color: #fff; }
+:root[data-theme="dark"] .pm-nav-btn.is-current {
+  color: var(--mnav-blue);
+  background: rgba(16, 18, 22, 0.55);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
 .pm-nav-btn.is-accent { color: #ff4d2e; }
 .pm-nav-btn.is-accent:hover { color: #e23a18; }
 
@@ -587,18 +618,18 @@
   .pm-art { height: 176px; }
 }
 @media (max-width: 420px) {
-  .pm-nav-btn { height: calc(64px + env(safe-area-inset-bottom, 0px)); gap: 3px; }
-  .pm-nav-ic { width: 22px; height: 22px; }
-  .pm-nav-btn span { font-size: calc(clamp(6.4px, 1.85vw, 9px) * var(--ui-fs, 1)); }
+  .pm-nav { padding-left: 12px; padding-right: 12px; }
+  .pm-nav-btn { padding: 7px 0 6px; }
+  .pm-nav-ic { width: 23px; height: 23px; }
+  .pm-nav-btn span { font-size: calc(10.5px * var(--ui-fs, 1)); }
   .pm-row { height: 68px; padding-right: 8px; gap: 10px; }
   .pm-thumb { width: 56px; height: 56px; }
   .pm-row-name { font-size: calc(14px * var(--ui-fs, 1)); }
   .pm-chip { height: 38px; padding: 0 15px; font-size: calc(14px * var(--ui-fs, 1)); }
 }
 @media (max-width: 380px) {
-  .pm-nav-btn { height: calc(62px + env(safe-area-inset-bottom, 0px)); }
-  .pm-nav-ic { width: 21px; height: 21px; }
-  .pm-nav-btn span { font-size: calc(clamp(6.6px, 1.95vw, 8.8px) * var(--ui-fs, 1)); }
+  .pm-nav { padding-left: 10px; padding-right: 10px; }
+  .pm-nav-btn span { font-size: calc(10px * var(--ui-fs, 1)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .pm-row, .pm-art, .pm-chip, .pm-nav-btn { transition: none; }

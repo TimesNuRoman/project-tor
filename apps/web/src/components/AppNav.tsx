@@ -25,7 +25,7 @@ interface Props {
 }
 
 const ITEMS: { key: NavKey; label: string; icon: string }[] = [
-  { key: 'home', label: 'Главная', icon: 'grid' },
+  { key: 'home', label: 'Главная', icon: 'home' },
   { key: 'projects', label: 'Проекты', icon: 'layers' },
   { key: 'map', label: 'Карта', icon: 'map' },
   { key: 'storage', label: 'Хранилище', icon: 'folder' },
@@ -36,10 +36,14 @@ const ITEMS: { key: NavKey; label: string; icon: string }[] = [
   { key: 'library', label: 'Библиотека', icon: 'library' }
 ];
 
+/** Главные разделы для мобильной капсулы: остальные доступны из экранов и с ПК-рельса. */
+const MOBILE_KEYS: NavKey[] = ['home', 'projects', 'integrations', 'settings'];
+const MOBILE_ITEMS = ITEMS.filter((it) => MOBILE_KEYS.includes(it.key));
+
 /**
- * Навигация: на телефоне — обычная нижняя панель вкладок (восемь равных колонок,
- * иконка над подписью, активная — тёмным жирным), на ПК — стеклянный рельс
- * с раскрытыми разделами (стили в desktop.css).
+ * Навигация: на телефоне — плавающая тёмная/светлая капсула с четырьмя разделами
+ * (Главная, Проекты, Интеграции, Настройки; активный — цветная капсула внутри),
+ * на ПК — стеклянный рельс со всеми разделами (стили в desktop.css).
  */
 export default function AppNav({
   current,
@@ -86,12 +90,19 @@ export default function AppNav({
   };
   return (
     <nav className="pm-nav" aria-label="Разделы">
-      <div className="pm-nav-group">
-        {ITEMS.slice(0, 5).map(renderItem)}
+      {/* Телефон: плавающая капсула из четырёх главных разделов */}
+      <div className="pm-nav-pill">
+        {MOBILE_ITEMS.map(renderItem)}
       </div>
-      <div className="pm-nav-sep" aria-hidden="true" />
-      <div className="pm-nav-group">
-        {ITEMS.slice(5).map(renderItem)}
+      {/* ПК: левый рельс со всеми разделами (стили в desktop.css) */}
+      <div className="pm-nav-desktop">
+        <div className="pm-nav-group">
+          {ITEMS.slice(0, 5).map(renderItem)}
+        </div>
+        <div className="pm-nav-sep" aria-hidden="true" />
+        <div className="pm-nav-group">
+          {ITEMS.slice(5).map(renderItem)}
+        </div>
       </div>
     </nav>
   );

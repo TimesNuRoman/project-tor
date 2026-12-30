@@ -56,6 +56,14 @@
     pointer-events: none;
     z-index: 0;
   }
+  .pm-nav-pill { display: none; }
+  .pm-nav-desktop {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    width: 100%;
+  }
   .pm-nav-thumb { display: none; }
   .pm-nav-group {
     display: flex;

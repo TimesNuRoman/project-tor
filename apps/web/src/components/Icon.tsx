@@ -370,6 +370,13 @@ const P: Record<string, ReactNode> = {
       <rect x="13.4" y="13.4" width="7.2" height="7.2" rx="2" />
     </>
   ),
+  home: (
+    <>
+      <path d="M3.4 10.8L12 3.8l8.6 7" />
+      <path d="M5.6 9.4v10.2h12.8V9.4" />
+      <path d="M9.8 19.6v-5.4h4.4v5.4" stroke={ACCENT} />
+    </>
+  ),
   logout: (
     <>
       <path d="M14.4 5.2H7.2a2 2 0 0 0-2 2v9.6a2 2 0 0 0 2 2h7.2" />
