@@ -333,7 +333,6 @@ export default function AgentPanel({
       : cloudModels;
   const multitask = useCloud((s) => s.multitask);
   const branching = useCloud((s) => s.branching);
-  const setMultitask = useCloud((s) => s.setMultitask);
   const setModel = useCloud((s) => s.setModel);
   const reasoning = useCloud((s) => s.reasoning);
   const setReasoning = useCloud((s) => s.setReasoning);
@@ -391,24 +390,6 @@ export default function AgentPanel({
   const [rosterMap, setRosterMap] = useState<Record<string, Record<string, 'wait' | 'work' | 'done'>>>({});
   const roster = rosterMap[activeId] ?? {};
   const [codeOpen, setCodeOpen] = useState(false);
-  // В чате проекта один агент: его роль выбирается кнопкой справа в шапке.
-  const [agentRole, setAgentRole] = useState<string>(() => {
-    try {
-      const v = localStorage.getItem('panel.agentRole');
-      return PERSONAS.some((p) => p.name === v) ? (v as string) : PERSONAS[0].name;
-    } catch {
-      return PERSONAS[0].name;
-    }
-  });
-  const pickAgent = (name: string) => {
-    setAgentRole(name);
-    setMenu(null);
-    try {
-      localStorage.setItem('panel.agentRole', name);
-    } catch {
-      /* приватный режим */
-    }
-  };
   // Жест за полоску посередине шапки: вверх — развернуть, вниз — свернуть.
   const railRef = useRef<{ y: number; id: number } | null>(null);
   const [error, setError] = useState('');
@@ -522,11 +503,8 @@ export default function AgentPanel({
 
   const patchActive = (fn: (c: Chat) => Chat) => patchChat(fn);
 
-  // Один основной агент выбранной роли: в режиме мультитаска он сам запускает сабагентов.
-  const activePersonas = useMemo(
-    () => [PERSONAS.find((p) => p.name === agentRole) ?? PERSONAS[0]],
-    [agentRole]
-  );
+  // Один основной агент: в режиме мультитаска он сам запускает сабагентов.
+  const activePersonas = useMemo(() => [PERSONAS[0]], []);
 
   // очередь показывается для активного чата
   useEffect(() => {
@@ -1938,45 +1916,44 @@ export default function AgentPanel({
           onPointerDown={(e) => e.stopPropagation()}
         >
           <div className="pick-sec">
-            <div className="pick-sec-title">Агент</div>
-            {PERSONAS.map((p) => (
-              <button
-                key={p.name}
-                className={p.name === agentRole ? 'active' : ''}
-                title={p.brief}
-                onClick={() => pickAgent(p.name)}
-              >
-                <span className="pick-agent-dot" style={{ background: personaColor(p.name) }} />
-                {p.name}
-              </button>
-            ))}
-          </div>
-          <div className="pick-sec">
-            <div className="pick-sec-title">Мультитаск</div>
-            <div className="pick-chips">
-              <button
-                className={'pick-chip pick-chip-mt' + (multitask ? ' active' : '')}
-                title="Основной агент (окно 80k) сам запускает сабагентов: общий контекст и окно 200k"
-                aria-pressed={multitask}
-                onClick={() => setMultitask(!multitask)}
-              >
-                <span className="pick-chip-num">{multitask ? 'вкл' : 'выкл'}</span>
-                <span className="pick-chip-cap">сабагенты</span>
-              </button>
-            </div>
-          </div>
-          <div className="pick-sec">
             <div className="pick-sec-title">Сила мышления</div>
-            {REASONING_OPTIONS.map((o) => (
-              <button
-                key={o.id}
-                className={o.id === reasoning ? 'active' : ''}
-                title={o.hint}
-                onClick={() => setReasoning(o.id)}
-              >
-                {o.label}
-              </button>
-            ))}
+            {(() => {
+              const idx = Math.max(
+                0,
+                REASONING_OPTIONS.findIndex((o) => o.id === reasoning)
+              );
+              const cur = REASONING_OPTIONS[idx] ?? REASONING_OPTIONS[0];
+              return (
+                <div className="reason-slider">
+                  <input
+                    type="range"
+                    min={0}
+                    max={REASONING_OPTIONS.length - 1}
+                    step={1}
+                    value={idx}
+                    aria-label="Сила мышления"
+                    title={cur.hint}
+                    onChange={(e) => {
+                      const o = REASONING_OPTIONS[Number(e.target.value)];
+                      if (o) setReasoning(o.id);
+                    }}
+                    style={{ ['--reason-p' as string]: idx / (REASONING_OPTIONS.length - 1) }}
+                  />
+                  <div className="reason-ticks">
+                    {REASONING_OPTIONS.map((o, k) => (
+                      <span
+                        key={o.id}
+                        className={k === idx ? 'active' : ''}
+                        title={o.hint}
+                        onClick={() => setReasoning(o.id)}
+                      >
+                        {o.label}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
           <div className="pick-sec">
             <div className="pick-sec-title">Модель</div>
@@ -2122,8 +2099,8 @@ export default function AgentPanel({
         <button
           className="icon-btn agent-pick-btn"
           data-pick="model"
-          title={'Агент: ' + agentRole + ' · модель: ' + chatModel + ' — выбрать'}
-          aria-label="Выбор агента и модели"
+          title={'Модель: ' + chatModel + ' · мышление: ' + (REASONING_OPTIONS.find((o) => o.id === reasoning)?.label ?? reasoning)}
+          aria-label="Выбор модели и силы мышления"
           onClick={(e) => {
             e.stopPropagation();
             const r = e.currentTarget.getBoundingClientRect();
