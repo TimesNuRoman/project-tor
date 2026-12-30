@@ -188,14 +188,17 @@ export function createTelegramBackend(): TgBackend {
   }
 
   async function identityOf(c: TelegramClient): Promise<{ id: string; username: string }> {
-    if (identity) return identity;
+    if (identity && identity.id) return identity;
     try {
       const u: any = await c.getMe();
-      identity = { id: String(u?.id ?? u?.userId ?? ''), username: String(u?.username ?? '') };
+      const got = { id: String(u?.id ?? u?.userId ?? ''), username: String(u?.username ?? '') };
+      // Ошибку не запоминаем: иначе после сбоя getMe «Избранное» и упоминания
+      // по @username перестают распознаваться до переподключения.
+      if (got.id) identity = got;
+      return got;
     } catch {
-      identity = { id: '', username: '' };
+      return { id: '', username: '' };
     }
-    return identity;
   }
 
   /** Обновления о расшифровке голосовых: Telegram присылает текст отдельным UpdateTranscribedAudio. */
@@ -804,6 +807,10 @@ export function createTelegramBackend(): TgBackend {
       const path = join(dir, String(id) + '_' + safe);
       writeFileSync(path, buf);
       return { path, name: safe, kind, size: buf.length, ...(mime ? { mime } : {}) };
+    },
+
+    wasSentByAgent(chatId: string, id: number): boolean {
+      return sentIds.has(String(chatId) + ':' + String(id));
     },
 
     async transcribeVoice(ref, id) {
