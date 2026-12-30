@@ -21,10 +21,16 @@ export const FORK_TURN_BUDGET_TOKENS = 120000;
 export const FORK_RESULT_CHARS = 5000;
 /** Окно контекста ветки: своё, независимое от окна основного агента. */
 export const FORK_CONTEXT_TOKENS = 80000;
+/** Предел шагов research-ветки: сбор фактов (обычно несколько вопросов одной сессией). */
+export const FORK_RESEARCH_MAX_STEPS = 8;
+/** Окно research-ветки: только бриф, найденные факты и итог. */
+export const FORK_RESEARCH_CONTEXT_TOKENS = 40000;
+/** Инструменты research-ветки: только поиск и чтение, без правок и компьютера. */
+export const FORK_RESEARCH_TOOLS: readonly string[] = ['search', 'web_search', 'read_page', 'weather', 'dev', 'batch'];
 
 export type BranchMode = 'general' | 'research';
 /** Настройка ветвления контекста: выкл | линейно | линейно + веер research. */
-export type BranchingMode = 'off' | 'linear' | 'fanout';
+export type BranchingMode = 'off' | 'linear' | 'fanout' | 'strict';
 
 /** Событие ветки для карточки в чате (старт — с кнопкой «остановить», финиш — с итогом и логом). */
 export interface BranchEvent {
@@ -201,6 +207,7 @@ export function buildBranchSystem(input: BranchSystemInput): string {
   if (spec.mode === 'research') {
     lines.push(
       'Режим ветки: ТОЛЬКО чтение и поиск. Ничего не меняй на доске, в файлах и на компьютере — собери факты и верни их с источниками (ссылки, пути файлов, имена функций).',
+      'Работай коротко: обычно хватает 1–3 запросов на вопрос (web_search, read_page или чтение файла); не повторяй похожие запросы и не перепроверяй факт без причины — как только собрал факты, сразу верни итог. Если в брифе несколько вопросов — обработай их одной сессией и верни общий итог.',
       'Каждый факт пиши строкой: утверждение — источник (URL или путь файла) — уверенность (высокая / средняя / низкая).',
       'Один источник упоминай один раз: повторы URL не дублируй, в конце дай список источников без повторов.',
       'Если факт проверить нельзя или источники противоречат друг другу — так и напиши, не выдумывай и не сглаживай противоречие.'
@@ -227,7 +234,10 @@ export interface BranchMessage {
 export function buildBranchMessages(spec: BranchSpec): BranchMessage[] {
   const parts: string[] = ['Задача ветки «' + spec.label + '»:\n' + spec.goal.trim()];
   if (spec.role) parts.push('Роль: ' + spec.role + '.');
-  if (spec.mode === 'research') parts.push('Ничего не меняй — только чтение и поиск фактов.');
+  if (spec.mode === 'research') {
+    parts.push('Ничего не меняй — только чтение и поиск фактов.');
+    parts.push('Уложись в 1–3 запроса на вопрос и не превышай ' + Math.min(spec.maxSteps, FORK_RESEARCH_MAX_STEPS) + ' шагов.');
+  }
   if (spec.scope) parts.push('Ограничения: ' + spec.scope + '.');
   parts.push(
     'Что вернуть в итоге: ' +

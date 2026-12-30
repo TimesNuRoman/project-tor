@@ -1395,7 +1395,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               <div className="st-row-between">
                 <span className="st-label">Ветвление контекста</span>
                 <span className={'st-badge' + (cloud.branching !== 'off' ? ' is-on' : '')}>
-                  {cloud.branching === 'off' ? 'выкл' : cloud.branching === 'linear' ? 'линейно' : 'веер'}
+                  {cloud.branching === 'off' ? 'выкл' : cloud.branching === 'linear' ? 'линейно' : cloud.branching === 'strict' ? 'строго (только ветка)' : 'веер'}
                 </span>
               </div>
               <div className="st-row" data-branching-modes>
@@ -1403,7 +1403,8 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                   [
                     ['off', 'Выкл'],
                     ['linear', 'Линейно'],
-                    ['fanout', 'Линейно + веер']
+                    ['fanout', 'Линейно + веер'],
+                    ['strict', 'Строго (поиск только веткой)']
                   ] as const
                 ).map(([id, label]) => (
                   <button
