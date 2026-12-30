@@ -1582,21 +1582,30 @@ body {
   height: 38px;
   border-radius: 12px;
 }
-.chat.compact .composer-pill [data-attach="photo"],
-.chat.compact .composer-pill [data-attach="file"],
-.chat.compact .composer-pill [data-pill="voice"],
-.chat.compact .composer-pill [data-pill="mic"],
-.chat.compact .composer-pill .pick-config {
+/* Композер в обоих видах: слева только плюс, справа только звонок и отправить/стоп */
+.chat .composer-pill [data-attach="photo"],
+.chat .composer-pill [data-attach="file"],
+.chat .composer-pill [data-pill="voice"],
+.chat .composer-pill [data-pill="mic"],
+.chat .composer-pill .pick-config {
   display: none;
 }
-.chat.compact .send-btn.stop {
+.chat .send-btn.stop {
   background: var(--panel);
   border: 1px solid var(--line);
   color: var(--text);
 }
-.chat.compact .send-btn.stop:hover {
+.chat .send-btn.stop:hover {
   border-color: var(--accent);
   color: var(--accent);
+}
+.pick-agent-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 8px;
+  vertical-align: middle;
 }
 /* Шапка чата: полоска-жест по центру, выбор агента справа — в свёрнутом и развёрнутом виде */
 .chat-tabs {

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import {
   OPS_CONTRACT,
@@ -400,10 +400,9 @@ export default function AgentPanel({
       return PERSONAS[0].name;
     }
   });
-  const [agentsAnchor, setAgentsAnchor] = useState<DOMRect | null>(null);
   const pickAgent = (name: string) => {
     setAgentRole(name);
-    setAgentsAnchor(null);
+    setMenu(null);
     try {
       localStorage.setItem('panel.agentRole', name);
     } catch {
@@ -1753,11 +1752,9 @@ export default function AgentPanel({
             }
             if (isEnter && !e.shiftKey) {
               e.preventDefault();
-              if (busy) {
-                // В свёрнутом чате не копим очередь: сообщение уходит сразу в чат.
-                if (mode === 'compact') sendNow(input);
-                else enqueue(input);
-              } else void send(input);
+              // Очередь не копим: сообщение при работе агента уходит сразу в чат.
+              if (busy) sendNow(input);
+              else void send(input);
             }
           }}
         />
@@ -1849,54 +1846,33 @@ export default function AgentPanel({
           >
             <Icon name="mic" size={20} />
           </button>
-          {mode === 'compact' ? (
-            busy && !input.trim() ? (
-              <button
-                className="send-btn stop"
-                data-pill="stop"
-                title="Остановить агента"
-                aria-label="Остановить агента"
-                onClick={() => {
-                  stopRef.current[activeId] = true;
-                  pausedRef.current[activeId] = false;
-                  setPausedMap((m) => ({ ...m, [activeId]: false }));
-                  abortRun(activeId);
-                  setNote('Останавливаю…');
-                }}
-              >
-                <Icon name="stop" size={18} />
-              </button>
-            ) : (
-              <button
-                className="send-btn"
-                data-pill="send"
-                disabled={!input.trim()}
-                title={busy ? 'Отправить сразу — текущая задача прервётся' : 'Отправить'}
-                aria-label="Отправить"
-                onClick={() => (busy ? sendNow(input) : void send(input))}
-              >
-                <Icon name="arrowUp" size={20} />
-              </button>
-            )
+          {busy && !input.trim() ? (
+            <button
+              className="send-btn stop"
+              data-pill="stop"
+              title="Остановить агента"
+              aria-label="Остановить агента"
+              onClick={() => {
+                stopRef.current[activeId] = true;
+                pausedRef.current[activeId] = false;
+                setPausedMap((m) => ({ ...m, [activeId]: false }));
+                abortRun(activeId);
+                setNote('Останавливаю…');
+              }}
+            >
+              <Icon name="stop" size={18} />
+            </button>
           ) : (
-            <>
-              {busy && input.trim() ? (
-                <button
-                  className="send-btn now"
-                  onClick={() => sendNow(input)}
-                  title="Отправить сейчас — текущая задача прервётся"
-                >
-                  <Icon name="stop" size={18} />
-                </button>
-              ) : null}
-              <button
-                className="send-btn"
-                onClick={() => (busy ? enqueue(input) : void send(input))}
-                title={busy ? 'Добавить в очередь' : 'Отправить'}
-              >
-                <Icon name={busy ? 'plus' : 'arrowUp'} size={20} />
-              </button>
-            </>
+            <button
+              className="send-btn"
+              data-pill="send"
+              disabled={!input.trim()}
+              title={busy ? 'Отправить сразу — текущая задача прервётся' : 'Отправить'}
+              aria-label="Отправить"
+              onClick={() => (busy ? sendNow(input) : void send(input))}
+            >
+              <Icon name="arrowUp" size={20} />
+            </button>
           )}
         </div>
       </div>
@@ -1910,14 +1886,12 @@ export default function AgentPanel({
         el &&
         (el.closest('[data-pick]') ||
           el.closest('.context-pop') ||
-          el.closest('.pick-menu') ||
-          el.closest('.agent-menu'))
+          el.closest('.pick-menu'))
       ) {
         return;
       }
       setMenu(null);
       setCtxAnchor(null);
-      setAgentsAnchor(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -1926,7 +1900,6 @@ export default function AgentPanel({
         return;
       }
       setMenu(null);
-      setAgentsAnchor(null);
     };
     window.addEventListener('pointerdown', close);
     window.addEventListener('keydown', onKey);
@@ -1934,23 +1907,50 @@ export default function AgentPanel({
       window.removeEventListener('pointerdown', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [menu, agentsAnchor]);
+  }, [menu]);
+
+  // Меню открывается вниз от кнопки в шапке сверху и вверх — от шапки внизу экрана.
+  const menuBelow = !!menu && menu.rect.top < 320;
+  const menuStyle: CSSProperties = menu
+    ? {
+        position: 'fixed',
+        width: 292,
+        maxWidth: 'calc(100vw - 24px)',
+        left: Math.min(Math.max(12, window.innerWidth - 304), Math.max(0, menu.rect.right - 292)),
+        right: 'auto',
+        ...(menuBelow
+          ? {
+              top: menu.rect.bottom + 8,
+              maxHeight: Math.min(560, Math.max(180, window.innerHeight - menu.rect.bottom - 20))
+            }
+          : {
+              bottom: Math.max(12, window.innerHeight - menu.rect.top + 10),
+              maxHeight: Math.min(560, Math.max(180, menu.rect.top - 22))
+            })
+      }
+    : {};
 
   const pickMenu = menu
     ? createPortal(
         <div
           className="pick-menu pick-menu-combo"
-          style={{
-            position: 'fixed',
-            width: 292,
-            maxWidth: 'calc(100vw - 24px)',
-            left: Math.min(Math.max(12, window.innerWidth - 304), Math.max(0, menu.rect.left - 8)),
-            right: 'auto',
-            bottom: Math.max(12, window.innerHeight - menu.rect.top + 10),
-            maxHeight: Math.min(560, Math.max(180, menu.rect.top - 22))
-          }}
+          style={menuStyle}
           onPointerDown={(e) => e.stopPropagation()}
         >
+          <div className="pick-sec">
+            <div className="pick-sec-title">Агент</div>
+            {PERSONAS.map((p) => (
+              <button
+                key={p.name}
+                className={p.name === agentRole ? 'active' : ''}
+                title={p.brief}
+                onClick={() => pickAgent(p.name)}
+              >
+                <span className="pick-agent-dot" style={{ background: personaColor(p.name) }} />
+                {p.name}
+              </button>
+            ))}
+          </div>
           <div className="pick-sec">
             <div className="pick-sec-title">Мультитаск</div>
             <div className="pick-chips">
@@ -2119,79 +2119,22 @@ export default function AgentPanel({
         <span className="chat-rail-bar" />
       </div>
       <div className="chat-tabs-right">
-        {busy ? (
-          <>
-            <button
-              className={'icon-btn' + (paused ? ' active' : '')}
-              title={paused ? 'Продолжить' : 'Пауза'}
-              onClick={(e) => {
-                e.stopPropagation();
-                pausedRef.current[activeId] = !pausedRef.current[activeId];
-                setPausedMap((m) => ({ ...m, [activeId]: !!pausedRef.current[activeId] }));
-              }}
-            >
-              <Icon name={paused ? 'play' : 'pause'} size={18} />
-            </button>
-            <button
-              className="icon-btn"
-              title="Остановить"
-              onClick={(e) => {
-                e.stopPropagation();
-                stopRef.current[activeId] = true;
-                pausedRef.current[activeId] = false;
-                setPausedMap((m) => ({ ...m, [activeId]: false }));
-                abortRun(activeId);
-                setNote('Останавливаю…');
-              }}
-            >
-              <Icon name="stop" size={18} />
-            </button>
-          </>
-        ) : null}
         <button
           className="icon-btn agent-pick-btn"
-          data-pick="agents"
-          title={'Агент: ' + agentRole + ' — выбрать другого'}
-          aria-label="Выбор агентов"
+          data-pick="model"
+          title={'Агент: ' + agentRole + ' · модель: ' + chatModel + ' — выбрать'}
+          aria-label="Выбор агента и модели"
           onClick={(e) => {
             e.stopPropagation();
             const r = e.currentTarget.getBoundingClientRect();
-            setAgentsAnchor(agentsAnchor ? null : r);
+            setMenu(menu ? null : { rect: r });
           }}
         >
-          <Icon name="agents" size={18} />
-          <span className="agent-pick-name">{agentRole}</span>
+          <BrandMark brand={brandOf(chatModel)} size={16} />
+          <span className="agent-pick-name">{shortModel(chatModel)}</span>
           <Icon name="chevronDown" size={13} />
         </button>
       </div>
-      {agentsAnchor
-        ? createPortal(
-            <div
-              className="sheet-menu agent-menu"
-              style={{
-                position: 'fixed',
-                top: Math.min(agentsAnchor.bottom + 6, window.innerHeight - 320),
-                left: Math.max(8, Math.min(agentsAnchor.left, window.innerWidth - 250))
-              }}
-              onPointerDown={(e) => e.stopPropagation()}
-            >
-              <div className="sheet-menu-title">Агенты</div>
-              {PERSONAS.map((p) => (
-                <div
-                  key={p.name}
-                  className={'sheet-menu-item' + (p.name === agentRole ? ' active' : '')}
-                  title={p.brief}
-                  onClick={() => pickAgent(p.name)}
-                >
-                  <span className="tab-dot" style={{ background: personaColor(p.name) }} />
-                  <span className="sheet-menu-name">{p.name}</span>
-                  {p.name === agentRole ? <Icon name="check" size={14} /> : null}
-                </div>
-              ))}
-            </div>,
-            document.body
-          )
-        : null}
     </div>
   );
 
