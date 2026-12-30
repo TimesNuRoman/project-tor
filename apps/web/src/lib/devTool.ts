@@ -18,6 +18,7 @@ import {
   type ToolSchema
 } from '@panel/core';
 import { awaitDevPush, useDevStudio } from './devStudio';
+import { mapNoteCommand, scheduleMapSync } from './projectMap';
 import { wsServerExec, wsServerFs, wsServerGit, wsServerProc, wsServerTest, wsServerTree } from './wsApi';
 import { digestConsoleSummary } from './consoleLog';
 
@@ -202,6 +203,7 @@ async function gitAction(op: string, input: Record<string, unknown>): Promise<st
   const str = (k: string): string => String(res[k] ?? '');
   if (key === 'clone') {
     const synced = await useDevStudio.getState().syncFromServer();
+    scheduleMapSync(400);
     const cur = useDevStudio.getState();
     return (
       'Репозиторий склонирован в папку проекта на сервере: ' + (cur.dir || '') + '. Ветка ' + (str('branch') || '—') + ', файлов ' + ((Array.isArray(res.files) ? res.files.length : 0) || 0) + '.' +
@@ -342,6 +344,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
         const st = useDevStudio.getState();
         try {
           const r = await wsServerFsSafe(st.pid, { op: 'write', path, content: text });
+          scheduleMapSync(700);
           return 'Записан файл на диске сервера: ' + onDisk(path) + ' (' + text.split('\n').length + ' стр., ' + (Number(r.bytes) || new TextEncoder().encode(text).length) + ' Б). Это папка проекта — файл сразу виден терминалу, тестам и git (dev exec/test/git).';
         } catch (e) {
           return 'Не записалось на диск сервера: ' + errText(e);
@@ -355,6 +358,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       const title = String(input?.title ?? '').trim() || 'Правка: ' + path;
       const err = st.writeFile(path, text, title);
       if (err) return 'Не записалось: ' + err;
+      scheduleMapSync(700);
       const stat = wsDiffStat(wsDiff(was, text));
       const cur = useDevStudio.getState();
       let tail = ' Шаг истории: «' + title + '». Откатить можно действием rollback или кнопкой в истории.';
@@ -382,6 +386,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
           if (!count) return 'В файле ' + path + ' не нашёл этот текст. Прочитай файл (read) и попробуй точнее.';
           const next = input?.all ? cur.split(oldText).join(newText) : cur.replace(oldText, () => newText);
           await wsServerFsSafe(st.pid, { op: 'write', path, content: next });
+          scheduleMapSync(700);
           const stat = wsDiffStat(wsDiff(cur, next));
           return 'Заменено вхождений: ' + (input?.all ? count : 1) + ' из ' + count + ' в ' + onDisk(path) + ' (+' + stat.add + ' −' + stat.del + ').';
         } catch (e) {
@@ -397,6 +402,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       const title = String(input?.title ?? '').trim() || 'Правка: ' + path;
       const err = st.writeFile(path, next, title);
       if (err) return 'Не записалось: ' + err;
+      scheduleMapSync(700);
       const stat = wsDiffStat(wsDiff(entry.content, next));
       let tail = '';
       if (useDevStudio.getState().server === 'on') {
@@ -412,6 +418,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (remoteMode()) {
         try {
           await wsServerFsSafe(useDevStudio.getState().pid, { op: 'mkdir', path });
+          scheduleMapSync(700);
           return 'Папка создана на диске сервера: ' + onDisk(path) + '.';
         } catch (e) {
           return 'Не создалась папка на сервере: ' + errText(e);
@@ -419,6 +426,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       }
       const err = useDevStudio.getState().createFolder(path);
       if (err) return 'Не создалась папка: ' + err;
+      scheduleMapSync(700);
       if (useDevStudio.getState().server === 'on') await awaitDevPush();
       return 'Папка создана: ' + path + (useDevStudio.getState().server === 'on' ? ' (на диске сервера: ' + onDisk(path) + ')' : '') + '.';
     }
@@ -429,6 +437,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (remoteMode()) {
         try {
           await wsServerFsSafe(useDevStudio.getState().pid, { op: 'delete', path });
+          scheduleMapSync(700);
           return 'Удалено с диска сервера: ' + onDisk(path) + '.';
         } catch (e) {
           return 'Не удалилось на сервере: ' + errText(e);
@@ -436,6 +445,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       }
       const err = useDevStudio.getState().removePath(path);
       if (err) return 'Не удалилось: ' + err;
+      scheduleMapSync(700);
       if (useDevStudio.getState().server === 'on') await awaitDevPush();
       return 'Удалено: ' + path + '. Шаг истории сохранён — можно откатить.';
     }
@@ -447,6 +457,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (remoteMode()) {
         try {
           await wsServerFsSafe(useDevStudio.getState().pid, { op: 'move', path, to });
+          scheduleMapSync(700);
           return 'Перенесено на диске сервера: ' + onDisk(path) + ' → ' + onDisk(to) + '.';
         } catch (e) {
           return 'Не перенеслось на сервере: ' + errText(e);
@@ -454,6 +465,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       }
       const err = useDevStudio.getState().movePath(path, to);
       if (err) return 'Не перенеслось: ' + err;
+      scheduleMapSync(700);
       if (useDevStudio.getState().server === 'on') await awaitDevPush();
       return 'Перенесено: ' + path + ' → ' + to + '.';
     }
@@ -540,6 +552,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (st.history.cursor <= 0) return 'Отменять нечего: история пуста.';
       const title = st.history.steps[st.history.cursor - 1].title;
       st.undoStep();
+      scheduleMapSync(700);
       return 'Отменён шаг «' + title + '». Курсор истории: ' + useDevStudio.getState().history.cursor + '.';
     }
 
@@ -548,6 +561,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (st.history.cursor >= st.history.steps.length) return 'Повторять нечего: все шаги уже применены.';
       const title = st.history.steps[st.history.cursor].title;
       st.redoStep();
+      scheduleMapSync(700);
       return 'Повторён шаг «' + title + '». Курсор истории: ' + useDevStudio.getState().history.cursor + '.';
     }
 
@@ -556,6 +570,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (input?.cursor === undefined) return 'Нужен cursor — позиция истории (0 — до первого шага, N — после шага N). Смотри history.';
       const cur = num(input.cursor, 0, 0, st.history.steps.length);
       st.jumpTo(cur);
+      scheduleMapSync(700);
       return 'История перемотана на позицию ' + cur + ' из ' + useDevStudio.getState().history.steps.length + '. Файлов в проекте: ' + Object.values(useDevStudio.getState().project.entries).filter((e) => e.kind === 'file').length + '.';
     }
 
@@ -572,6 +587,12 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (off) return off;
       const timeoutMs = num(input?.timeoutMs, 30000, 1000, 120000);
       const r = await wsServerExec(useDevStudio.getState().pid, cmd, timeoutMs);
+      try {
+        mapNoteCommand(cmd, r.cwd || useDevStudio.getState().dir, 'dev');
+      } catch {
+        /* журнал касаний не должен ломать команду */
+      }
+      scheduleMapSync(600);
       const out: string[] = [];
       out.push(
         '$ ' + cmd + ' → ' + (r.timedOut ? 'таймаут ' + timeoutMs + ' мс' : 'код ' + (r.code === null ? '—' : r.code)) + ' за ' + r.durationMs + ' мс' +

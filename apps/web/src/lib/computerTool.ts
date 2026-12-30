@@ -8,6 +8,7 @@
 import type { ShownFile, ToolSchema } from '@panel/core';
 import { computerAction, computerStatus } from './wsApi';
 import { digestConsoleSummary } from './consoleLog';
+import { mapNoteCommand, scheduleMapSync } from './projectMap';
 
 export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
   name: 'computer',
@@ -299,6 +300,12 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
       if (!cmd) return { summary: 'Пустая команда: передай cmd — что выполнить в терминале.' };
       const cwd = String(input.cwd ?? input.dirname ?? '').trim();
       const r = await computerAction({ action: 'exec', cmd, ...(cwd ? { cwd } : {}), ...(input.timeoutMs ? { timeoutMs: Number(input.timeoutMs) } : {}) });
+      try {
+        if (r.ok !== false) mapNoteCommand(cmd, String(r.cwd ?? cwd ?? ''), 'computer');
+      } catch {
+        /* журнал карты не должен ломать терминал */
+      }
+      if (r.ok !== false) scheduleMapSync(900);
       const code = r.code;
       const dur = Number(r.durationMs) || 0;
       const out = (String(r.stdout ?? '') + (r.stderr ? '\n' + String(r.stderr) : '')).trim();

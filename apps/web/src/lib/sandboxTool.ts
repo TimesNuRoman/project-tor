@@ -6,6 +6,7 @@
 import type { ToolSchema } from '@panel/core';
 import { sandboxRun, sandboxStatus, type SandboxEntry, type SandboxStatus } from './sandbox';
 import { buildConsoleDigest } from './consoleDigest';
+import { mapNoteCommand, mapNoteTouches, type MapTouch } from './projectMap';
 
 export const SANDBOX_TOOL_SCHEMA: ToolSchema = {
   name: 'sandbox',
@@ -178,6 +179,59 @@ function normalizeForFmt(action: string, r: Record<string, unknown>): string {
   return action;
 }
 
+let sbxRoot = '';
+let sbxRootAt = 0;
+
+/** Абсолютный путь корня песочницы на сервере (для карты проекта). */
+async function sandboxRootDir(): Promise<string> {
+  if (sbxRoot && Date.now() - sbxRootAt < 60000) return sbxRoot;
+  try {
+    const st = await sandboxStatus();
+    const p = String(st.path ?? '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    if (p) {
+      sbxRoot = p;
+      sbxRootAt = Date.now();
+    }
+  } catch {
+    /* путь песочницы узнаем в следующий раз */
+  }
+  return sbxRoot;
+}
+
+/** Записать в карту проекта, какие файлы вне проекта тронуло действие песочницы. */
+async function noteSandbox(action: string, params: Record<string, unknown>, r: Record<string, unknown>): Promise<void> {
+  try {
+    if (!r || r.ok === false) return;
+    const root = await sandboxRootDir();
+    const abs = (rel: unknown): string => {
+      const p = String(rel ?? '').trim().replace(/\\/g, '/').replace(/^\.\/+/, '').replace(/\/+$/, '');
+      if (!p) return root ? root : 'sandbox';
+      return root ? root + '/' + p : 'sandbox/' + p;
+    };
+    const act = normalizeForFmt(action, r);
+    const note = params.cmd ? String(params.cmd).replace(/\s+/g, ' ').slice(0, 140) : '';
+    const list: MapTouch[] = [];
+    if (act === 'write') {
+      list.push({ path: abs(r.path ?? params.path), op: 'edit', src: 'sandbox', note });
+    } else if (act === 'mkdir') {
+      list.push({ path: abs(r.path ?? params.path), op: 'create', src: 'sandbox', dir: true });
+    } else if (act === 'delete') {
+      list.push({ path: abs(r.path ?? params.path), op: 'delete', src: 'sandbox' });
+    } else if (act === 'move') {
+      list.push({ path: abs(r.path ?? params.path), op: 'move', src: 'sandbox', note: r.to ? '→ ' + String(r.to) : '' });
+      list.push({ path: abs(r.to ?? params.to), op: 'create', src: 'sandbox' });
+    } else if (action === 'exec' && params.cmd) {
+      mapNoteCommand(String(params.cmd ?? ''), root || 'sandbox', 'sandbox');
+      return;
+    } else if (action === 'reset') {
+      if (root) list.push({ path: root, op: 'delete', src: 'sandbox', dir: true, note: 'очищена' });
+    }
+    if (list.length) mapNoteTouches(list);
+  } catch {
+    /* журнал карты не должен ломать песочницу */
+  }
+}
+
 /** Выполнить действие инструмента «sandbox». */
 export async function runSandboxAction(input: Record<string, unknown>): Promise<SandboxOut> {
   const raw = String(input.action ?? '').trim().toLowerCase();
@@ -201,6 +255,7 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
     const action = raw === 'sh' || raw === 'shell' || raw === 'run' || raw === 'bash' || raw === 'cmd' ? 'exec' : raw;
     const step = action === 'exec' ? Math.min(120000, Math.max(1000, Number(params.timeoutMs) || 30000)) + 15000 : 45000;
     const r = await sandboxRun(action, params, step);
+    await noteSandbox(action, params, r);
     if (r.ok && action === 'exec') return { summary: await fmtExecDigest(r) };
     return fmtResult(r.ok ? normalizeForFmt(action, r) : action, r);
   } catch (e) {

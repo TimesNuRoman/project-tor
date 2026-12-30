@@ -9,6 +9,9 @@ import {
   mapSetDesc,
   mapSync,
   normPath,
+  opLabel,
+  srcLabel,
+  useMapVersion,
   type MapData,
   type MapEntry
 } from '../lib/projectMap';
@@ -25,11 +28,25 @@ interface Props {
   onOpenEditor: () => void;
 }
 
+function timeShort(at?: number): string {
+  if (!at) return '';
+  try {
+    return new Date(at).toLocaleString('ru-RU', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch {
+    return '';
+  }
+}
+
 /**
- * Карта проекта: файлы и папки открытого проекта с однострочным описанием каждого.
- * Описания правятся прямо в строке, поиск идёт по путям и описаниям, «Обновить
- * из файлов» добирает новые файлы с черновыми описаниями. То же делают агент
- * и инструмент projectmap.
+ * Карта проекта: файлы и папки открытого проекта с однострочным описанием каждого
+ * и отдельный раздел «Вне проекта» — файлы на компьютере и в песочнице, которые
+ * трогал мини-чат (computer exec, sandbox, dev exec). Карта обновляется сама после
+ * правок и команд; описания правятся прямо в строке, поиск идёт по путям и описаниям.
  */
 export default function ProjectMapScreen({
   onHome,
@@ -52,29 +69,65 @@ export default function ProjectMapScreen({
   const [adding, setAdding] = useState(false);
   const [addPath, setAddPath] = useState('');
   const [addDesc, setAddDesc] = useState('');
+  const mapV = useMapVersion((s) => s.v);
 
   const reload = useCallback(async () => {
-    setLoading(true);
     try {
-      const d = await mapLoad();
+      const d = await mapLoad({ fresh: false });
       setData(d);
     } catch (e) {
       setNote({ text: 'Не удалось прочитать карту проекта: ' + ((e as Error)?.message || 'ошибка'), err: true });
-    } finally {
-      setLoading(false);
     }
   }, []);
 
+  // Открыли вкладку — карта сразу пересобирается по текущим файлам (и журналу касаний).
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    let alive = true;
+    setLoading(true);
+    mapSync()
+      .then((d) => {
+        if (alive) setData(d);
+      })
+      .catch((e) => {
+        if (alive) {
+          setNote({ text: 'Не удалось прочитать карту проекта: ' + ((e as Error)?.message || 'ошибка'), err: true });
+        }
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // Фоновая пересборка карты (после правок мини-чата) сама обновляет экран.
+  useEffect(() => {
+    if (!mapV) return;
+    let alive = true;
+    void mapLoad({ fresh: false })
+      .then((d) => {
+        if (alive) setData(d);
+      })
+      .catch(() => {
+        /* оставим то, что уже показано */
+      });
+    return () => {
+      alive = false;
+    };
+  }, [mapV]);
 
   const sync = async () => {
     setBusy(true);
     try {
       const d = await mapSync();
       setData(d);
-      setNote({ text: 'Карта обновлена по файлам: записей ' + d.total });
+      setNote({
+        text:
+          'Карта обновлена по файлам: записей ' +
+          d.total +
+          (d.outsideTotal ? ', вне проекта ' + d.outsideTotal : '')
+      });
     } catch (e) {
       setNote({ text: 'Обновить карту не удалось: ' + ((e as Error)?.message || 'ошибка'), err: true });
     } finally {
@@ -121,13 +174,112 @@ export default function ProjectMapScreen({
     setAddPath('');
     setAddDesc('');
     setAdding(false);
-    setNote({ text: 'В карту добавлено: ' + saved.path });
+    setNote({ text: 'В карту добавлено: ' + saved.path + (saved.outside ? ' (вне проекта)' : '') });
     await reload();
   };
 
   const entries = data?.entries ?? [];
+  const outside = data?.outside ?? [];
   const list = useMemo(() => mapSearch(entries, query), [entries, query]);
+  const outList = useMemo(() => mapSearch(outside, query), [outside, query]);
   const pct = data && data.total ? Math.round((data.described / data.total) * 100) : 0;
+  const shown = list.length + outList.length;
+
+  const renderRow = (e: MapEntry, isOut = false) => {
+    const editing = editPath === e.path;
+    const depth = Math.min(6, e.path.split('/').length - 1);
+    const meta = isOut ? [srcLabel(e.src), opLabel(e.op), timeShort(e.at)].filter(Boolean) : [];
+    return (
+      <li
+        key={(isOut ? 'out:' : '') + e.path}
+        className={
+          'map-row' +
+          (editing ? ' is-editing' : '') +
+          (isOut ? ' is-outside' : '') +
+          (isOut && e.op === 'delete' ? ' is-del' : '')
+        }
+        data-path={e.path}
+        data-outside={isOut ? '1' : undefined}
+      >
+        <span className="map-ic" aria-hidden="true">
+          <Icon name={e.dir ? 'folder' : 'file'} size={16} />
+        </span>
+        <div className="map-body">
+          <code className="map-path" title={e.path}>
+            {e.path + (e.dir ? '/' : '')}
+          </code>
+          {isOut && (meta.length || e.note) ? (
+            <div className="map-meta">
+              {meta.map((m) => (
+                <span key={m} className="map-tag">
+                  {m}
+                </span>
+              ))}
+              {e.note ? (
+                <span className="map-cmd" title={e.note}>
+                  {e.note}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
+          {editing ? (
+            <form
+              className="map-edit"
+              onSubmit={(ev) => {
+                ev.preventDefault();
+                void saveEdit();
+              }}
+            >
+              <input
+                className="vm-input map-edit-in"
+                aria-label={'Описание ' + e.path}
+                value={editText}
+                autoFocus
+                onChange={(ev) => setEditText(ev.target.value)}
+              />
+              <button className="map-mini is-save" type="submit" aria-label="Сохранить описание">
+                <Icon name="check" size={14} />
+              </button>
+              <button
+                className="map-mini"
+                type="button"
+                aria-label="Отменить правку"
+                onClick={() => {
+                  setEditPath(null);
+                  setEditText('');
+                }}
+              >
+                <Icon name="close" size={14} />
+              </button>
+            </form>
+          ) : (
+            <button
+              className={'map-desc' + (e.auto ? ' is-auto' : '') + (e.desc ? '' : ' is-none')}
+              title="Нажмите, чтобы поправить описание"
+              onClick={() => startEdit(e)}
+            >
+              {e.desc || 'без описания — нажмите, чтобы описать'}
+            </button>
+          )}
+        </div>
+        <button
+          className="map-mini map-edit-btn"
+          aria-label={'Править описание: ' + e.path}
+          onClick={() => startEdit(e)}
+        >
+          <Icon name="pencil" size={14} />
+        </button>
+        <button
+          className="map-mini map-del"
+          aria-label={'Убрать из карты: ' + e.path}
+          onClick={() => void removeEntry(e)}
+        >
+          <Icon name="close" size={14} />
+        </button>
+        <span className="map-depth" data-depth={depth} aria-hidden="true" />
+      </li>
+    );
+  };
 
   return (
     <div className="pm vm map">
@@ -160,6 +312,9 @@ export default function ProjectMapScreen({
               Покрытие: <b>{pct}%</b>
             </span>
             <span className="vr-stat">
+              Вне проекта: <b>{data?.outsideTotal ?? 0}</b>
+            </span>
+            <span className="vr-stat">
               Проект: <b>{data?.label ?? '—'}</b>
             </span>
           </div>
@@ -169,13 +324,22 @@ export default function ProjectMapScreen({
               <Icon name="redo" size={15} />
               {busy ? 'Обновляю…' : 'Обновить из файлов'}
             </button>
-            <button className="map-act" onClick={() => { setAdding(true); setEditPath(null); }} data-map="add">
+            <button
+              className="map-act"
+              onClick={() => {
+                setAdding(true);
+                setEditPath(null);
+              }}
+              data-map="add"
+            >
               <Icon name="plus" size={15} />
               Добавить описание
             </button>
             {data?.source === 'browser' ? (
               <span className="map-src">Файлы из проекта в браузере — открой сервер проекта, чтобы читать диск</span>
-            ) : null}
+            ) : (
+              <span className="map-src">Карта обновляется сама: правки dev, команды computer и песочница попадают в неё сразу</span>
+            )}
           </div>
 
           <div className="pm-search-row">
@@ -214,7 +378,7 @@ export default function ProjectMapScreen({
                 <input
                   className="vm-input"
                   data-map="add-path"
-                  placeholder="Путь: apps/web/src/App.tsx"
+                  placeholder="Путь: apps/web/src/App.tsx или C:/Users/…/file.txt"
                   aria-label="Путь файла"
                   value={addPath}
                   onChange={(e) => setAddPath(e.target.value)}
@@ -240,91 +404,47 @@ export default function ProjectMapScreen({
             <div className="vm-empty map-empty">
               <strong>Читаю карту проекта…</strong>
             </div>
-          ) : !list.length ? (
+          ) : !shown ? (
             <div className="vm-empty map-empty">
               <Icon name="layers" size={30} />
               <strong>{query ? 'Ничего не нашлось' : 'Карта пуста'}</strong>
               <p>
                 {query
                   ? 'Попробуйте другие слова или очистите поиск.'
-                  : 'Нажмите «Обновить из файлов» — карта соберётся по файлам проекта.'}
+                  : 'Нажмите «Обновить из файлов» — карта соберётся по файлам проекта и журналу правок мини-чата.'}
               </p>
             </div>
           ) : (
-            <ul className="map-list" aria-label="Карта проекта">
-              {list.map((e) => {
-                const editing = editPath === e.path;
-                const depth = Math.min(6, e.path.split('/').length - 1);
-                return (
-                  <li key={e.path} className={'map-row' + (editing ? ' is-editing' : '')} data-path={e.path}>
-                    <span className="map-ic" aria-hidden="true">
-                      <Icon name={e.dir ? 'folder' : 'file'} size={16} />
-                    </span>
-                    <div className="map-body">
-                      <code className="map-path" title={e.path}>
-                        {e.path + (e.dir ? '/' : '')}
-                      </code>
-                      {editing ? (
-                        <form
-                          className="map-edit"
-                          onSubmit={(ev) => {
-                            ev.preventDefault();
-                            void saveEdit();
-                          }}
-                        >
-                          <input
-                            className="vm-input map-edit-in"
-                            aria-label={'Описание ' + e.path}
-                            value={editText}
-                            autoFocus
-                            onChange={(ev) => setEditText(ev.target.value)}
-                          />
-                          <button className="map-mini is-save" type="submit" aria-label="Сохранить описание">
-                            <Icon name="check" size={14} />
-                          </button>
-                          <button
-                            className="map-mini"
-                            type="button"
-                            aria-label="Отменить правку"
-                            onClick={() => { setEditPath(null); setEditText(''); }}
-                          >
-                            <Icon name="close" size={14} />
-                          </button>
-                        </form>
-                      ) : (
-                        <button
-                          className={'map-desc' + (e.auto ? ' is-auto' : '') + (e.desc ? '' : ' is-none')}
-                          title="Нажмите, чтобы поправить описание"
-                          onClick={() => startEdit(e)}
-                        >
-                          {e.desc || 'без описания — нажмите, чтобы описать'}
-                        </button>
-                      )}
-                    </div>
-                    <button
-                      className="map-mini map-edit-btn"
-                      aria-label={'Править описание: ' + e.path}
-                      onClick={() => startEdit(e)}
-                    >
-                      <Icon name="pencil" size={14} />
-                    </button>
-                    <button
-                      className="map-mini map-del"
-                      aria-label={'Убрать из карты: ' + e.path}
-                      onClick={() => void removeEntry(e)}
-                    >
-                      <Icon name="close" size={14} />
-                    </button>
-                    <span className="map-depth" data-depth={depth} aria-hidden="true" />
-                  </li>
-                );
-              })}
-            </ul>
+            <>
+              {list.length ? (
+                <ul className="map-list" aria-label="Карта проекта">
+                  {list.map((e) => renderRow(e))}
+                </ul>
+              ) : null}
+              {outList.length ? (
+                <section className="map-outside" aria-label="Файлы вне проекта">
+                  <div className="map-outside-head">
+                    <h2>
+                      <Icon name="monitor" size={16} />
+                      Вне проекта
+                      <span className="map-outside-n">{outList.length}</span>
+                    </h2>
+                    <p>
+                      Файлы на компьютере и в песочнице, которые трогал мини-чат: команды терминала, песочница,
+                      dev exec. Обновляются сами при каждом касании.
+                    </p>
+                  </div>
+                  <ul className="map-list" aria-label="Файлы вне проекта">
+                    {outList.map((e) => renderRow(e, true))}
+                  </ul>
+                </section>
+              ) : null}
+            </>
           )}
 
-          {query && list.length ? (
+          {query && shown ? (
             <p className="map-count">
-              Показано {list.length} из {data?.total ?? 0}
+              Показано {shown} из {entries.length + outside.length}
             </p>
           ) : null}
 

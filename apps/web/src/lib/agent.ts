@@ -67,7 +67,7 @@ import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
 import { BUG_TOOL_SCHEMA, runBugAction } from './bugTool';
 import { VMEMORY_TOOL_SCHEMA, recordVmStep, runVmAction } from './vmemory';
-import { PROJECTMAP_TOOL_SCHEMA, runMapAction } from './projectMap';
+import { PROJECTMAP_TOOL_SCHEMA, runMapAction, scheduleMapSync } from './projectMap';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
@@ -566,6 +566,7 @@ const MINI_AGENT_SYSTEM =
   'app action=editor — редактор открытого проекта: op=state (что на доске), либо tool=<инструмент редактора> с args (или полями команды): read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски — так можно дать задачу любому проекту: открой его (projects op=open) и правь доску, листы, код и заметки. ' +
   ' Если задачу нужно поручить целиком — доработать макет, собрать страницу, написать код или проверить проект — вызывай project_agent одной командой: task (что сделать и что вернуть), при необходимости project (id или название) и model (id модели; по умолчанию — выбранная модель). Он выполнит задачу в открытом проекте выбранной моделью с полными инструментами и вернёт свой итоговый ответ — перескажи или покажи его пользователю. ' +
   ' Мелкие правки по одному инструменту можно делать и напрямую через app action=editor. Сам холст в мини-чате не рисуй: все правки проекта — только через app action=editor или project_agent, иначе они не попадут в основной проект. ' +
+  ' Карта проекта (projectmap) — файлы и папки проекта с однострочными описаниями, а также файлы вне проекта, которые трогал мини-чат (computer exec, песочница, dev exec): карта обновляется сама после правок и команд. Спросили, что где лежит, что менялось на компьютере или опиши файл — projectmap show / search / outside / set. ' +
   'ТаскМенеджер (tasks) — планирование задач и отслеживание выполнения, задачи общие с «Память → Задачи»: plan (title, steps) — поставить задачу с планом шагов, step (id, step, done) — отметить шаг, done — закрыть задачу, list / progress — что в работе и что сделано; сложную работу разбивай на шаги и отмечай их по ходу.' +
   ' У тебя есть компьютер пользователя (computer: экран, мышь, клавиатура, launch, exec), реплеи (replay), файлы проекта и терминал (dev), песочница (sandbox), subagent — для крупной отдельной задачи, интернет (web_search, read_page, weather), хостинг, telegram, облачные диски (drive), календарь и дела (planner, schedule), показ и уведомления (show, notify), само приложение (app), память (vmemory) и исполнитель шага (worker).' +
   ' Telegram-боты: умеешь создавать их и пользоваться ими через инструмент telegram: bots — список; bot_create — создать нового бота через @BotFather (name, username латиницей с окончанием bot; нужен подключённый аккаунт Telegram); bot_add — подключить готового бота по токену; bot_info, bot_set (имя и описания), bot_commands (меню команд), bot_webhook — профиль и настройки; bot_send — написать от имени бота (bot — @username или id, chat — id/@username, text, replyTo); bot_updates — что написали боту; bot_remove — отключить. Сообщения, которые пользователи пишут твоим ботам, сами приходят в мини-чат как входящие Telegram с пометкой бота (@username) — отвечай на них от имени бота действием bot_send, а не send; коротко, по делу и по описанию бота.' +
@@ -2145,6 +2146,7 @@ async function applyCallRaw(
   // Приложение Project Tor: проекты и интерфейс основного окна через его ядро.
   if (name === 'app') {
     const out = await runAppAction(input ?? {});
+    scheduleMapSync(800);
     return { doc: base, summary: out.summary };
   }
   // Агент проекта: одна команда из мини-чата — полная задача выбранной модели в проекте,
@@ -2152,6 +2154,7 @@ async function applyCallRaw(
   if (name === 'project_agent') {
     // Модель по умолчанию выбирает само основное окно — та, что выбрана в проекте.
     const out = await runProjectAgentTool(input ?? {});
+    scheduleMapSync(800);
     return { doc: base, summary: out.summary };
   }
   // Компьютер пользователя: экран, мышь и клавиатура, программы, окна, терминал.
