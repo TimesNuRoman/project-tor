@@ -25,7 +25,7 @@ function findNode(nodes: SceneNode[], id: string): SceneNode | undefined {
 }
 
 /** Компактная панель анимации в Инспекторе: эффекты для выделения + вход в студию. */
-export function AnimTools({ ids }: { ids: string[] }) {
+export function AnimTools({ ids, plain }: { ids: string[]; plain?: boolean }) {
   const doc = useEditor((s) => s.doc);
   const commit = useEditor((s) => s.commit);
   const select = useEditor((s) => s.select);
@@ -48,8 +48,8 @@ export function AnimTools({ ids }: { ids: string[] }) {
   };
 
   return (
-    <div className="field an-tools">
-      <label>Анимация</label>
+    <div className={'an-tools' + (plain ? ' is-plain' : ' field')}>
+      {plain ? null : <label>Анимация</label>}
       <div className="an-tools-grid">
         {ANIM_EFFECTS.map((ef) => {
           const on = cur !== null && cur.effect === ef.id;

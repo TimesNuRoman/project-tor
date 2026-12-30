@@ -11,6 +11,8 @@ import {
 interface Props {
   node: SceneNode;
   onChange: (patch: Record<string, unknown>, label?: string) => void;
+  /** Заголовок уже выведен секцией инспектора — не дублировать. */
+  plain?: boolean;
 }
 
 /**
@@ -19,7 +21,7 @@ interface Props {
  * С этой панелью раскладку можно задать руками — без неё приходилось
  * считать координаты каждого блока, и текст налезал сам на себя.
  */
-export default function LayoutSection({ node, onChange }: Props) {
+export default function LayoutSection({ node, onChange, plain }: Props) {
   const current = autoLayoutOf(node);
   const [gap, setGap] = useState(current?.gap ?? 16);
   const [padding, setPadding] = useState(current?.padding[0] ?? 24);
@@ -39,8 +41,8 @@ export default function LayoutSection({ node, onChange }: Props) {
   const direction = current?.direction ?? 'column';
 
   return (
-    <div className="field">
-      <label>Раскладка</label>
+    <div className={plain ? '' : 'field'}>
+      {plain ? null : <label>Раскладка</label>}
       <div className="insp-tools">
         <button
           className={'insp-btn' + (hasAutoLayout(node) && direction === 'column' ? ' active' : '')}

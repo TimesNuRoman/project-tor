@@ -4,7 +4,7 @@ import { openFontGen } from '../lib/designUi';
 import Icon from './Icon';
 
 /** Пресеты генератора креативных шрифтов: применяются к выделенному тексту. */
-export function FontGen({ ids }: { ids: string[] }) {
+export function FontGen({ ids, plain }: { ids: string[]; plain?: boolean }) {
   const doc = useEditor((s) => s.doc);
   const commit = useEditor((s) => s.commit);
   const node = doc.nodes.find((n) => n.id === ids[0]) as
@@ -21,8 +21,8 @@ export function FontGen({ ids }: { ids: string[] }) {
   };
 
   return (
-    <div className="field">
-      <label>Креативный шрифт</label>
+    <div className={plain ? 'gen-plain' : 'field'}>
+      {plain ? null : <label>Креативный шрифт</label>}
       <div className="gen-grid">
         {CREATIVE_FONTS.map((p) => (
           <button
@@ -52,7 +52,7 @@ export function FontGen({ ids }: { ids: string[] }) {
 }
 
 /** Пресеты генератора рамок: вокруг выделения или всего макета. */
-export function FrameGen({ ids }: { ids: string[] }) {
+export function FrameGen({ ids, plain }: { ids: string[]; plain?: boolean }) {
   const doc = useEditor((s) => s.doc);
   const commit = useEditor((s) => s.commit);
 
@@ -62,8 +62,8 @@ export function FrameGen({ ids }: { ids: string[] }) {
   };
 
   return (
-    <div className="field">
-      <label>Рамка</label>
+    <div className={plain ? 'gen-plain' : 'field'}>
+      {plain ? null : <label>Рамка</label>}
       <div className="chip-row">
         {FRAME_PRESETS.map((p) => (
           <button

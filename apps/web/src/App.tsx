@@ -764,6 +764,9 @@ export default function App() {
           // тап по рельсу или по самой панели не должен закрывать панель
           const el = e.target as HTMLElement | null;
           if (el && el.closest('.rail, .panel, .rail-toggle')) return;
+          // На ПК «Свойства» следуют за выделением: клик по холсту выбирает
+          // элемент, и панель должна сразу показать его инструменты.
+          if (sheet === 'side' && window.innerWidth > 760) return;
           setSheet('none');
         }}
       >
