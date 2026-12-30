@@ -65,6 +65,7 @@ import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
 import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
+import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
@@ -1207,6 +1208,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
+    compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
     compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
@@ -1255,6 +1257,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/github|гитхаб|репозитор|\bissues?\b|\bpr\b|пулл|pull request|коммит|\bstars?\b|форк|мерж|git push/i, ['computer', 'dev', 'sandbox']],
   [/хостинг|\bssh\b|sftp|ispmanager|хостера?|днс|\bdns\b|поддомен|выложи|залей|опубликуй|vps|облачн\w* сервер|файл\w* на сервер|сайт на хостинг|cloudflare|клаудфлейр|оранжев\w* облак|очист\w* кэш|кэш cloudflare/i, ['hosting']],
   [/телеграм|\btelegram\b|\bтг\b|в телегу|непрочитанн|перешл[иё]|сообщени\w* в чат/i, ['telegram']],
+  [/инстаграм|\bинст[аеуы]\b|\binsta\b|instagram|\bинсту\b|\bрилс|\breels?\b|карусел|подписчик\w* в инсте/i, ['instagram']],
   [/облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|файл\w* на диск|загрузи\w* на диск|скачай\w* с диск|папк\w* на диск/i, ['drive']],
   [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
   [/календар|\bplanner\b|список дел|дела на|добавь дело|задач[аи] на|событи|встреч|напомин|\bschedule\b|расписан|отложенн|каждый день|регулярн/i, ['planner', 'schedule']],
@@ -1904,6 +1907,11 @@ async function applyCall(
   // Telegram пользователя: чаты, сообщения, поиск, отправка и вложения.
   if (name === 'telegram') {
     const out = await runTelegramAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Instagram владельца: профиль, последние публикации, публикация поста.
+  if (name === 'instagram') {
+    const out = await runInstagramAction(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Облачный диск пользователя: Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV.

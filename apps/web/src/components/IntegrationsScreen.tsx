@@ -28,6 +28,7 @@ import {
   type TgAccountView
 } from '../lib/telegram';
 import ThreadsPanel from './ThreadsPanel';
+import IgPanel from './IgPanel';
 import { useCloud } from '../lib/cloud';
 import { useFilesSync } from '../lib/cloudFiles';
 import {
@@ -73,7 +74,7 @@ async function fileToB64(f: File): Promise<string> {
   return btoa(bin);
 }
 
-type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'cloud' | 'drive';
+type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'instagram' | 'cloud' | 'drive';
 
 /** Ссылка на создание токена GitHub с уже отмеченными правами. */
 const GH_TOKEN_URL =
@@ -156,6 +157,8 @@ export default function IntegrationsScreen({
   const drvFileRef = useRef<HTMLInputElement | null>(null);
   // Threads (Meta): одна строка-подпись в списке интеграций; сама страница — ThreadsPanel.
   const [thSummary, setThSummary] = useState('проверяем подключение…');
+  // Instagram (Meta): та же схема — строка-подпись в списке, страница — IgPanel.
+  const [igSummary, setIgSummary] = useState('проверяем подключение…');
 
   /* ---------- GitHub ---------- */
   async function loadGithub(refresh: boolean) {
@@ -896,6 +899,7 @@ export default function IntegrationsScreen({
     hosting: 'Хостинг',
     telegram: 'Телеграм',
     threads: 'Threads',
+    instagram: 'Instagram',
     cloud: 'Облако',
     drive: 'Облачный диск'
   };
@@ -964,6 +968,13 @@ export default function IntegrationsScreen({
       icon: 'threads',
       title: 'Threads',
       sub: thSummary,
+      tone: 'st-i6'
+    },
+    {
+      id: 'instagram',
+      icon: 'instagram',
+      title: 'Instagram',
+      sub: igSummary,
       tone: 'st-i6'
     },
     {
@@ -2266,6 +2277,8 @@ export default function IntegrationsScreen({
         ) : null}
 
         {page === 'threads' ? <ThreadsPanel onSummary={setThSummary} /> : null}
+
+        {page === 'instagram' ? <IgPanel onSummary={setIgSummary} /> : null}
 
         {page === 'cloud' ? (
           <div data-cloud="page">

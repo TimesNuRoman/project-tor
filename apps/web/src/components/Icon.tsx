@@ -577,6 +577,13 @@ const P: Record<string, ReactNode> = {
       <path d="M7.2 13.4 9 14.8l-1.8 1.4" stroke={ACCENT} />
     </>
   ),
+  instagram: (
+    <>
+      <rect x="3.4" y="3.4" width="17.2" height="17.2" rx="5" />
+      <circle cx="12" cy="12" r="4.1" />
+      <circle cx="17.1" cy="6.9" r="1.05" fill={ACCENT} stroke="none" />
+    </>
+  ),
   threads: (
     <>
       <path d="M12 20.8c-4.6 0-7.8-3.2-7.8-8.8s3.2-8.8 7.8-8.8c3.5 0 6 1.8 7 4.8" />
