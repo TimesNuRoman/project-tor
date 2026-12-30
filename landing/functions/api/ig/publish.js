@@ -66,7 +66,7 @@ export async function onRequestPost({ request, env }) {
         is_carousel_item: 'true',
       });
       if (child.error || !child.id) {
-        return json({ ok: false, step: 'carousel_item', error: child.error || child }, 502);
+        return json({ ok: false, step: 'carousel_item', error: child.error || child }, 400);
       }
       children.push(child.id);
     }
@@ -78,19 +78,19 @@ export async function onRequestPost({ request, env }) {
       caption,
     });
     if (parent.error || !parent.id) {
-      return json({ ok: false, step: 'carousel_container', error: parent.error || parent }, 502);
+      return json({ ok: false, step: 'carousel_container', error: parent.error || parent }, 400);
     }
 
     // Подождать, пока контейнер обработается (Instagram готовит его асинхронно).
     const wait = await waitReady(igId, parent.id, token);
-    if (wait.error) return json({ ok: false, step: 'carousel_ready', error: wait.error }, 502);
+    if (wait.error) return json({ ok: false, step: 'carousel_ready', error: wait.error }, 400);
 
     const published = await post(`${IG_GRAPH}/${igId}/media_publish`, {
       access_token: token,
       creation_id: parent.id,
     });
     if (published.error || !published.id) {
-      return json({ ok: false, step: 'publish', container_id: parent.id, error: published.error || published }, 502);
+      return json({ ok: false, step: 'publish', container_id: parent.id, error: published.error || published }, 400);
     }
 
     const link = await permalink(igId, published.id, token);
@@ -104,18 +104,18 @@ export async function onRequestPost({ request, env }) {
     caption,
   });
   if (container.error || !container.id) {
-    return json({ ok: false, step: 'container', error: container.error || container }, 502);
+    return json({ ok: false, step: 'container', error: container.error || container }, 400);
   }
 
   const wait = await waitReady(igId, container.id, token);
-  if (wait.error) return json({ ok: false, step: 'ready', container_id: container.id, error: wait.error }, 502);
+  if (wait.error) return json({ ok: false, step: 'ready', container_id: container.id, error: wait.error }, 400);
 
   const published = await post(`${IG_GRAPH}/${igId}/media_publish`, {
     access_token: token,
     creation_id: container.id,
   });
   if (published.error || !published.id) {
-    return json({ ok: false, step: 'publish', container_id: container.id, error: published.error || published }, 502);
+    return json({ ok: false, step: 'publish', container_id: container.id, error: published.error || published }, 400);
   }
 
   const link = await permalink(igId, published.id, token);

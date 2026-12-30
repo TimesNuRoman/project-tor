@@ -76,14 +76,14 @@ export interface IgPublishResult {
   error?: string;
 }
 
-interface UpRes {
+export interface UpRes {
   ok: boolean;
   status: number;
   data: any;
   error?: string;
 }
 
-function webBase(): string {
+export function webBase(): string {
   return (process.env.IG_WEB_BASE ?? 'https://projecttor.sparkfly.org').replace(/\/+$/, '');
 }
 
@@ -93,7 +93,7 @@ export function igStartUrl(): string {
 }
 
 /** Понятный текст ошибки из ответа Graph/Cloudflare. */
-function errText(data: any): string {
+export function errText(data: any): string {
   if (!data || typeof data !== 'object') return '';
   const e = data.error;
   if (typeof e === 'string') return e;
@@ -110,7 +110,7 @@ function errText(data: any): string {
   return '';
 }
 
-async function up(path: string, init: RequestInit = {}, timeoutMs = 30000): Promise<UpRes> {
+export async function up(path: string, init: RequestInit = {}, timeoutMs = 30000): Promise<UpRes> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {

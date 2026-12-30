@@ -17,19 +17,27 @@ import {
   igStatus,
   igTokenLeft
 } from './igMeta';
+import { IG_NEED_MESSAGES, IG_SEND_WINDOW, igChats, igMessages, igMessagesScopeUrl, igSend } from './igMessages';
 
 export const INSTAGRAM_TOOL_SCHEMA: ToolSchema = {
   name: 'instagram',
   description:
     'Instagram владельца (его аккаунт, вход Интеграции → Instagram): профиль, последние публикации, публикация поста. ' +
-    'action: status|profile|feed|publish|refresh|disconnect. ' +
+    'action: status|profile|feed|publish|refresh|disconnect|chats|messages|send. ' +
     'profile — профиль и последние публикации; publish — caption + imageUrl (или carousel — список ссылок до 10); ' +
     'Instagram принимает только картинки по публичной ссылке (JPG/PNG), подпись до 2200 символов. ' +
+    'chats — список диалогов (переписка); messages — переписка с одним человеком (chat или username); ' +
+    'send — ответ в переписку (to или username + text). ' +
     'Не подключён — сказать пользователю открыть Интеграции → Instagram и войти через Facebook.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | profile | feed | publish | refresh | disconnect' },
+      action: { type: 'string', description: 'status | profile | feed | publish | chats | messages | send | refresh | disconnect' },
+      chat: { type: 'string', description: 'Id диалога из chats (messages)' },
+      username: { type: 'string', description: 'Ник собеседника без @ (messages, send)' },
+      limit: { type: 'number', description: 'Сколько диалогов или сообщений вернуть (до 50)' },
+      to: { type: 'string', description: 'Id собеседника из chats (send)' },
+      text: { type: 'string', description: 'Текст ответа в переписку (send)' },
       caption: { type: 'string', description: 'Подпись к посту (publish), до 2200 символов' },
       imageUrl: { type: 'string', description: 'Ссылка на картинку поста http(s):// (publish)' },
       carousel: {
@@ -95,6 +103,52 @@ function fmtProfile(p: Awaited<ReturnType<typeof igProfile>>): string {
   return lines.join('\n');
 }
 
+function fmtChats(r: Awaited<ReturnType<typeof igChats>>): string {
+  if (!r.connected) return IG_NEED_SETUP;
+  if (r.need_permission) return IG_NEED_MESSAGES;
+  if (!r.ok) return 'Instagram: ' + (r.error || 'не удалось прочитать диалоги');
+  const lines: string[] = [];
+  const nick = r.account?.username ? '@' + r.account.username : 'аккаунт Instagram';
+  lines.push('Диалоги Instagram (' + nick + '): ' + r.chats.length);
+  for (const c of r.chats) {
+    const who = c.username ? '@' + c.username : c.name || c.user_id || '(' + c.id + ')';
+    const when = c.updated_at ? new Date(c.updated_at).toLocaleString('ru-RU') : '';
+    const last = c.last ? (c.last.from_me ? 'мы: ' : 'он: ') + (c.last.text ? tr(c.last.text, 90) : c.last.has_attachment ? '(вложение)' : '(без текста)') : '(нет сообщений)';
+    lines.push('- ' + who + ' - id ' + c.id + ' - с кем id ' + (c.user_id || '-') + ' - ' + when + ' - ' + last);
+  }
+  if (!r.chats.length) lines.push('Диалогов пока нет.');
+  return lines.join(String.fromCharCode(10));
+}
+
+function fmtMessages(r: Awaited<ReturnType<typeof igMessages>>): string {
+  if (!r.connected) return IG_NEED_SETUP;
+  if (r.need_permission) return IG_NEED_MESSAGES;
+  if (!r.ok) return 'Instagram: ' + (r.error || 'не удалось прочитать переписку');
+  const who = r.user && r.user.username ? '@' + r.user.username : (r.user && r.user.name) || 'собеседник';
+  const lines: string[] = [];
+  lines.push('Переписка Instagram с ' + who + (r.user && r.user.id ? ' (id ' + r.user.id + ')' : '') + ': ' + r.messages.length + ' сообщений');
+  for (const m of r.messages) {
+    const when = m.at ? new Date(m.at).toLocaleString('ru-RU') : '';
+    const body = m.text ? m.text : m.attachments.length ? '(вложение)' : '(без текста)';
+    lines.push('- ' + when + ' - ' + (m.from_me ? 'мы' : 'он') + ': ' + tr(body, 300));
+  }
+  if (!r.messages.length) lines.push('Сообщений нет.');
+  if (r.has_more) lines.push('Есть ещё более старые сообщения: попроси показать с after=' + (r.next_after || '...'));
+  return lines.join(String.fromCharCode(10));
+}
+
+function findRecipient(list: Awaited<ReturnType<typeof igChats>>, input: Record<string, unknown>): { id: string; nick: string } | null {
+  const wanted = String(input.username ?? input.user ?? input.to ?? '').replace(/^@/, '').trim().toLowerCase();
+  const byId = String(input.to ?? input.user_id ?? '').trim();
+  for (const c of list.chats) {
+    if (byId && (c.user_id === byId || c.id === byId || (c.username || '').toLowerCase() === byId.toLowerCase())) {
+      return { id: c.user_id || c.id, nick: c.username || c.name || c.id };
+    }
+    if (wanted && (c.username || '').toLowerCase() === wanted) return { id: c.user_id || c.id, nick: c.username || c.name || c.id };
+  }
+  return null;
+}
+
 export async function runInstagramAction(input: Record<string, unknown>): Promise<InstagramOut> {
   const action = String(input.action ?? '').trim().toLowerCase();
   try {
@@ -121,6 +175,45 @@ export async function runInstagramAction(input: Record<string, unknown>): Promis
       if (!r.ok) return { summary: 'Instagram: ' + (r.error || 'пост не опубликован') };
       return { summary: 'Instagram: пост опубликован' + (r.permalink ? ' · ' + r.permalink : '') };
     }
+    if (action === 'chats' || action === 'inbox' || action === 'direct') {
+      const limit = Number(input.limit ?? 20) || 20;
+      return { summary: cap(fmtChats(await igChats(limit))) };
+    }
+    if (action === 'messages' || action === 'dialog' || action === 'read') {
+      const limit = Number(input.limit ?? 20) || 20;
+      let chat = String(input.chat ?? input.chatId ?? '').trim();
+      if (!chat) {
+        const nick = String(input.username ?? input.user ?? '').replace(/^@/, '').trim();
+        if (!nick) return { summary: 'Instagram: укажи chat (id диалога из chats) или username собеседника.' };
+        const list = await igChats(50);
+        if (!list.ok || list.need_permission || !list.connected) return { summary: cap(fmtChats(list)) };
+        const found = findRecipient(list, { username: nick });
+        if (!found) return { summary: 'Instagram: диалог с @' + nick + ' не найден среди последних. Сначала вызови chats и возьми id оттуда.' };
+        chat = found.id;
+      }
+      return { summary: cap(fmtMessages(await igMessages(chat, limit, String(input.after ?? '')))) };
+    }
+    if (action === 'send' || action === 'reply' || action === 'answer') {
+      const text = String(input.text ?? input.message ?? input.caption ?? '').trim();
+      if (!text) return { summary: 'Instagram: нужен text — что отправить в переписку.' };
+      let to = String(input.to ?? input.user_id ?? '').trim();
+      let nick = '';
+      if (!to || !/^[0-9]+$/.test(to)) {
+        const list = await igChats(50);
+        if (!list.ok || list.need_permission || !list.connected) return { summary: cap(fmtChats(list)) };
+        const found = findRecipient(list, input);
+        if (!found) return { summary: 'Instagram: не нашёл, кому отвечать. Укажи to (id собеседника из chats) или username.' };
+        to = found.id;
+        nick = found.nick;
+      }
+      const r = await igSend(to, text);
+      if (!r.ok) {
+        if (r.need_permission) return { summary: IG_NEED_MESSAGES };
+        if (r.outside_window) return { summary: IG_SEND_WINDOW };
+        return { summary: 'Instagram: ' + (r.error || 'сообщение не отправлено') };
+      }
+      return { summary: 'Instagram: сообщение отправлено' + (nick ? ' — ' + nick : '') + (r.message_id ? ' (id ' + r.message_id + ')' : '') };
+    }
     if (action === 'refresh') {
       const r = await igRefresh();
       if (!r.ok) return { summary: 'Instagram: ' + (r.error || 'не удалось продлить доступ') };
@@ -131,7 +224,7 @@ export async function runInstagramAction(input: Record<string, unknown>): Promis
       if (!r.ok) return { summary: 'Instagram: ' + (r.error || 'не удалось отключить') };
       return { summary: r.note || 'Instagram отключён — токен Meta удалён.' };
     }
-    return { summary: 'Instagram: неизвестное действие «' + action + '». Доступны: status, profile, feed, publish, refresh, disconnect.' };
+    return { summary: 'Instagram: неизвестное действие «' + action + '». Доступны: status, profile, feed, publish, chats, messages, send, refresh, disconnect.' };
   } catch (e) {
     const msg = String((e as Error)?.message || e || '');
     if (/не отвечает|настраивается только на нём/i.test(msg)) {
