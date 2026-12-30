@@ -546,6 +546,7 @@ const MINI_AGENT_TOOLS = new Set([
   'read_page',
   'show',
   'notify',
+  'branch',
   'subagent',
   'forum',
   'write_note',
@@ -567,6 +568,10 @@ export interface MiniAgentHooks {
   reasoning?: ReasoningLevel;
   /** Голосовой звонок из мини-чата: короткие разговорные ответы и подсказка про компьютер. */
   call?: boolean;
+  /** Настройка ветвления контекста (по умолчанию — как в основном чате: веер research). */
+  branching?: BranchingMode;
+  /** События ветки: старт с кнопкой остановки, финиш с итогом и логом. */
+  onBranch?: (ev: BranchEvent) => void;
 }
 
 export interface MiniAgentResult {
@@ -629,19 +634,25 @@ export async function miniAgentReply(
   const quick = lastUserText ? await quickOpen(String(lastUserText), hooks) : null;
   if (quick) return quick;
   const multitask = hooks.multitask !== false;
+  // Ветвление — как в основном чате: выключено в настройках → инструмента нет и подсказки нет.
+  const branching: BranchingMode = hooks.branching ?? 'fanout';
   const schemas = [
-    ...agentToolSchemas(multitask)
+    ...agentToolSchemas(multitask, branching !== 'off')
       .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
       .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46) : s)),
     compactSchema(APP_TOOL_SCHEMA, 580, 68)
   ];
-  const systemText = MINI_AGENT_SYSTEM + (hooks.call ? callVoiceHint(true) : '');
+  // Подсказка о ветках добавляется только когда инструмент branch реально выдан —
+  // системный префикс остаётся стабильным (кэш провайдера не сбрасывается).
+  const branchHint = branching !== 'off' ? BRANCH_ROLE_HINT : '';
+  const systemText = MINI_AGENT_SYSTEM + branchHint + (hooks.call ? callVoiceHint(true) : '');
   const res = await runAgent({
     messages: history,
     model,
     doc: { version: 1, size: { w: 1200, h: 800 }, background: '#FFFFFF', nodes: [] },
     personas: [PERSONAS[0]],
     multitask,
+    branching,
     reasoning: hooks.reasoning ?? 'minimal',
     // Без искусственного предела шагов: сложную задачу агент доводит до конца,
     // остановить его можно кнопкой «Стоп» (shouldStop) или повтором одного и того же вызова.
@@ -656,6 +667,7 @@ export async function miniAgentReply(
     onShow: (_agent, item) => hooks.onShow?.(item),
     onImage: (_agent, url) => hooks.onImage?.(url),
     onNotify: (_agent, payload) => hooks.onNotify?.(payload),
+    onBranch: (ev) => hooks.onBranch?.(ev),
     onIssue: (text) => hooks.onIssue?.(text)
   });
   const text = res.agents
@@ -881,6 +893,7 @@ function makeBranchRunner(
       steps: result.steps,
       tokens: usage.totalTokens,
       ok: result.ok,
+      stopped: branchAbort.signal.aborted,
       summary: result.summary,
       log: branchLog
     });

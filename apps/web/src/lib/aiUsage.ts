@@ -2,6 +2,7 @@ import {
   estimateTokens,
   normalizeAiUsageRecord,
   summarizeAiUsage,
+  usageCostUsd,
   type AiUsageRecord,
   type AiUsageSummary
 } from '@panel/core';
@@ -181,6 +182,8 @@ export interface TurnUsage {
   cacheHitRate: number;
   /** Сколько запросов посчитано оценкой по тексту, а не по данным провайдера. */
   estimated: number;
+  /** Оценка стоимости ответа по тарифам моделей, $ (0 — тариф неизвестен или модель локальная). */
+  costUsd: number;
 }
 
 let turnAcc: TurnUsage | null = null;
@@ -195,7 +198,8 @@ export function startTurnUsage(): void {
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     cacheHitRate: 0,
-    estimated: 0
+    estimated: 0,
+    costUsd: 0
   };
 }
 
@@ -204,7 +208,8 @@ function addTurnUsage(
   completion: number,
   cacheRead: number,
   cacheWrite: number,
-  estimated: boolean
+  estimated: boolean,
+  costUsd = 0
 ): void {
   if (!turnAcc) return;
   turnAcc.requests += 1;
@@ -212,6 +217,7 @@ function addTurnUsage(
   turnAcc.completionTokens += Math.max(0, Math.round(completion));
   turnAcc.cacheReadTokens += Math.max(0, Math.round(cacheRead));
   turnAcc.cacheWriteTokens += Math.max(0, Math.round(cacheWrite));
+  turnAcc.costUsd = Math.round((turnAcc.costUsd + Math.max(0, Number(costUsd) || 0)) * 1e6) / 1e6;
   if (estimated) turnAcc.estimated += 1;
 }
 
@@ -256,6 +262,8 @@ export interface TrackAiUsageInput {
   /** Оценка по длине текста на случай, если провайдер usage не прислал. */
   promptFallback?: number;
   completionFallback?: number;
+  /** Время ответа модели на этот запрос, мс. */
+  durationMs?: number;
   ok?: boolean;
 }
 
@@ -266,8 +274,14 @@ export function trackAiUsage(input: TrackAiUsageInput): void {
     const c = Math.max(0, Math.round(input.completionTokens ?? 0));
     const t = Math.max(0, Math.round(input.totalTokens ?? 0));
     const hasReal = p + c + t > 0;
+    const durationMs = Math.max(0, Math.round(input.durationMs ?? 0));
     if (hasReal) {
       const cc = c || Math.max(0, t - p);
+      const costUsd = usageCostUsd(
+        input.model,
+        { promptTokens: p, completionTokens: cc, cacheReadTokens: input.cacheReadTokens ?? 0, cacheWriteTokens: input.cacheWriteTokens ?? 0 },
+        input.provider
+      ) ?? 0;
       const rec = recordAiUsage({
         provider: input.provider,
         model: input.model,
@@ -277,15 +291,22 @@ export function trackAiUsage(input: TrackAiUsageInput): void {
         totalTokens: p + cc || t,
         cacheReadTokens: input.cacheReadTokens ?? 0,
         cacheWriteTokens: input.cacheWriteTokens ?? 0,
+        ...(durationMs ? { durationMs } : {}),
+        ...(costUsd ? { costUsd } : {}),
         ok: input.ok
       });
       void rec;
-      addTurnUsage(p, cc, input.cacheReadTokens ?? 0, input.cacheWriteTokens ?? 0, false);
+      addTurnUsage(p, cc, input.cacheReadTokens ?? 0, input.cacheWriteTokens ?? 0, false, costUsd);
       return;
     }
     const pf = Math.max(0, Math.round(input.promptFallback ?? 0));
     const cf = Math.max(0, Math.round(input.completionFallback ?? 0));
     if (pf + cf <= 0 && input.ok !== false) return;
+    const estCost = usageCostUsd(
+      input.model,
+      { promptTokens: pf, completionTokens: cf },
+      input.provider
+    ) ?? 0;
     recordAiUsage({
       provider: input.provider,
       model: input.model,
@@ -294,9 +315,11 @@ export function trackAiUsage(input: TrackAiUsageInput): void {
       completionTokens: cf,
       totalTokens: pf + cf,
       estimated: true,
+      ...(durationMs ? { durationMs } : {}),
+      ...(estCost ? { costUsd: estCost } : {}),
       ok: input.ok
     });
-    addTurnUsage(pf, cf, 0, 0, true);
+    addTurnUsage(pf, cf, 0, 0, true, estCost);
   } catch {
     /* учёт не должен ломать чат */
   }

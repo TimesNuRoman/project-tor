@@ -20,7 +20,7 @@ import {
   onCatalogChange,
   type CatalogStat
 } from '../lib/catalogStats';
-import { cacheHitPercent, formatTokens, formatTokensFull, pluralRu, type AiUsageSummary, type Document } from '@panel/core';
+import { cacheHitPercent, formatCostUsd, formatTokens, formatTokensFull, pluralRu, type AiUsageSummary, type Document } from '@panel/core';
 
 interface Feature {
   key: string;
@@ -419,6 +419,23 @@ export default function Landing({
                   <div
                     className="hm-ai-stat"
                     title={
+                      'Оценка расходов по тарифам моделей: сегодня ' +
+                      formatCostUsd(usage.today.costUsd) +
+                      ' · за 7 дней ' +
+                      formatCostUsd(usage.week.costUsd) +
+                      ' · за всё время ' +
+                      formatCostUsd(usage.all.costUsd) +
+                      ' · локальные и бесплатные модели — $0'
+                    }
+                  >
+                    <span className="hm-ai-stat-num" data-ai="cost">
+                      {formatCostUsd(usage.all.costUsd)}
+                    </span>
+                    <span className="hm-ai-stat-label">расходы</span>
+                  </div>
+                  <div
+                    className="hm-ai-stat"
+                    title={
                       usage.all.cacheReadTokens
                         ? formatTokensFull(usage.all.cacheReadTokens) +
                           ' из ' +
@@ -450,7 +467,8 @@ export default function Landing({
                         d.requests +
                         ' ' +
                         pluralRu(d.requests, 'запрос', 'запроса', 'запросов') +
-                        (d.cacheReadTokens ? ' · кэш ' + cacheHitPercent(d) + '%' : '')
+                        (d.cacheReadTokens ? ' · кэш ' + cacheHitPercent(d) + '%' : '') +
+                        (d.costUsd ? ' · ' + formatCostUsd(d.costUsd) : '')
                       : 'нет запросов';
                     return (
                       <div key={d.day} className={'hm-ai-bar' + (today ? ' is-today' : '')} title={tip}>
@@ -479,7 +497,8 @@ export default function Landing({
                             ' · ' +
                             formatTokensFull(m.totalTokens) +
                             ' токенов' +
-                            (m.cacheReadTokens ? ' · кэш ' + cacheHitPercent(m) + '%' : '')
+                            (m.cacheReadTokens ? ' · кэш ' + cacheHitPercent(m) + '%' : '') +
+                            (m.costUsd ? ' · ≈ ' + formatCostUsd(m.costUsd) : '')
                           }
                         >
                           <div className="hm-ai-item-row">

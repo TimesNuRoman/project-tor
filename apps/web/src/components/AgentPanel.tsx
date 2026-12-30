@@ -9,6 +9,7 @@ import {
   isLocalModel,
   isBridgeModel,
   bridgeProvider,
+  formatCostUsd,
   type Note,
   type PanelOp,
   type SceneNode,
@@ -242,7 +243,8 @@ function usageLine(u: TurnUsage): string {
     formatTokens(u.completionTokens) +
     ' · кэш-хит ' +
     Math.round(u.cacheHitRate * 100) +
-    '%'
+    '%' +
+    (u.costUsd > 0 ? ' · ≈ ' + formatCostUsd(u.costUsd) : '')
   );
 }
 
@@ -851,7 +853,9 @@ export default function AgentPanel({
           const detail =
             ev.phase === 'start'
               ? (ev.mode === 'research' ? 'research' : 'ветка ' + ev.depth) + ' · работает…'
-              : ev.steps + ' ' + pluralStep(ev.steps ?? 0) + ' · ' + tokText + (ev.ok ? '' : ' · не справилась');
+              : ev.stopped
+                ? 'остановлена'
+                : ev.steps + ' ' + pluralStep(ev.steps ?? 0) + ' · ' + tokText + (ev.ok ? '' : ' · не справилась');
           inRun((list) =>
             list.map((c) => {
               if (c.id !== chatId) return c;
@@ -877,7 +881,7 @@ export default function AgentPanel({
                   branchId: ev.id,
                   text: ev.label,
                   detail,
-                  more: ev.log || '',
+                  more: ev.log || (ev.stopped ? 'Ветка остановлена пользователем.' : ''),
                   status: 'done' as const
                 };
                 if (j >= 0) events[j] = { ...events[j], ...done };
@@ -2445,7 +2449,7 @@ export default function AgentPanel({
                               <Icon name="chevronDown" size={12} />
                             </span>
                           </summary>
-                          <pre className="agent-term-out">{ev.more || 'Ветка ещё работает…'}</pre>
+                          <pre className="agent-term-out">{ev.more || (ev.status === 'run' ? 'Ветка ещё работает…' : 'Ветка завершилась без лога.')}</pre>
                         </details>
                       ) : ev.kind === 'note' ? (
                         <div key={'note' + j} className="agent-note">
@@ -2615,6 +2619,14 @@ export default function AgentPanel({
                       {m.usage.estimated
                         ? ' · оценка по тексту: ' + m.usage.estimated + ' из ' + m.usage.requests
                         : ''}
+                    </div>
+                  ) : null}
+                  {m.usage && m.usage.costUsd > 0 ? (
+                    <div className="worked-cost">стоимость ≈ {formatCostUsd(m.usage.costUsd)} по тарифу модели</div>
+                  ) : null}
+                  {m.usage && m.usage.requests > 1 && m.durationMs !== undefined ? (
+                    <div className="worked-cost">
+                      ≈ {formatDuration(Math.round(m.durationMs / m.usage.requests))} на запрос к модели
                     </div>
                   ) : null}
                 </details>

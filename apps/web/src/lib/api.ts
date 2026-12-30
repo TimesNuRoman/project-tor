@@ -216,7 +216,8 @@ function noteUsage(
   messages: unknown,
   tools: unknown,
   completion: string,
-  extraPrompt = ''
+  extraPrompt = '',
+  durationMs?: number
 ): void {
   try {
     let promptFallback = estimatePromptTokens(messages, tools);
@@ -232,6 +233,7 @@ function noteUsage(
       cacheWriteTokens: usage.cacheWriteTokens,
       promptFallback,
       completionFallback: estimateTokens(completion),
+      ...(durationMs !== undefined ? { durationMs } : {}),
       ok: true
     });
   } catch {
@@ -270,6 +272,7 @@ export const api = {
     onReasoning?: (text: string) => void,
     opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
   ): Promise<{ text: string; thinking: string; toolCalls: AnthropicToolCall[] }> {
+  const t0 = Date.now();
   const signal = opts?.signal;
   const bodyObj: Record<string, unknown> = { model, messages, tools, max_tokens: 32000, stream: true };
   // Сила мышления: у моделей с reasoning_effort — параметр, у остальных — инструкция в промпте.
@@ -359,7 +362,7 @@ export const api = {
     }
     return { id: c.id, name: c.name, input };
   });
-  noteUsage('minimax', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls));
+  noteUsage('minimax', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), '', Date.now() - t0);
   return { text, thinking, toolCalls };
   },
 
@@ -373,6 +376,7 @@ export const api = {
     onReasoning?: (text: string) => void,
     opts?: { signal?: AbortSignal; maxTokens?: number; agent?: string }
   ): Promise<{ text: string; thinking: string; toolCalls: AnthropicToolCall[] }> {
+    const t0 = Date.now();
     const signal = opts?.signal;
     const token = getToken();
     let res: Response;
@@ -468,7 +472,7 @@ export const api = {
       }
       return { id: c.id, name: c.name, input };
     });
-    noteUsage('local', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls));
+    noteUsage('local', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), '', Date.now() - t0);
     return { text, thinking, toolCalls };
   },
 
@@ -481,6 +485,7 @@ export const api = {
     onReasoning?: (text: string) => void,
     opts?: { signal?: AbortSignal; maxTokens?: number; agent?: string }
   ): Promise<{ text: string; thinking: string; toolCalls: AnthropicToolCall[] }> {
+    const t0 = Date.now();
     const signal = opts?.signal;
     const token = getToken();
     const base = getServerUrl();
@@ -586,7 +591,7 @@ export const api = {
       }
       return { id: c.id, name: c.name, input };
     });
-    noteUsage('bridge', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls));
+    noteUsage('bridge', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), '', Date.now() - t0);
     return { text, thinking, toolCalls };
   },
 
@@ -601,6 +606,7 @@ export const api = {
     onReasoning?: (text: string) => void,
     opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
   ): Promise<AnthropicReply> {
+    const t0 = Date.now();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 120000);
     // Внешняя отмена (кнопка «Остановить» или «Выполнить сейчас» в очереди) сразу рвёт запрос.
@@ -793,7 +799,7 @@ export const api = {
     const toolCalls = content
       .filter((b): b is AnthropicBlock & { type: 'tool_use' } => b.type === 'tool_use')
       .map((b) => ({ id: b.id ?? '', name: b.name ?? '', input: (b.input ?? {}) as Record<string, unknown> }));
-    noteUsage('anthropic', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), system);
+    noteUsage('anthropic', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), system, Date.now() - t0);
     return { text, thinking, toolCalls, content };
   },
   health: () => req<{ ok: boolean; ai: boolean; chatModel: string; imageModel: string }>('/api/health'),
@@ -869,6 +875,7 @@ export const api = {
     onDelta: (text: string) => void,
     opts?: { signal?: AbortSignal; agent?: string }
   ): Promise<string> {
+    const t0 = Date.now();
     const requested = model.replace(/^pollinations\//, '');
     const candidates = Array.from(
       new Set([requested, 'openai-fast', 'gpt-oss', 'gpt-oss-20b'].filter(Boolean))
@@ -947,7 +954,7 @@ export const api = {
       }
       const text = await res2.text();
       onDelta(text);
-      noteUsage('pollinations', used, opts?.agent, EMPTY_USAGE, messages, undefined, text);
+      noteUsage('pollinations', used, opts?.agent, EMPTY_USAGE, messages, undefined, text, '', Date.now() - t0);
       return text;
     }
     const reader = response.body.getReader();
@@ -980,7 +987,7 @@ export const api = {
         }
       }
     }
-    noteUsage('pollinations', used, opts?.agent, usage, messages, undefined, full);
+    noteUsage('pollinations', used, opts?.agent, usage, messages, undefined, full, '', Date.now() - t0);
     return full;
   },
 
@@ -993,6 +1000,7 @@ export const api = {
     onReasoning: (text: string) => void,
     opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
   ): Promise<string> {
+    const t0 = Date.now();
     let res: Response;
     const bodyObj: Record<string, unknown> = { model, messages, stream: true };
     if (supportsEffort(model)) {
@@ -1065,7 +1073,7 @@ export const api = {
         }
       }
     }
-    noteUsage('minimax', model, opts?.agent, usage, messages, undefined, full + thinking);
+    noteUsage('minimax', model, opts?.agent, usage, messages, undefined, full + thinking, '', Date.now() - t0);
     return full;
   },
 
@@ -1100,6 +1108,7 @@ export const api = {
     agent?: string;
   } = {}
   ): Promise<{ ops: unknown[]; texts: Record<string, string>; fallback?: string | null }> {
+    const t0 = Date.now();
     // Ключ MiniMax, сохранённый в браузере: прямой вызов, сервер не нужен
     const localKey = getLocalKey();
     if (localKey && opts.model && !opts.model.startsWith('pollinations/')) {
@@ -1195,7 +1204,7 @@ export const api = {
         }
       }
     }
-    noteUsage('server', opts.model ?? 'сервер', opts.agent, EMPTY_USAGE, messages, undefined, Object.values(texts).join('\n'));
+    noteUsage('server', opts.model ?? 'сервер', opts.agent, EMPTY_USAGE, messages, undefined, Object.values(texts).join('\n'), '', Date.now() - t0);
     return { ops, texts, fallback };
   },
 
