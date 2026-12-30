@@ -28,6 +28,7 @@ import {
   type TgAccountView
 } from '../lib/telegram';
 import ThreadsPanel from './ThreadsPanel';
+import { threadsAccountLabel, threadsStatus } from '../lib/threadsMeta';
 import { useCloud } from '../lib/cloud';
 import { useFilesSync } from '../lib/cloudFiles';
 import {
@@ -642,9 +643,30 @@ export default function IntegrationsScreen({
     }
   }
 
+  // Подпись карточки Threads в списке интеграций: статус грузим при открытии экрана.
+  async function loadThreadsSummary() {
+    try {
+      const st = await threadsStatus();
+      const list = st.accounts || [];
+      const a = list[0];
+      setThSummary(
+        list.length
+          ? threadsAccountLabel(a) + (list.length > 1 ? ' и ещё ' + (list.length - 1) : '') + ' · подключён'
+          : 'не подключён — войди через Threads'
+      );
+    } catch {
+      setThSummary('нужен сервер Project Tor');
+    }
+  }
+
   // Статусы подтягиваются при открытии страницы: сервер отвечает только в своём окне.
   useEffect(() => {
     void loadHostingAll();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  useEffect(() => {
+    void loadThreadsSummary();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 

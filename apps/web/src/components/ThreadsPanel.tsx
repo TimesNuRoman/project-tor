@@ -149,7 +149,7 @@ export default function ThreadsPanel({ onSummary }: { onSummary?: (text: string)
       setImageUrl('');
       setVideoUrl('');
       setReplyTo('');
-      void openProfile();
+      await openProfile();
     } catch (err) {
       setNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось опубликовать пост' });
     } finally {
@@ -204,7 +204,7 @@ export default function ThreadsPanel({ onSummary }: { onSummary?: (text: string)
       {accounts.length === 0 ? (
         <section className="st-card" data-threads="setup">
           <p className="st-note">
-            Threads не подключён. Войди в аккаунт Threads — после входа агент и мини-чат смогут смотреть профиль и последние
+            Threads не подключён. Войди в аккаунт Threads — после входа здесь можно смотреть профиль и последние
             публикации, публиковать посты (текст, картинка или видео по ссылке) и отвечать на посты. Токен живёт в
             облачном хранилище сайта и в приложение не попадает.
           </p>
@@ -281,7 +281,7 @@ export default function ThreadsPanel({ onSummary }: { onSummary?: (text: string)
               {accounts.length > 1 ? ' · аккаунтов: ' + accounts.length : ''}
             </p>
             <p className="st-note" style={{ marginTop: 6 }}>
-              Агент и мини-чат умеют: смотреть профиль и последние публикации, публиковать посты текстом, с картинкой или
+              Здесь можно смотреть профиль и последние публикации, публиковать посты текстом, с картинкой или
               видео по ссылке, отвечать на пост и продлевать доступ. Токен хранится на сервере сайта и не попадает в
               запросы к ИИ.
             </p>
@@ -465,8 +465,8 @@ export default function ThreadsPanel({ onSummary }: { onSummary?: (text: string)
                     <p className="threads-item-text">{p.text || '(без текста)'}</p>
                     <div className="threads-item-meta">
                       {p.timestamp ? <span>{new Date(p.timestamp).toLocaleDateString('ru-RU')}</span> : null}
-                      {p.likes !== null && p.likes !== undefined ? <span>♥ {p.likes}</span> : null}
-                      {p.replies !== null && p.replies !== undefined ? <span>↩ {p.replies}</span> : null}
+                      {p.likes !== null && p.likes !== undefined ? <span>лайков: {p.likes}</span> : null}
+                      {p.replies !== null && p.replies !== undefined ? <span>ответов: {p.replies}</span> : null}
                       {p.permalink ? (
                         <a className="st-link" href={p.permalink} target="_blank" rel="noreferrer">
                           открыть
