@@ -88,6 +88,9 @@ import { peekTurnUsage } from './aiUsage';
 import {
   FORK_CONTEXT_TOKENS,
   FORK_MAX_DEPTH,
+  FORK_RESEARCH_CONTEXT_TOKENS,
+  FORK_RESEARCH_MAX_STEPS,
+  FORK_RESEARCH_TOOLS,
   branchPersonaName,
   branchResultSummary,
   buildBranchMessages,
@@ -493,7 +496,7 @@ const MINI_AGENT_SYSTEM =
   ' не вызывай инструменты листа и кода (code, html, css, part, add_frame и подобные).' +
   ' Зато у тебя есть компьютер пользователя и рабочие инструменты: computer — снимок экрана, мышь, клавиатура,' +
   ' быстрый запуск программ (launch: «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само),' +
-  ' поиск установленных программ (apps), список окон и терминал (exec); replay — реплеи, сохранённые сценарии типовых' +
+  ' поиск установленных программ (apps), список окон и терминал (exec); batch — несколько действий подряд одним вызовом (steps: launch, wait, click, type, key, exec, screenshot — выполнит по порядку и вернёт сводку и последний снимок); replay — реплеи, сохранённые сценарии типовых' +
   ' задач компьютера (список шагов; выполняются быстро без тебя, а итог сверяется по снимку экрана с целью реплея);' +
   ' GitHub — отдельного инструмента нет: работай через консоль (computer exec, dev exec или sandbox exec): токен GitHub владельца уже в переменных окружения GH_TOKEN и GITHUB_TOKEN,' +
   ' запросы к api.github.com — curl с заголовком Authorization: Bearer (в PowerShell $env:GH_TOKEN, в cmd %GH_TOKEN%), git clone/push по https://github.com/… авторизуются сами (заголовок уже настроен через GIT_CONFIG_*), установленный gh использует GH_TOKEN сам;' +
@@ -507,7 +510,7 @@ const MINI_AGENT_SYSTEM =
   ' planner — календарь и список дел пользователя (Настройки → Календарь и дела): сам записывай события и задачи, отмечай сделанное и смотри повестку;' +
   ' schedule — отложенные задания агента: по расписанию Project Tor запускает тебя с заданием (один раз, каждый день или с интервалом) и присылает итог пользователю;' +
   ' dev — файлы, поиск по коду, терминал и команды, тесты, git (включая clone репозитория в папку проекта), сборка; если в папке проекта на сервере уже есть файлы (клон, код), dev читает и пишет прямо по диску — это и есть проект, а не «Макет»;' +
-  ' browser — открыть сайт, консоль и логи страницы, ошибки JS, DOM, клики и eval; live — живые страницы;' +
+  ' browser — свой браузер в мини-чате: open откроет сайт в окне под перепиской, read (url) сразу вернёт текст страницы и ссылки, чтобы подтянуть информацию в контекст; ещё есть snapshot (кнопки и ссылки), eval (JS в странице), click, type, key, text, html, logs (консоль и ошибки), reload, pages; live — живые страницы;' +
   ' search — поиск по памяти, библиотеке, навыкам и проектам; web_search — быстрый поиск в интернете (факты, новости, сайты, статьи);' +
   ' read_page — прочитать найденную страницу целиком; weather — погода в городе на дни вперёд; notify — позвать пользователя звонком или уведомлением;' +
   ' show — показать пользователю отчёт, страницу, картинку или файл: действие page (html в content) открывает страницу, а window:true — снимок, картинку или файл в отдельном окне рядом с мини-чатом, его видно даже во время звонка; отчёты и собранные html-страницы показывай так, а не просто текстом;' +
@@ -524,6 +527,7 @@ const MINI_AGENT_SYSTEM =
   ' Когда спрашивают о свежих событиях, ценах, курсах, погоде или фактах, которых не знаешь наверняка, — сначала ищи' +
   ' (web_search / weather / read_page), а не отвечай по памяти. В ответе коротко ссылайся на источник: название и ссылка.' +
   ' Если поиск не дал результатов — честно скажи это и предложи другой запрос, не выдумывай ссылки и факты.' +
+  ' Несколько независимых вызовов (поиски, чтение страниц и файлов, проверки) делай одним вызовом batch: в calls перечисли инструменты с их args — ответы придут разом за один шаг.' +
   ' После каждого вызова инструмента проверяй его результат: если инструмент вернул ошибку или пустой ответ,' +
   ' не говори «готово», а честно скажи, что не вышло, и попробуй другой способ.';
 
@@ -548,6 +552,7 @@ const MINI_AGENT_TOOLS = new Set([
   'notify',
   'branch',
   'subagent',
+  'batch',
   'forum',
   'write_note',
   'list_notes'
@@ -589,7 +594,7 @@ export interface MiniAgentResult {
 const QUICK_OPEN_RE =
   /^(?:плиз\s+|пожалуйста\s+|may\s+)?(?:открой(?:те)?|открыть|запусти(?:те)?|запустить|включи(?:те)?|вруби|стартуй|open|start|launch|run)\s+(.+)$/i;
 const QUICK_OPEN_SKIP_RE =
-  /проект|доск|лист|холст|вкладк|форум|библиотек|хранилищ|настройк[иа] приложен|истори|сесси|мини-?чат|редактор|репл|сценар|github|гитхаб|\bissue|issues|репозитор|пулл|pull request|\bpr\b|коммит|хостинг|\bssh\b|sftp|cloudflare|клаудфлейр|телеграм|\btelegram\b|облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|песочниц|sandbox|календар|\bplanner\b|расписан|отложенн|напомин|\bschedule\b|список дел|сделать на завтра/i;
+  /проект|доск|лист|холст|вкладк|форум|библиотек|хранилищ|настройк[иа] приложен|истори|сесси|мини-?чат|редактор|репл|сценар|github|гитхаб|\bissue|issues|репозитор|пулл|pull request|\bpr\b|коммит|хостинг|\bssh\b|sftp|cloudflare|клаудфлейр|телеграм|\btelegram\b|облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|песочниц|sandbox|календар|\bplanner\b|расписан|отложенн|напомин|\bschedule\b|список дел|сделать на завтра|сайт|страниц|ссы\w*|https?:\/\/|\burl\b/i;
 
 function quickOpenTarget(text: string): string | null {
   const raw = String(text ?? '').trim();
@@ -636,15 +641,19 @@ export async function miniAgentReply(
   const multitask = hooks.multitask !== false;
   // Ветвление — как в основном чате: выключено в настройках → инструмента нет и подсказки нет.
   const branching: BranchingMode = hooks.branching ?? 'fanout';
-  const schemas = [
-    ...agentToolSchemas(multitask, branching !== 'off')
-      .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
-      .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46) : s)),
-    compactSchema(APP_TOOL_SCHEMA, 580, 68)
-  ];
+  const strict = strictBranching(branching, model, 0);
+  const schemas = withoutDirectResearch(
+    [
+      ...agentToolSchemas(multitask, branching !== 'off')
+        .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
+        .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46) : s)),
+      compactSchema(APP_TOOL_SCHEMA, 580, 68)
+    ],
+    strict
+  );
   // Подсказка о ветках добавляется только когда инструмент branch реально выдан —
   // системный префикс остаётся стабильным (кэш провайдера не сбрасывается).
-  const branchHint = branching !== 'off' ? BRANCH_ROLE_HINT : '';
+  const branchHint = branching !== 'off' ? BRANCH_ROLE_HINT + (strict ? STRICT_BRANCH_HINT : '') : '';
   const systemText = MINI_AGENT_SYSTEM + branchHint + (hooks.call ? callVoiceHint(true) : '');
   const res = await runAgent({
     messages: history,
@@ -697,7 +706,7 @@ async function runToolStep(
   persona: Persona,
   name: string,
   args: Record<string, unknown>,
-  opts: Pick<AgentRunOptions, 'model' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent' | 'runBranch'>,
+  opts: Pick<AgentRunOptions, 'model' | 'branching' | 'forkDepth' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent' | 'runBranch'>,
   steps: AgentStep[],
   autoLayout: boolean,
   stepArgs: Record<string, unknown> = args,
@@ -710,7 +719,8 @@ async function runToolStep(
       captureShot: opts.captureShot,
       onNotify: opts.onNotify ? (payload) => opts.onNotify!(persona.name, payload) : undefined,
       subagent: opts.runSubagent,
-      branch: opts.runBranch
+      branch: opts.runBranch,
+      noDirectResearch: strictBranching(opts.branching, opts.model, opts.forkDepth ?? 0)
     });
     const nextDoc = autoLayout ? applyAutoLayout(applied.doc) : applied.doc;
     const summary = capToolSummary(summaryText ?? applied.summary);
@@ -793,9 +803,12 @@ function makeBranchRunner(
       if (opts.signal.aborted) branchAbort.abort();
       else opts.signal.addEventListener('abort', () => branchAbort.abort(), { once: true });
     }
-    // Схемы ветки — те же, что у родителя: сабагент и (на последней глубине) ветки убираются.
+    // Схемы ветки: general получает почти всё, что у родителя (без сабагента, ветки — по глубине);
+    // research — только поиск и чтение, чтобы не платить за 20 схем инструментов в каждом запросе.
+    const research = spec.mode === 'research';
     const branchSchemas = schemas.filter((s) => {
       const n = fitToolName(s);
+      if (research) return FORK_RESEARCH_TOOLS.includes(n);
       if (n === 'subagent') return false;
       if (n === 'branch') return nextDepth < FORK_MAX_DEPTH;
       return true;
@@ -820,7 +833,7 @@ function makeBranchRunner(
       multitask: false,
       forkDepth: nextDepth,
       signal: branchAbort.signal,
-      windowTokens: FORK_CONTEXT_TOKENS,
+      windowTokens: research ? FORK_RESEARCH_CONTEXT_TOKENS : FORK_CONTEXT_TOKENS,
       systemOverride: branchSystem,
       schemasOverride: branchSchemas,
       onDelta: undefined,
@@ -851,7 +864,8 @@ function makeBranchRunner(
       stop: () => branchAbort.abort()
     });
     opts.onNotice?.(persona.name, agentName + ' взяла задачу: ' + spec.goal.replace(/\s+/g, ' ').slice(0, 140));
-    const branchMaxSteps = Number.isFinite(parentMaxSteps) ? Math.min(parentMaxSteps, spec.maxSteps) : spec.maxSteps;
+    const wantedSteps = research ? Math.min(spec.maxSteps, FORK_RESEARCH_MAX_STEPS) : spec.maxSteps;
+    const branchMaxSteps = Number.isFinite(parentMaxSteps) ? Math.min(parentMaxSteps, wantedSteps) : wantedSteps;
     let res: AgentRun | null = null;
     let errText = '';
     const runOnce = (): Promise<AgentRun> => runPersonaLadder(branchPersona, branchOpts, snapshot, branchMaxSteps, [], board);
@@ -1009,12 +1023,68 @@ async function collectScopePatch(before: Map<string, string>): Promise<BranchPat
   }
 }
 
+/** Инструменты поиска и чтения страниц: в строгом режиме доступны только ветке. */
+const DIRECT_RESEARCH_TOOLS = new Set(['web_search', 'read_page', 'weather']);
+
+/** Строгий режим ветки: основной агент (не ветка) сам не ищет — поиск только через branch. */
+function strictBranching(branching: BranchingMode | undefined, model: string, forkDepth = 0): boolean {
+  return (branching ?? 'fanout') === 'strict' && forkDepth === 0 && !isLocalModel(model);
+}
+
+/** Убирает прямые поисковые инструменты из набора основного агента в строгом режиме. */
+function withoutDirectResearch<T extends FitToolLike>(schemas: T[], strict: boolean): T[] {
+  return strict ? schemas.filter((s) => !DIRECT_RESEARCH_TOOLS.has(fitToolName(s))) : schemas;
+}
+
+/** Подсказка основному агенту в строгом режиме ветки. */
+const STRICT_BRANCH_HINT =
+  ' Строгий режим ветки: поиск и чтение страниц (web_search, read_page, weather) есть только у ветки branch (mode=research) — сам их не вызывай, любые факты проверяй через ветку и опирайся на её итог.';
+
 /** Веер: несколько исследовательских веток в одном шаге идут параллельно (не для локальной модели). */
 function canFanOutCalls(calls: { name: string; input?: unknown }[], model: string, branching?: BranchingMode): boolean {
-  if ((branching ?? 'fanout') !== 'fanout' || isLocalModel(model) || calls.length < 2) return false;
+  const b = branching ?? 'fanout';
+  if ((b !== 'fanout' && b !== 'strict') || isLocalModel(model) || calls.length < 2) return false;
   return calls.every(
     (c) => c.name === 'branch' && normalizeBranchSpec((c.input ?? {}) as Record<string, unknown>).mode === 'research'
   );
+}
+
+/**
+ * Инструменты только на чтение: доска, файлы и память от них не меняются,
+ * поэтому несколько таких вызовов из одного ответа модели идут параллельно.
+ */
+export const PARALLEL_READ_TOOLS: ReadonlySet<string> = new Set([
+  'search',
+  'web_search',
+  'read_page',
+  'weather',
+  'read_canvas',
+  'view_canvas',
+  'list_nodes',
+  'get_node',
+  'view_node',
+  'inspect_node',
+  'render_preview',
+  'inspect_layout',
+  'list_notes',
+  'list_skills',
+  'list_sheets'
+]);
+
+/**
+ * Батч: все вызовы одного шага можно исполнить разом — либо это веер research-веток,
+ * либо только читающие инструменты (их результаты не зависят друг от друга).
+ * Изменяющие инструменты (apply_ops, dev, computer, show…) идут строго по очереди:
+ * порядок правок и снимки экрана важны. Локальная модель — всегда по очереди.
+ */
+export function canBatchCalls(
+  calls: { name: string; input?: unknown }[],
+  model: string,
+  branching?: BranchingMode
+): boolean {
+  if (calls.length < 2 || isLocalModel(model)) return false;
+  if (canFanOutCalls(calls, model, branching)) return true;
+  return calls.every((c) => PARALLEL_READ_TOOLS.has(c.name));
 }
 
 /** Роль агента. */
@@ -1023,13 +1093,17 @@ const AGENT_ROLE =
   ' GitHub — без отдельного инструмента: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN, git по https://github.com/… авторизуется сам. Для проекта используй dev (папка проекта на сервере, dev git op=clone — взять репозиторий), для проверок вне проекта — sandbox, для команд на компьютере пользователя — computer exec (другую папку укажи в cwd).' +
   ' Облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV) — инструмент drive: список, скачивание, загрузка, папки, удаление, перемещение.' +
   ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
-  ' а повод сказать, что не вышло, и попробовать иначе.';
+  ' а повод сказать, что не вышло, и попробовать иначе.' +
+  ' Несколько независимых вызовов (поиски, чтение страниц и файлов, заметки) делай одним вызовом batch: в calls перечисли инструменты с их args — все ответы придут разом за один шаг.';
 
 /** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */
 const BRANCH_ROLE_HINT =
   ' Отдельную подзадачу (изучить, проверить, разобрать ошибку, собрать факты с источниками) уводи в ветку инструментом branch:' +
   ' она работает в своём малом окне по краткому брифу без копии переписки и возвращает только итог — твой контекст не раздувается.' +
-  ' Исследование собирай веером: несколько вызовов branch с mode=research в одном шаге (по одному вопросу на ветку) идут параллельно; важный вывод перепроверяй второй веткой с role «скептик».' +
+  ' Простой факт, один поиск или короткую проверку делай сам: ветка добавляет лишние запросы и окупается только на объёмной подзадаче (много шагов, большие выдачи) или когда независимых вопросов несколько.' +
+  ' Несколько небольших вопросов по одной теме собирай одной веткой mode=research (в goal перечисли все вопросы и попроси общий итог со ссылками) — это дешевле, чем ветка на каждый вопрос.' +
+  ' Поручив ветке работу, дождись её итога и не повторяй её поиски и чтение сам — опирайся на то, что она вернула.' +
+  ' Веер из нескольких branch в одном шаге — только для крупных независимых подзадач; важный вывод перепроверяй второй веткой с role «скептик».' +
   ' Ветки с правками файлов идут по очереди — задавай им scope, изменения вернутся коротким патчем.';
 
 /** Факты о среде: активный лист и инструменты, доступные в этом запросе. */
@@ -1058,19 +1132,38 @@ function historyQueryOf(messages: AgentMessage[]): string {
  * (сначала инструменты, потом система, потом переписка), и любая правка в начале
  * сбрасывает кэш для всей переписки.
  */
-function systemPromptFor(persona: Persona, doc: Document, toolNames: string[], prevReport = '', localHint = ''): string {
-  const branchHint = toolNames.includes('branch') ? BRANCH_ROLE_HINT : '';
+function systemPromptFor(persona: Persona, doc: Document, toolNames: string[], prevReport = '', localHint = '', strict = false): string {
+  const branchHint = toolNames.includes('branch') ? BRANCH_ROLE_HINT + (strict ? STRICT_BRANCH_HINT : '') : '';
   return AGENT_ROLE + branchHint + ' ' + persona.brief + envFacts(doc, toolNames) + LIVE_PAGE_HINT + prevReport + localHint + callHint();
 }
+
+/** Инструмент batch: несколько вызовов инструментов за один шаг, ответы — разом. */
+const BATCH_TOOL_SCHEMA: ToolSchema = {
+  name: 'batch',
+  description:
+    'Пакет вызовов: выполни несколько инструментов за один шаг и получи все ответы разом. ' +
+    'calls — JSON-массив {"tool":"web_search","args":{"query":"…"}}. Читающие идут параллельно, изменяющие — по очереди. ' +
+    'Не клади внутрь batch, branch, subagent, computer, replay, take_screenshot и show.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      calls: {
+        type: 'string',
+        description: 'JSON-массив вызовов: [{"tool":"web_search","args":{"query":"…"}},{"tool":"read_page","args":{"url":"…"}}]'
+      }
+    },
+    required: ['calls']
+  }
+};
 
 /** Инструмент ветки контекста: отдельная короткая сессия с брифом вместо копии переписки. */
 const BRANCH_TOOL_SCHEMA: ToolSchema = {
   name: 'branch',
   description:
-    'Ветка контекста: вынести отдельную подзадачу (изучить, проверить, собрать факты, разобрать ошибку) в новую короткую сессию. ' +
-    'Ветка получает твой системный промпт, инструменты и бриф (без копии переписки), работает в своём окне и возвращает только итог — твой контекст не растёт. ' +
+    'Ветка контекста: отдельная короткая сессия с твоим промптом, инструментами и брифом (без копии переписки), возвращает только итог — твой контекст не растёт. ' +
     'goal пиши самодостаточно: что сделать, где смотреть и что вернуть. ' +
-    'Несколько вызовов branch в одном шаге идут параллельно (веер) — для mode=research заводи по ветке на вопрос; важный факт перепроверяй веткой с role «скептик».',
+    'Несколько мелких вопросов собери одной веткой (mode=research, общий итог) — дешевле, чем по ветке на вопрос. ' +
+    'Веер из нескольких branch в одном шаге (параллельно) — только для крупных независимых подзадач; важный факт перепроверяй веткой с role «скептик».',
   input_schema: {
     type: 'object',
     properties: {
@@ -1107,10 +1200,10 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     ...toolSchemasCompact(160, 36),
     ...customSchemas().map((s) => compactSchema(s, 160, 36)),
     compactSchema(LIVE_TOOL_SCHEMA, 160, 36),
-    compactSchema(BROWSER_TOOL_SCHEMA, 160, 36),
+    compactSchema(BROWSER_TOOL_SCHEMA, 300, 36),
     compactSchema(KIT_TOOL_SCHEMA, 200, 26),
     compactSchema(DEV_TOOL_SCHEMA, 160, 36),
-    compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46),
+    compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46),
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
@@ -1121,6 +1214,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(WEB_SEARCH_TOOL_SCHEMA, 300, 44),
     compactSchema(WEATHER_TOOL_SCHEMA, 200, 36),
     ...(includeBranch ? [compactSchema(BRANCH_TOOL_SCHEMA, 460, 46)] : []),
+    compactSchema(BATCH_TOOL_SCHEMA, 420, 40),
     ...(includeSubagent ? [compactSchema(SUBAGENT_TOOL_SCHEMA, 200, 56)] : [])
   ];
 }
@@ -1131,7 +1225,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  */
 const AGENT_CORE_TOOLS = [
   'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify',
-  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent'
+  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'batch'
 ];
 
 /**
@@ -1270,21 +1364,23 @@ async function runOne(
     ? '\nВызов инструмента (JSON): {"tool":"имя","args":{...}} — можно блоком tool.'
     : '';
   const windowTokens = opts.windowTokens ?? CONTEXT_WINDOW_TOKENS;
-  const runSchemas =
+  const strict = strictBranching(opts.branching, opts.model, opts.forkDepth ?? 0);
+  const pickedSchemas =
     opts.schemasOverride ??
     pickAgentSchemas(
       agentToolSchemas(!opts.isSubagent && opts.multitask !== false, opts.branching !== 'off'),
       taskQuery,
       wantsBlockTools(doc, taskQuery)
     );
+  const runSchemas = withoutDirectResearch(pickedSchemas, strict);
   const toolNames = runSchemas.map((s) => fitToolName(s));
   // Система одна на весь чат и на все шаги запуска: префикс запроса кэшируется провайдером.
-  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames, prevReport, localHint);
+  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames, prevReport, localHint, strict);
   const convo: { role: string; content: string }[] = [
     { role: 'system', content: systemText },
     ...opts.messages.map((m) => ({ role: m.role, content: plainContent(m.content) }))
   ];
-  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => doc, runSchemas, maxSteps, board);
+  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => doc, pickedSchemas, maxSteps, board);
   const loopOpts: AgentRunOptions = { ...opts, runBranch };
 
   for (let step = 0; step < maxSteps; step++) {
@@ -1412,7 +1508,19 @@ async function runOne(
     }
 
     const results: string[] = [];
-    for (const call of calls) {
+    const canBatch =
+      calls.length > 1 && !isLocalModel(opts.model) && calls.every((c) => PARALLEL_READ_TOOLS.has(c.tool));
+    if (canBatch) {
+      // Читающие инструменты одного шага идут разом, ответы собираем в порядке вызовов.
+      const runs = await Promise.all(
+        calls.map((call) => runToolStep(board, doc, persona, call.tool, call.args, loopOpts, steps, !!board, call.args))
+      );
+      for (let i = 0; i < calls.length; i++) {
+        doc = runs[i].doc;
+        results.push(calls[i].tool + ' → ' + runs[i].summary);
+      }
+    }
+    for (const call of canBatch ? [] : calls) {
       const withAgent =
         call.tool === 'write_note' && !call.args.agent
           ? { ...call, args: { agent: persona.name, ...call.args } }
@@ -1461,6 +1569,8 @@ interface ShowHooks {
   onNotify?: (payload: AgentNotifyPayload) => void;
   subagent?: AgentRunOptions['runSubagent'];
   branch?: AgentRunOptions['runBranch'];
+  /** Строгий режим ветки: поиск и чтение страниц основному агенту недоступны. */
+  noDirectResearch?: boolean;
 }
 
 /**
@@ -1569,6 +1679,104 @@ async function runShowAction(
   return { summary: 'Неизвестное действие show: ' + action + '. Доступно: screenshot, image, file, export, page.' };
 }
 
+/** Что нельзя класть внутрь batch (и почему). */
+const BATCH_FORBIDDEN: Record<string, string> = {
+  batch: 'вложенный batch не нужен — перечисли инструменты прямо в calls',
+  branch: 'ветки вызывай обычными вызовами в одном ответе (веер идёт параллельно)',
+  subagent: 'сабагента вызывай отдельным вызовом',
+  computer: 'экран и мышь в пакете не вернут картинку — вызывай computer отдельно',
+  replay: 'реплей в пакете не вернёт снимок — вызывай replay отдельно',
+  take_screenshot: 'снимок листа в пакете не вернётся картинкой — вызывай take_screenshot отдельно',
+  show: 'показ карточки или файла — отдельным вызовом show'
+};
+
+/**
+ * Инструмент batch: несколько вызовов за один шаг.
+ * Читающие инструменты (поиск, чтение страниц, холст, заметки) идут параллельно,
+ * изменяющие — строго по очереди с передачей доски. Ответы возвращаются одним текстом
+ * в порядке вызовов: модель читает вывод всех инструментов разом за один шаг.
+ */
+async function runBatchCalls(
+  base: Document,
+  input: Record<string, unknown>,
+  persona: Persona,
+  model: string,
+  hooks?: ShowHooks
+): Promise<{ doc: Document; summary: string }> {
+  let raw: unknown = input?.calls ?? input?.steps ?? input?.tools;
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      raw = null;
+    }
+  }
+  const hint =
+    'batch: нужен JSON-массив calls вида [{"tool":"web_search","args":{"query":"…"}},{"tool":"read_page","args":{"url":"…"}}].';
+  if (!Array.isArray(raw) || !raw.length) return { doc: base, summary: hint };
+  const list = raw.slice(0, 12).map((x) => {
+    const o = (x && typeof x === 'object' ? x : {}) as Record<string, unknown>;
+    const tool = String(o.tool ?? o.name ?? '').trim();
+    let args: Record<string, unknown> = {};
+    const a = o.args ?? o.input ?? {};
+    if (typeof a === 'string') {
+      try {
+        args = (JSON.parse(a) as Record<string, unknown>) ?? {};
+      } catch {
+        args = {};
+      }
+    } else if (a && typeof a === 'object') args = a as Record<string, unknown>;
+    return { tool, args };
+  });
+  const known = new Set(agentToolSchemas(true, true).map((s) => fitToolName(s)));
+  const lines: string[] = [];
+  let doc = base;
+  let i = 0;
+  while (i < list.length) {
+    const call = list[i];
+    // Читающие вызовы подряд — параллельно, изменяющие — по очереди.
+    if (PARALLEL_READ_TOOLS.has(call.tool)) {
+      let j = i;
+      while (j < list.length && PARALLEL_READ_TOOLS.has(list[j].tool)) j++;
+      const group = list.slice(i, j);
+      const runs = await Promise.all(
+        group.map((g) => applyCall(doc, g.tool, g.args, persona, model, undefined, hooks).catch(
+          (err: unknown) => ({ doc, summary: 'Ошибка: ' + ((err as Error)?.message ?? 'неизвестно') })
+        ))
+      );
+      for (let k = 0; k < group.length; k++) {
+        doc = runs[k].doc;
+        lines.push(group[k].tool + ' → ' + runs[k].summary);
+      }
+      i = j;
+      continue;
+    }
+    if (!call.tool || !known.has(call.tool)) {
+      lines.push('(пропущено) → неизвестный инструмент «' + call.tool + '». Имя бери из списка доступных инструментов.');
+      i++;
+      continue;
+    }
+    if (BATCH_FORBIDDEN[call.tool]) {
+      lines.push(call.tool + ' → не выполняется в batch: ' + BATCH_FORBIDDEN[call.tool] + '.');
+      i++;
+      continue;
+    }
+    try {
+      const r = await applyCall(doc, call.tool, call.args, persona, model, undefined, hooks);
+      doc = r.doc;
+      lines.push(call.tool + ' → ' + r.summary);
+    } catch (err) {
+      lines.push(call.tool + ' → Ошибка: ' + ((err as Error)?.message ?? 'неизвестно'));
+    }
+    i++;
+  }
+  if (raw.length > 12) lines.push('… ещё ' + (raw.length - 12) + ' вызовов не выполнено: в пакете максимум 12.');
+  return {
+    doc,
+    summary: 'Пакет из ' + list.length + ' вызовов выполнен за один шаг:' + (lines.length ? '\n' + lines.map((l, n) => n + 1 + ') ' + l).join('\n') : '')
+  };
+}
+
 /** Применяет вызов инструмента: обычные операции, картинки и код. */
 async function applyCall(
   doc: Document,
@@ -1582,6 +1790,14 @@ async function applyCall(
   // Считаем каждый вызов инструмента агента — для сводки на главной.
   trackToolUse(name);
   const base = getDoc ? getDoc() : doc;
+  // Строгий режим ветки: поиск и чтение страниц — только через ветку.
+  if (hooks?.noDirectResearch && DIRECT_RESEARCH_TOOLS.has(name)) {
+    return {
+      doc: base,
+      summary:
+        'Строгий режим ветки: сам поиск и чтение страниц не делай — поручи вопрос ветке branch (mode=research, вопросы в goal) и опирайся на её итог.'
+    };
+  }
   // Ветка контекста: отдельная короткая сессия с брифом — переписка родителя не копируется.
   if (name === 'branch') {
     if (!hooks?.branch) return { doc: base, summary: 'Ветки недоступны в этом режиме: продолжай сам.' };
@@ -1597,6 +1813,10 @@ async function applyCall(
     }
     const out = await hooks.subagent(task.slice(0, 6000), String(input?.role ?? '').slice(0, 80));
     return { doc: out.doc ?? base, summary: out.summary };
+  }
+  // Пакет вызовов: несколько инструментов за один шаг, ответы — одним сообщением.
+  if (name === 'batch') {
+    return runBatchCalls(base, input ?? {}, persona, model, hooks);
   }
   // Свой инструмент движка: агент дописал его сам — выполняем его шаги.
   const custom = findCustomTool(name);
@@ -1632,6 +1852,26 @@ async function applyCall(
         mode: input?.mode === 'direct' ? 'direct' : 'proxy'
       });
       return { doc: base, summary: res.summary };
+    }
+    if (act === 'read') {
+      // Открыть сайт (если дан url) и сразу вернуть текст страницы и ссылки: агент
+      // забирает информацию в контекст одним вызовом, без отдельных text/eval.
+      const url = String(input?.url ?? '').trim();
+      let opened = '';
+      if (url) {
+        const res = await openSite(url, { mode: input?.mode === 'direct' ? 'direct' : 'proxy' });
+        opened = res.summary.split(' Дальше по нему:')[0] + '\n';
+      }
+      const sel = input?.selector ? String(input.selector) : '';
+      const txt = await runBrowserAction('text', { ...(input ?? {}), action: 'text', selector: sel });
+      const links = await runBrowserAction('eval', {
+        ...(input ?? {}),
+        action: 'eval',
+        code: "Array.from(document.querySelectorAll('a[href]')).slice(0,40).map(a => ((a.innerText||'').trim().replace(/\\s+/g,' ').slice(0,80) || 'ссылка') + ' — ' + a.href).join('\\n')"
+      });
+      const linkBlock = links.startsWith('Результат: ') ? links.slice('Результат: '.length) : links;
+      const out = opened + txt + (linkBlock && !/^undefined$/i.test(linkBlock.trim()) ? '\nСсылки на странице:\n' + linkBlock.slice(0, 1800) : '');
+      return { doc: base, summary: out.slice(0, Math.max(1500, Math.min(9000, Number(input?.limit) * 10 || 7000))) };
     }
     const summary = await runBrowserAction(act, input ?? {});
     return { doc: base, summary };
@@ -2065,12 +2305,13 @@ async function runOneNative(
     : '';
 
   // Схемы фиксируем на весь запрос и на весь чат: стабильный префикс инструментов кэшируется провайдером.
-  const runSchemas =
-    opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const strict = strictBranching(opts.branching, opts.model, opts.forkDepth ?? 0);
+  const pickedSchemas = opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const runSchemas = withoutDirectResearch(pickedSchemas, strict);
   const toolNames = runSchemas.map((s) => fitToolName(s));
   // Система одна на весь чат и на все шаги запуска; лист берём стартовый, чтобы смена режима
   // листа посреди задачи не переписывала начало запроса.
-  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames, prevReport);
+  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames, prevReport, '', strict);
   const windowTokens = opts.windowTokens ?? CONTEXT_WINDOW_TOKENS;
 
   const messages: { role: string; content: string | AnthropicBlock[] }[] = [
@@ -2129,7 +2370,7 @@ async function runOneNative(
             (report ? report.slice(0, 4000) : '(без текста — смотри правки на доске)')
         };
       };
-  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), runSchemas, maxSteps, board);
+  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), pickedSchemas, maxSteps, board);
   const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch };
   const checkpointSummarize = checkpointSummarizer(opts);
 
@@ -2255,8 +2496,8 @@ async function runOneNative(
 
     const results: AnthropicBlock[] = [];
     let shot: string | null = null;
-    if (canFanOutCalls(calls, opts.model, opts.branching)) {
-      // Веер research-веток: все идут разом, результаты возвращаются в порядке вызовов.
+    if (canBatchCalls(calls, opts.model, opts.branching)) {
+      // Батч: веер research-веток или читающие инструменты — все идут разом, результаты в порядке вызовов.
       const runs = await Promise.all(
         calls.map((call) => runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true))
       );
@@ -2355,10 +2596,12 @@ async function runOneNativeOpenAI(
   const taskQuery = historyQueryOf(opts.messages);
 
   // Набор схем фиксируем на весь чат — стабильный префикс кэшируется провайдером.
-  const runSchemasA = opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const strict = strictBranching(opts.branching, opts.model, opts.forkDepth ?? 0);
+  const pickedSchemasA = opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const runSchemasA = withoutDirectResearch(pickedSchemasA, strict);
   const runTools = runSchemasA.map(toOpenAITool);
   const toolNames = runTools.map((s) => fitToolName(s));
-  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames);
+  const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames, '', '', strict);
   const windowTokens = opts.windowTokens ?? CONTEXT_WINDOW_TOKENS;
 
   // Anthropic-блоки картинок переводим в OpenAI-формат (image_url).
@@ -2439,7 +2682,7 @@ async function runOneNativeOpenAI(
             (report ? report.slice(0, 4000) : '(без текста — смотри правки на доске)')
         };
       };
-  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), runSchemasA, maxSteps, board);
+  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), pickedSchemasA, maxSteps, board);
   const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch };
   const checkpointSummarize = checkpointSummarizer(opts);
 
@@ -2596,8 +2839,8 @@ async function runOneNativeOpenAI(
     }));
     messages.push({ role: 'assistant', content: reply.text || null, tool_calls: callBlocks });
     let shot: string | null = null;
-    if (canFanOutCalls(calls, opts.model, opts.branching)) {
-      // Веер research-веток: все идут разом, результаты возвращаются в порядке вызовов.
+    if (canBatchCalls(calls, opts.model, opts.branching)) {
+      // Батч: веер research-веток или читающие инструменты — все идут разом, результаты в порядке вызовов.
       const runs = await Promise.all(
         calls.map((call) => runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true))
       );

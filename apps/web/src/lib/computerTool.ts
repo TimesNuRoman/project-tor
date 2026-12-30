@@ -12,16 +12,17 @@ import { digestConsoleSummary } from './consoleLog';
 export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
   name: 'computer',
   description:
-    'Компьютер пользователя, быстрые действия. launch — мгновенно открыть программу, сайт или файл по обычному названию: app «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само; ' +
-    'args — аргументы программы; apps — найти установленные программы по слову (q) и посмотреть, что есть; ' +
-    'screenshot — снимок экрана (x, y для click/move бери в пикселях снимка); click/move/scroll/type/key — мышь и клавиатура (key: "ctrl+c", "enter"); ' +
-    'windows — открытые окна; exec — команда в терминале (cmd; если команда начинается с powershell -Command, скрипт выполняется напрямую — кавычки можно писать как "…" или \"…\"). steps — несколько действий ввода подряд одним вызовом; exec выполняется в домашней папке компьютера (другую укажи в cwd — папка всегда видна в ответе), длинные команды и многострочный ввод поддерживаются.',
+    'Компьютер пользователя. batch — несколько действий подряд одним вызовом: steps: [{action:"launch",app:"…"},{action:"wait",ms:800},{action:"click",x,y},{action:"type",text:"…"},{action:"key",key:"enter"},{action:"screenshot"}] — выполнит по порядку и вернёт сводку и последний снимок; ' +
+    'launch — открыть программу, сайт или файл по названию («хром», «телеграм», «калькулятор», «ютуб», путь, ссылка); ' +
+    'args — аргументы программы; apps — найти программы по слову (q); screenshot — снимок экрана; ' +
+    'click/move/scroll/type/key — мышь и клавиатура (key: "ctrl+c", "enter"); wait (ms) — пауза; ' +
+    'windows — окна; exec — команда в терминале (cmd, cwd — папка, по умолчанию домашняя); steps — только ввод подряд.',
   input_schema: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        description: 'launch | apps | screenshot | click | move | scroll | type | key | steps | windows | exec'
+        description: 'launch | batch | wait | apps | screenshot | click | move | scroll | type | key | steps | windows | exec'
       },
       x: { type: 'number', description: 'Координата X по снимку экрана' },
       y: { type: 'number', description: 'Координата Y по снимку экрана' },
@@ -39,9 +40,10 @@ export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
       timeoutMs: { type: 'number', description: 'Лимит времени, мс (exec)' },
       steps: {
         type: 'array',
-        description: 'Действия ввода подряд: [{action:"click",x,y}]',
+        description: 'Действия подряд: [{action:"click",x,y}]',
         items: { type: 'object' }
-      }
+      },
+      ms: { type: 'number', description: 'Пауза для wait, мс' }
     },
     required: ['action']
   }
@@ -191,6 +193,49 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
       if (!r.ok) return { summary: 'Компьютер не выполнил действие: ' + String(r.error ?? 'ошибка') };
       return { summary: 'Готово: ' + stepText(step) + '.' };
     }
+    if (action === 'wait' || action === 'sleep' || action === 'pause') {
+      const ms = Math.max(0, Math.min(15000, Number(input.ms ?? input.timeoutMs ?? input.amount) || 500));
+      await new Promise((resolve) => setTimeout(resolve, ms));
+      return { summary: 'Подождал ' + ms + ' мс.' };
+    }
+    if (action === 'batch' || action === 'actions' || action === 'sequence' || action === 'multi') {
+      const raw = Array.isArray(input.steps)
+        ? (input.steps as unknown[])
+        : Array.isArray(input.actions)
+          ? (input.actions as unknown[])
+          : [];
+      if (!raw.length) {
+        return {
+          summary:
+            'В batch нет действий: передай steps — массив вида [{action:"launch",app:"…"},{action:"wait",ms:800},{action:"click",x,y},{action:"type",text:"…"},{action:"key",key:"enter"},{action:"screenshot"}].'
+        };
+      }
+      const parts: string[] = [];
+      let image: string | undefined;
+      let okCount = 0;
+      const limit = Math.min(raw.length, 20);
+      for (let i = 0; i < limit; i++) {
+        const a = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
+        const sub = normAct(String(a.action ?? a.type ?? ''));
+        if (sub === 'batch' || sub === 'actions' || sub === 'sequence' || sub === 'multi') {
+          parts.push(i + 1 + ') batch → вложенный batch пропущен');
+          continue;
+        }
+        const r = await runComputerAction(a, hooks);
+        const line = r.summary.replace(/\s+/g, ' ').trim();
+        parts.push(i + 1 + ') ' + (line.length > 200 ? line.slice(0, 200) + '…' : line));
+        if (r.image) image = r.image;
+        const stop = /не на связи|Компьютер не ответил|не выполнил|Не удалось запустить|Снимок экрана не получился/i.test(r.summary);
+        if (stop) break;
+        okCount++;
+      }
+      const tail = raw.length > 20 ? ' Выполнены первые 20 из ' + raw.length + '.' : '';
+      const pic = image ? ' Последний снимок экрана приложен.' : '';
+      return {
+        summary: 'Пакет computer: выполнено действий ' + okCount + ' из ' + Math.min(raw.length, 20) + ':' + tail + pic + '\n' + parts.join('\n'),
+        ...(image ? { image } : {})
+      };
+    }
     if (action === 'steps') {
       const raw = Array.isArray(input.steps) ? (input.steps as Record<string, unknown>[]) : [];
       const steps: Record<string, unknown>[] = [];
@@ -274,7 +319,7 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
       summary:
         'Неизвестное действие computer: ' +
         action +
-        '. Доступно: launch, apps, screenshot, click, move, scroll, type, key, steps, windows, exec.'
+        '. Доступно: launch, batch, wait, apps, screenshot, click, move, scroll, type, key, steps, windows, exec.'
     };
   } catch (e) {
     const msg = String((e as Error)?.message ?? e);

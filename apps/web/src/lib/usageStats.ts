@@ -102,6 +102,7 @@ const TOOL_LABELS: Record<string, string> = {
   memory: 'Память',
   search: 'Поиск',
   web_search: 'Веб-поиск',
+  batch: 'Пакет вызовов',
   computer: 'Компьютер',
   replay: 'Реплеи',
   github: 'GitHub',
