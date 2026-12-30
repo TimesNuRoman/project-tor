@@ -300,8 +300,9 @@ export function liveDevDigest(): string {
 export const BROWSER_TOOL_SCHEMA = {
   name: 'browser',
   description:
-    'Дев-инструменты живой страницы и встроенного браузера в чате: открыть чужой сайт по ссылке, консоль и ошибки JS, выполнить JS, клик, ввод, клавиши, чтение DOM, снимок интерактивных элементов, перезапуск. ' +
-    'Действия: open (url — открыть сайт в окне браузера в чате; mode=proxy по умолчанию — через прокси, с консолью и командами; mode=direct — оригинал напрямую без дев-инструментов), ' +
+    'Браузер в чате и дев-инструменты страницы: open (открыть сайт в окне браузера под перепиской), read (открыть url и сразу вернуть текст страницы и ссылки — забрать информацию в контекст), text, html, snapshot, eval, click, logs. ' +
+    'Действия: open (url; mode=proxy по умолчанию — через прокси, с консолью и командами; mode=direct — оригинал без дев-инструментов), ' +
+    'read (url? selector? limit? — открыть и вернуть текст и ссылки), ' +
     'logs (вывод консоли и ошибки), eval (code — JS-выражение, вернёт значение; можно менять DOM/состояние), click (selector или text — надпись на кнопке/ссылке; переход по ссылке откроется в том же окне), ' +
     'clickAt (x, y), type (selector, value), key (key), text (selector?), html (selector?), snapshot (кнопки/поля/ссылки с координатами), reload, pages (какие страницы открыты), clear, wait (ms). ' +
     'target — часть названия/ключа страницы, если открыто несколько.',
@@ -310,9 +311,9 @@ export const BROWSER_TOOL_SCHEMA = {
     properties: {
       action: {
         type: 'string',
-        enum: ['open', 'logs', 'eval', 'click', 'clickAt', 'type', 'key', 'text', 'html', 'snapshot', 'reload', 'pages', 'clear', 'wait']
+        enum: ['open', 'read', 'logs', 'eval', 'click', 'clickAt', 'type', 'key', 'text', 'html', 'snapshot', 'reload', 'pages', 'clear', 'wait']
       },
-      url: { type: 'string', description: 'Адрес сайта для open' },
+      url: { type: 'string', description: 'Адрес сайта для open и read' },
       mode: { type: 'string', enum: ['proxy', 'direct'], description: 'Режим open: proxy (по умолчанию) или direct (оригинал)' },
       selector: { type: 'string', description: 'CSS-селектор элемента' },
       text: { type: 'string', description: 'Надпись на кнопке/ссылке для click' },
@@ -417,5 +418,5 @@ export async function runBrowserAction(action: string, input: Record<string, unk
     const r = await sendLiveCommand(rec.key, 'wait', { ms }, ms + 1500);
     return r.ok ? 'Подождали ' + ms + ' мс.' : 'Пауза не удалась: ' + (r.error || '');
   }
-  return 'Неизвестное действие browser: ' + act + '. Доступно: open, logs, eval, click, clickAt, type, key, text, html, snapshot, reload, pages, clear, wait.';
+  return 'Неизвестное действие browser: ' + act + '. Доступно: open, read, logs, eval, click, clickAt, type, key, text, html, snapshot, reload, pages, clear, wait.';
 }
