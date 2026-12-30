@@ -94,6 +94,14 @@ const P: Record<string, ReactNode> = {
       <path d="M4.6 16.4L12 20.3l7.4-3.9" stroke={ACCENT} />
     </>
   ),
+  map: (
+    <>
+      <path d="M3.6 6.6l5.2-2.2 6.4 2.2 5.2-2.2v13l-5.2 2.2-6.4-2.2-5.2 2.2z" />
+      <path d="M8.8 4.4v13" />
+      <path d="M15.2 6.6v13" />
+      <circle cx="12" cy="11.2" r="1.7" fill={ACCENT} stroke="none" />
+    </>
+  ),
   aim: (
     <>
       <circle cx="12" cy="12" r="7.8" />

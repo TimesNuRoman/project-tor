@@ -3,6 +3,7 @@ import Icon from './Icon';
 export type NavKey =
   | 'home'
   | 'projects'
+  | 'map'
   | 'storage'
   | 'vmemory'
   | 'forum'
@@ -14,6 +15,7 @@ interface Props {
   current: NavKey;
   onHome: () => void;
   onProjects: () => void;
+  onMap?: () => void;
   onStorage: () => void;
   onVmemory?: () => void;
   onForum: () => void;
@@ -25,6 +27,7 @@ interface Props {
 const ITEMS: { key: NavKey; label: string; icon: string }[] = [
   { key: 'home', label: 'Главная', icon: 'grid' },
   { key: 'projects', label: 'Проекты', icon: 'layers' },
+  { key: 'map', label: 'Карта', icon: 'map' },
   { key: 'storage', label: 'Хранилище', icon: 'folder' },
   { key: 'vmemory', label: 'vMemory', icon: 'sparkles' },
   { key: 'forum', label: 'Форум', icon: 'chat' },
@@ -42,6 +45,7 @@ export default function AppNav({
   current,
   onHome,
   onProjects,
+  onMap,
   onStorage,
   onVmemory,
   onForum,
@@ -52,6 +56,7 @@ export default function AppNav({
   const go: Record<NavKey, () => void> = {
     home: onHome,
     projects: onProjects,
+    map: onMap ?? (() => { location.hash = '#/app/map'; }),
     storage: onStorage,
     // если экран не передал свой обработчик, переходим по хешу — App слушает hashchange
     vmemory: onVmemory ?? (() => { location.hash = '#/app/vmemory'; }),

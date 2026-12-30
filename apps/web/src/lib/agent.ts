@@ -66,6 +66,7 @@ import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
 import { BUG_TOOL_SCHEMA, runBugAction } from './bugTool';
 import { VMEMORY_TOOL_SCHEMA, recordVmStep, runVmAction } from './vmemory';
+import { PROJECTMAP_TOOL_SCHEMA, runMapAction } from './projectMap';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
@@ -1326,6 +1327,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(BUG_TOOL_SCHEMA, 460, 40),
     compactSchema(VMEMORY_TOOL_SCHEMA, 460, 46),
+    compactSchema(PROJECTMAP_TOOL_SCHEMA, 460, 46),
     compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
@@ -1346,7 +1348,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  * полный список из 80+ инструментов занимает ~14 тыс. токенов на каждом шаге.
  */
 const AGENT_CORE_TOOLS = [
-  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport', 'vmemory',
+  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport', 'vmemory', 'projectmap',
   'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'worker', 'batch'
 ];
 
@@ -1370,6 +1372,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/блок|кит|kit|компонент|фрейм|секци|лендинг|подвал|баннер|карточк|галере|отзыв|тариф|меню|навбар|форм|график|таблиц|видео|3d|ar\b|шейдер|прокрутк|hero|navbar|footer|шапк|хедер|кнопк|попап|модал|слайдер|карусел|аккордеон|щит/i, ['kit', 'add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
   [/жив(ая|ую|ый|ое|ые|ой)|страниц|сайт|демо|прототип|мини-?прилож|калькулятор|игр|html/i, ['live']],
   [/\bdev\b|файл|репозитор|сервер|тест|git|сборк|запуст|деплой|npm|терминал|разработк/i, ['dev']],
+  [/карт[аеыу]?\s*проект|карта файл|роудмап|roadmap|структур[аы]? проект|однострочн|что за файл|опиши файл|projectmap/i, ['projectmap']],
   [/скриншот|снимок экрана|экран|клик|мышк|мышь|блокнот|калькулятор|проводник|рабочий стол|курсор/i, ['computer']],
   [/открой|открыть|запусти|запустить|включи|приложени|программу|ярлык|exe\b|браузер|ютуб|youtube|телеграм/i, ['computer']],
   [/репл|сценар|макрос|однотипн|повторя|каждый (день|раз|утро|вечер)|автоматиз|запомни как/i, ['replay', 'computer']],
@@ -2027,6 +2030,11 @@ async function applyCallRaw(
   // Баг-репорт самого Project Tor в GitHub issues (Интеграции → GitHub).
   if (name === 'bugreport') {
     const summary = await runBugAction(String(input?.action ?? 'report'), input ?? {});
+    return { doc: base, summary };
+  }
+  // Карта проекта: файлы и папки открытого проекта с однострочными описаниями.
+  if (name === 'projectmap') {
+    const summary = await runMapAction(String(input?.action ?? 'show'), input ?? {});
     return { doc: base, summary };
   }
   // Виртуальная память приложения: поиск по прошлым перепискам, знаниям, заметкам и проектам.

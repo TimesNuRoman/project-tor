@@ -32,6 +32,14 @@ export const VM_MANUALS: VmManual[] = [
       'Длинный вывод команд (exec/test/логи процессов) в контекст целиком не идёт: начало, ошибки и конец + полный лог в .panel/logs/ (дочитать: dev read; в песочнице — sandbox read).'
   },
   {
+    id: 'manual-projectmap',
+    title: 'Карта проекта с однострочными описаниями (projectmap)',
+    tags: ['карта', 'карта проекта', 'projectmap', 'файлы', 'описание', 'структура', 'роудмап', 'roadmap'],
+    text:
+      'projectmap — карта проекта: файлы и папки открытого проекта с однострочным описанием каждого (что это за файл). action: show (query, prefix, limit) — показать карту или её часть; search (query) — быстрый поиск по путям и описаниям; set (path, desc) — записать или поправить описание; remove (path) — убрать запись; sync — пересобрать по файлам, сохранив описания; stats — покрытие. ' +
+      'Карта собирается сама по файлам при первом открытии вкладки «Карта» (#/app/map), новые файлы получают черновое описание по имени и расширению. Когда нужно понять, где что лежит, или найти файл по смыслу — сначала projectmap search/show, потом читай файл через dev read. Описания правятся и во вкладке «Карта». dev map — другое: это карта импортов и экспортов кода.'
+  },
+  {
     id: 'manual-web',
     title: 'Интернет: поиск, чтение страниц, погода',
     tags: ['интернет', 'поиск', 'web_search', 'read_page', 'погода', 'weather', 'новости', 'курс'],
@@ -76,7 +84,7 @@ export const VM_MANUALS: VmManual[] = [
     tags: ['показать', 'show', 'уведомление', 'notify', 'звонок', 'app', 'приложение', 'настройки', 'раздел'],
     text:
       'show — показать пользователю отчёт, страницу, картинку или файл: action page (html в content) открывает страницу, window:true — снимок/картинку/файл в отдельном окне рядом с мини-чатом (видно даже во время звонка); отчёты и собранные html-страницы показывай так, а не просто текстом. notify — позвать пользователя звонком или уведомлением. ' +
-      'app — само приложение Project Tor через ядро: screen (экран и кнопки), click, fill, nav (home | projects | editor | settings | storage | forum | library | notes | brand | icons | dev), projects (list, current, get, open, create, rename, duplicate, delete). Открыть/создать/переименовать проект, перейти в раздел или нажать кнопку в самом приложении — делай app, а не компьютером.'
+      'app — само приложение Project Tor через ядро: screen (экран и кнопки), click, fill, nav (home | projects | map | editor | settings | storage | forum | library | notes | brand | icons | dev), projects (list, current, get, open, create, rename, duplicate, delete). Открыть/создать/переименовать проект, перейти в раздел или нажать кнопку в самом приложении — делай app, а не компьютером.'
   },
   {
     id: 'manual-canvas',
