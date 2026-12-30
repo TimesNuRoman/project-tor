@@ -115,6 +115,63 @@ ok('старый формат → один аккаунт default', st.accounts.
 a = await tg.runTelegramAction({ action: 'chats', limit: 2 });
 ok('старый формат работает в действиях', a.ok && a.chats.length > 0, a);
 
+// 9. входящие сообщения и уведомления
+process.env.PANEL_TELEGRAM_FAKE = '1';
+let poll = await tg.pollTelegramInbox(undefined, 0);
+ok('первый опрос без after — только запоминает позицию', poll.ok && poll.events.length === 0, poll);
+ok('по умолчанию уведомления включены, автоответ выключен', poll.notify === true && poll.autoReply === false, poll);
+const baseCursor = poll.cursor;
+
+a = await tg.runTelegramAction({ action: 'test_incoming', text: 'Привет от Анны', chat: '777' });
+ok('test_incoming кладёт входящее в очередь', a.ok && a.queued >= 1, a);
+
+poll = await tg.pollTelegramInbox(baseCursor, 0);
+ok('опрос отдаёт входящее после курсора', poll.events.length === 1 && poll.events[0].text === 'Привет от Анны' && poll.events[0].chatTitle === 'Анна', poll.events);
+ok('курсор сдвинулся', poll.cursor > baseCursor, poll.cursor);
+poll = await tg.pollTelegramInbox(poll.cursor, 0);
+ok('то же сообщение не приходит повторно', poll.events.length === 0, poll.events);
+
+const dup = await tg.runTelegramAction({ action: 'test_incoming', text: 'Привет от Анны', chat: '777', messageId: a.messageId });
+const afterDup = await tg.pollTelegramInbox(baseCursor, 0);
+ok('дубль по тому же id не добавляется', dup.ok && afterDup.events.filter((e) => e.messageId === a.messageId).length === 1, afterDup.events);
+
+const chan = await tg.runTelegramAction({ action: 'test_incoming', text: 'Новость канала', chat: '-100123', chatType: 'channel', from: 'Канал', title: 'Новости' });
+const afterChan = await tg.pollTelegramInbox(baseCursor, 0);
+ok('сообщения каналов не попадают в уведомления', chan.ok && !afterChan.events.some((e) => e.chatId === '-100123'), afterChan.events);
+
+// long-poll просыпается от нового сообщения
+let lateCursor = afterChan.cursor;
+const waiting = tg.pollTelegramInbox(lateCursor, 3000);
+setTimeout(() => void tg.runTelegramAction({ action: 'test_incoming', text: 'Ответь пожалуйста', chat: '888', messageId: 999111 }), 60);
+const woken = await waiting;
+ok('long-poll дождался нового входящего', woken.events.length === 1 && woken.events[0].text === 'Ответь пожалуйста', woken.events);
+
+// действие агента inbox
+a = await tg.runTelegramAction({ action: 'inbox', since: 0, limit: 50 });
+ok('действие inbox отдаёт список', a.ok && a.events.length >= 2 && typeof a.cursor === 'number', a);
+
+// выключение уведомлений
+st = tg.setTelegramWatch({ notify: false });
+ok('notify=false сохраняется в статусе', st.notify === false, st);
+await tg.runTelegramAction({ action: 'test_incoming', text: 'Тишина', chat: '999', messageId: 555111 });
+let muted = await tg.pollTelegramInbox(woken.cursor, 0);
+ok('при выключенных уведомлениях новые не копятся', muted.events.length === 0 && muted.notify === false, muted);
+st = tg.setTelegramWatch({ notify: true });
+ok('уведомления снова включены', st.notify === true, st);
+
+// автоответ
+st = tg.setTelegramWatch({ autoReply: true });
+ok('autoReply включается', st.autoReply === true, st);
+await tg.runTelegramAction({ action: 'test_incoming', text: 'Нужен автоответ', chat: '1000', messageId: 555222 });
+muted = await tg.pollTelegramInbox(woken.cursor, 0);
+ok('при включённом автоответе входящие снова приходят', muted.events.some((e) => e.messageId === 555222) && muted.autoReply === true, muted);
+st = tg.setTelegramWatch({ autoReply: false });
+ok('autoReply выключается', st.autoReply === false, st);
+
+// смена курса после перезапуска сервера (курсор больше текущего)
+poll = await tg.pollTelegramInbox(999999, 0);
+ok('после перезапуска (курсор больше текущего) отдаёт то, что есть', poll.ok && poll.events.length > 0, poll);
+
 console.log(results.join('\n'));
 const bad = results.filter((x) => x.startsWith('✗')).length;
 console.log('\n' + (bad ? 'ПРОВАЛЕНО: ' + bad : 'ВСЕ ПРОВЕРКИ ПРОШЛИ') + ' (' + results.length + ')');

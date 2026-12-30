@@ -568,8 +568,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  /* Семь вкладок в мобильной панели: подпись чуть подстраивается под ширину экрана, чтобы не обрезаться */
-  font-size: calc(clamp(8px, 2.5vw, 10.8px) * var(--ui-fs, 1));
+  /* Восемь вкладок в мобильной панели: подпись чуть подстраивается под ширину экрана, чтобы не обрезаться */
+  font-size: calc(clamp(7.4px, 2.1vw, 9.8px) * var(--ui-fs, 1));
   line-height: 1.15;
   font-weight: 600;
   letter-spacing: -0.02em;
@@ -589,7 +589,7 @@
 @media (max-width: 420px) {
   .pm-nav-btn { height: calc(64px + env(safe-area-inset-bottom, 0px)); gap: 3px; }
   .pm-nav-ic { width: 22px; height: 22px; }
-  .pm-nav-btn span { font-size: calc(clamp(7.8px, 2.4vw, 10.2px) * var(--ui-fs, 1)); }
+  .pm-nav-btn span { font-size: calc(clamp(7.4px, 2.15vw, 10px) * var(--ui-fs, 1)); }
   .pm-row { height: 68px; padding-right: 8px; gap: 10px; }
   .pm-thumb { width: 56px; height: 56px; }
   .pm-row-name { font-size: calc(14px * var(--ui-fs, 1)); }
@@ -598,7 +598,7 @@
 @media (max-width: 380px) {
   .pm-nav-btn { height: calc(62px + env(safe-area-inset-bottom, 0px)); }
   .pm-nav-ic { width: 21px; height: 21px; }
-  .pm-nav-btn span { font-size: calc(clamp(7.6px, 2.38vw, 9.6px) * var(--ui-fs, 1)); }
+  .pm-nav-btn span { font-size: calc(clamp(7.2px, 2.1vw, 9.4px) * var(--ui-fs, 1)); }
 }
 @media (prefers-reduced-motion: reduce) {
   .pm-row, .pm-art, .pm-chip, .pm-nav-btn { transition: none; }

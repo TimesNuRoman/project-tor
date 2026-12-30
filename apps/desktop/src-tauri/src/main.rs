@@ -209,17 +209,43 @@ fn free_port() -> u16 {
         .unwrap_or(8787)
 }
 
+/// Дописать строку в журнал приложения (server.log в папке данных).
+/// Нужен, чтобы запуск локального сервера в сборке можно было разобрать постфактум:
+/// в оконном приложении stdout/stderr никуда не видны.
+fn append_log(path: &std::path::Path, line: &str) {
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{}", line);
+    }
+}
+
 fn start_server(app: &tauri::AppHandle) -> Result<(u16, CommandChild), String> {
     let port = free_port();
     let resource_dir = app.path().resource_dir().map_err(|e| e.to_string())?;
     let entry = resource_dir.join("resources").join("server").join("entry.mjs");
     let data_dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&data_dir).map_err(|e| e.to_string())?;
+    let log_path = data_dir.join("server.log");
+    append_log(
+        &log_path,
+        &format!(
+            "--- запуск: порт {}, entry {}, exe {}",
+            port,
+            entry.to_string_lossy(),
+            resource_dir.to_string_lossy()
+        ),
+    );
 
     // Личный сервер: слушаем все интерфейсы (доступ с других устройств закрыт гейтом на сервере,
     // пока человек не включит его в настройках) и отдаём собранный фронт для телефона.
     let web_dir = resource_dir.join("resources").join("web");
-    let sidecar = app.shell().sidecar("panel-server").map_err(|e| e.to_string())?;
+    let sidecar = match app.shell().sidecar("panel-server") {
+        Ok(s) => s,
+        Err(e) => {
+            append_log(&log_path, &format!("sidecar не найден: {}", e));
+            return Err(e.to_string());
+        }
+    };
     let (mut rx, child) = sidecar
         .args([
             "--experimental-sqlite".to_string(),
@@ -231,19 +257,29 @@ fn start_server(app: &tauri::AppHandle) -> Result<(u16, CommandChild), String> {
         .env("PANEL_STATIC_DIR", web_dir.to_string_lossy().to_string())
         .env("PANEL_DATA_DIR", data_dir.to_string_lossy().to_string())
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| {
+            append_log(&log_path, &format!("spawn не удался: {}", e));
+            e.to_string()
+        })?;
 
+    let log_task = log_path.clone();
     tauri::async_runtime::spawn(async move {
         while let Some(event) = rx.recv().await {
             match event {
                 CommandEvent::Stdout(line) => {
-                    println!("[server] {}", String::from_utf8_lossy(&line));
+                    let text = String::from_utf8_lossy(&line).to_string();
+                    println!("[server] {}", text);
+                    append_log(&log_task, &text);
                 }
                 CommandEvent::Stderr(line) => {
-                    eprintln!("[server] {}", String::from_utf8_lossy(&line));
+                    let text = String::from_utf8_lossy(&line).to_string();
+                    eprintln!("[server] {}", text);
+                    append_log(&log_task, &text);
                 }
                 CommandEvent::Terminated(payload) => {
-                    eprintln!("[server] остановлен: {:?}", payload);
+                    let text = format!("сервер остановлен: {:?}", payload);
+                    eprintln!("[server] {}", text);
+                    append_log(&log_task, &text);
                     break;
                 }
                 _ => {}

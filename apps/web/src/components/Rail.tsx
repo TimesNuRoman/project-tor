@@ -25,8 +25,7 @@ export default function Rail({
   onToggleAgent,
   onHome,
   panel,
-  onTogglePanel,
-  onOpenBrowser
+  onTogglePanel
 }: {
   onCommand: () => void;
   onHelp: () => void;
@@ -35,7 +34,6 @@ export default function Rail({
   onHome: () => void;
   panel: 'none' | 'layers' | 'side';
   onTogglePanel: (p: 'layers' | 'side') => void;
-  onOpenBrowser: () => void;
 }) {
   const tool = useEditor((s) => s.tool);
   const setTool = useEditor((s) => s.setTool);
@@ -167,7 +165,6 @@ export default function Rail({
           </button>
         ))}
         {btn('image', 'Картинка', null, importImage)}
-        {btn('search', 'Браузер', null, onOpenBrowser)}
       </div>
 
       <div className="rail-sep" />

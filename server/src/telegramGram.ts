@@ -4,6 +4,7 @@
  * не тянет библиотеку в старт.
  */
 import { Api, TelegramClient } from 'telegram';
+import { NewMessage } from 'telegram/events';
 import { StringSession } from 'telegram/sessions';
 import { computeCheck } from 'telegram/Password';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -13,6 +14,7 @@ import type {
   TgBackend,
   TgCodeResult,
   TgDialog,
+  TgIncomingRaw,
   TgLoginPending,
   TgMe,
   TgMember,
@@ -163,6 +165,55 @@ function messageOf(m: any, chatId: string, sender: string): TgMessage {
 export function createTelegramBackend(): TgBackend {
   let client: TelegramClient | null = null;
   let pending: { client: TelegramClient; phone: string; phoneCodeHash: string } | null = null;
+  let incomingCb: ((msg: TgIncomingRaw) => void) | null = null;
+  let handlerClient: TelegramClient | null = null;
+
+  /** Повесить на клиента обработчик входящих сообщений (один раз на клиента). */
+  function attachIncoming(c: TelegramClient): void {
+    if (!incomingCb || handlerClient === c) return;
+    handlerClient = c;
+    c.addEventHandler(async (event: any) => {
+      if (!incomingCb) return;
+      try {
+        const msg = event?.message;
+        if (!msg || msg.out) return;
+        if (event.isChannel && !event.isGroup) return;
+        let chatEntity: any = null;
+        try {
+          chatEntity = await msg.getChat();
+        } catch {
+          chatEntity = null;
+        }
+        const chatType = chatEntity ? entityType(chatEntity) : event.isPrivate ? 'user' : event.isGroup ? 'group' : 'channel';
+        if (chatType === 'channel') return;
+        const chatId = String(chatEntity?.id ?? event.chatId ?? msg.chatId ?? msg.peerId?.userId ?? msg.peerId?.channelId ?? '');
+        if (!chatId) return;
+        const text = String(msg.message ?? msg.text ?? '').trim();
+        const media = mediaKind(msg);
+        if (!text && !media) return;
+        let sender = '';
+        try {
+          sender = entityTitle(await msg.getSender());
+        } catch {
+          sender = await cachedSender(msg, c).catch(() => '');
+        }
+        if (!sender && event.isPrivate) sender = entityTitle(chatEntity);
+        incomingCb({
+          chatId,
+          chatTitle: entityTitle(chatEntity) || sender || chatId,
+          chatType,
+          ...(entityUsername(chatEntity) ? { chatUsername: entityUsername(chatEntity) } : {}),
+          messageId: Number(msg.id ?? 0),
+          from: sender || 'собеседник',
+          text,
+          ...(media ? { media } : {}),
+          date: Number(msg.date ?? 0)
+        });
+      } catch {
+        /* одно сообщение не должно ронять обработчик */
+      }
+    }, new NewMessage({ incoming: true }));
+  }
 
   function filesRoot(): string {
     return join(process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data'), 'telegram', 'files');
@@ -332,6 +383,7 @@ export function createTelegramBackend(): TgBackend {
         }
         throw e;
       }
+      if (incomingCb) attachIncoming(c);
     },
 
     isConnected() {
@@ -544,6 +596,11 @@ export function createTelegramBackend(): TgBackend {
       const path = join(dir, String(id) + '_' + safe);
       writeFileSync(path, buf);
       return { path, name: safe, kind, size: buf.length, ...(mime ? { mime } : {}) };
+    },
+
+    onIncoming(cb: (msg: TgIncomingRaw) => void) {
+      incomingCb = cb;
+      if (client) attachIncoming(client);
     },
 
     async disconnect() {

@@ -8,8 +8,6 @@ import { hideMiniChat, onMiniOpen, showMiniChat } from '../lib/desktopApp';
 import { openShownInWindow } from '../lib/liveWin';
 import { WAKE_WORD, useWakeWord, type WakeMode } from '../lib/wakeWord';
 import { VoiceCall, useVoiceCall } from './VoiceCall';
-import SiteBrowser from './SiteBrowser';
-import { closeSite, showSiteBar, useSiteBrowser } from '../lib/siteBrowser';
 import { VoiceSheet } from './VoiceHex';
 import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
 import type { BranchEvent } from '../lib/fork';
@@ -25,6 +23,17 @@ interface MiniStep {
   tool: string;
   label: string;
   summary: string;
+}
+
+/** Пункт пошаговой ленты ответа мини-чата: думал → выполнил → написал → … */
+interface MiniTimelineItem {
+  kind: 'think' | 'text' | 'step' | 'note';
+  /** Для шага — имя инструмента. */
+  tool?: string;
+  /** Для шага — короткая подпись действия. */
+  label?: string;
+  text: string;
+  at: number;
 }
 
 /** Карточка ветки контекста в ответе мини-чата: имя, шаги и токены, кнопка остановки, лог. */
@@ -43,6 +52,8 @@ interface MiniMsg {
   at: number;
   /** Сколько секунд модель и инструменты работали над этим ответом. */
   durationMs?: number;
+  /** Пошаговая лента: размышления, шаги и текст в порядке появления. */
+  timeline?: MiniTimelineItem[];
   steps?: MiniStep[];
   branches?: MiniBranch[];
   show?: ShownFile[];
@@ -111,14 +122,6 @@ function pluralStep(n: number): string {
   return 'шагов';
 }
 
-function pluralSteps(n: number): string {
-  const m10 = n % 10;
-  const m100 = n % 100;
-  if (m10 === 1 && m100 !== 11) return n + ' шаг';
-  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return n + ' шага';
-  return n + ' шагов';
-}
-
 function pluralRequests(n: number): string {
   const m10 = n % 10;
   const m100 = n % 100;
@@ -162,12 +165,25 @@ function loadMsgs(): MiniMsg[] {
               }))
           : [];
         const usage = cleanUsage((m as { usage?: unknown }).usage);
+        const timeline = Array.isArray((m as { timeline?: unknown }).timeline)
+          ? ((m as { timeline: MiniTimelineItem[] }).timeline)
+              .filter((it) => !!it && typeof it === 'object' && typeof it.text === 'string')
+              .slice(-80)
+              .map((it) => ({
+                kind: it.kind === 'think' || it.kind === 'text' || it.kind === 'note' ? it.kind : ('step' as const),
+                ...(it.tool ? { tool: String(it.tool) } : {}),
+                ...(it.label ? { label: String(it.label) } : {}),
+                text: String(it.text).slice(0, 4000),
+                at: Number(it.at) || Number(m.at) || Date.now()
+              }))
+          : [];
         return {
           role: m.role,
           text: m.text,
           ...(m.error ? { error: true } : {}),
           at: Number(m.at) || Date.now(),
           ...(Number(m.durationMs) > 0 ? { durationMs: Math.round(Number(m.durationMs)) } : {}),
+          ...(timeline.length ? { timeline } : {}),
           ...(steps.length ? { steps } : {}),
           ...(branches.length ? { branches } : {}),
           ...(usage ? { usage } : {})
@@ -188,6 +204,9 @@ function saveMsgs(list: MiniMsg[]): void {
       ...(m.error ? { error: true } : {}),
       at: m.at,
       ...(m.durationMs ? { durationMs: m.durationMs } : {}),
+      ...(m.timeline && m.timeline.length
+        ? { timeline: m.timeline.slice(-80).map((it) => ({ ...it, text: it.text.slice(0, 4000) })) }
+        : {}),
       ...(m.steps && m.steps.length ? { steps: m.steps.slice(-40) } : {}),
       ...(m.branches && m.branches.length
         ? { branches: m.branches.slice(-12).map((b) => ({ ...b, log: (b.log ?? '').slice(0, 8000) })) }
@@ -212,7 +231,6 @@ function Mark() {
 }
 
 export default function MiniChat() {
-  const siteOpen = useSiteBrowser((s) => s.open);
   const model = useCloud((s) => s.chatModel);
   const modelsRaw = useCloud((s) => s.models);
   const setModel = useCloud((s) => s.setModel);
@@ -236,6 +254,24 @@ export default function MiniChat() {
   busyRef.current = busy;
   // Живой расход токенов текущего ответа: обновляется после каждого запроса к модели.
   const liveUsage = busy ? peekTurnUsage() : null;
+
+  // Кнопка «Ответить» в уведомлении подставляет запрос в поле ввода мини-чата.
+  useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const text = String((e as CustomEvent).detail?.text ?? '').trim();
+      if (!text) return;
+      setInput((v) => (v.trim() ? v.replace(/\s+$/, '') + ' ' + text : text));
+      window.setTimeout(() => {
+        const el = inputRef.current;
+        if (el) {
+          el.focus();
+          el.selectionStart = el.selectionEnd = el.value.length;
+        }
+      }, 40);
+    };
+    window.addEventListener('panel:agent-prefill', onPrefill);
+    return () => window.removeEventListener('panel:agent-prefill', onPrefill);
+  }, []);
 
   // ── Голосовой звонок ────────────────────────────────────────────────
   const callSendRef = useRef<(text: string) => Promise<string>>(async () => '');
@@ -263,6 +299,8 @@ export default function MiniChat() {
     },
     onMode: (mode) => setWakeMode(mode)
   });
+  // Микрофон слушает вейк-слово — показываем это точкой на кнопке звонка, без текста под полем ввода.
+  const wakeListening = wakePref && !inCall && (wakeMode === 'local' || wakeMode === 'browser');
 
   const models = useMemo(() => {
     const list = modelsRaw.length ? modelsRaw : [model];
@@ -350,6 +388,17 @@ export default function MiniChat() {
     abortRef.current = ctrl;
     let finalText = '';
 
+    // Хронологическая лента ответа: думал → выполнил → написал → снова подумал…
+    const pushTimeline = (item: Omit<MiniTimelineItem, 'at'>, merge = false) => {
+      patchLast((last) => {
+        const list = (last.timeline ?? []).slice();
+        const prev = list[list.length - 1];
+        if (merge && prev && prev.kind === item.kind) list[list.length - 1] = { ...prev, text: prev.text + item.text };
+        else list.push({ ...item, at: Date.now() });
+        return { ...last, timeline: list };
+      });
+    };
+
     try {
       const stepLabel = (step: { tool: string; args?: Record<string, unknown> }) => {
         if (step.tool === 'computer') {
@@ -412,22 +461,27 @@ export default function MiniChat() {
         onTurnText: (text) => {
           if (call.activeRef.current.active) call.say(text);
         },
-        onDelta: (delta) => patchLast((last) => ({ ...last, text: last.text + delta })),
+        onDelta: (delta) => {
+          patchLast((last) => ({ ...last, text: last.text + delta }));
+          pushTimeline({ kind: 'text', text: delta }, true);
+        },
+        onReasoning: (delta) => pushTimeline({ kind: 'think', text: delta }, true),
         onStep: (step) => {
           const label = stepLabel(step);
+          const summary = String(step.summary ?? '').slice(0, 400);
           patchLast((last) => ({
             ...last,
-            steps: [
-              ...(last.steps ?? []),
-              { tool: step.tool, label, summary: String(step.summary ?? '').slice(0, 400) }
-            ]
+            steps: [...(last.steps ?? []), { tool: step.tool, label, summary }]
           }));
+          pushTimeline({ kind: 'step', tool: step.tool, label, text: summary });
         },
         onNotice: (text) => {
+          const body = text.slice(0, 400);
           patchLast((last) => ({
             ...last,
-            steps: [...(last.steps ?? []), { tool: 'note', label: 'Пометка', summary: text.slice(0, 400) }]
+            steps: [...(last.steps ?? []), { tool: 'note', label: 'Пометка', summary: body }]
           }));
+          pushTimeline({ kind: 'note', text: body });
         },
         onShow: (item) => {
           patchLast((last) => ({ ...last, show: [...(last.show ?? []), item] }));
@@ -458,24 +512,56 @@ export default function MiniChat() {
       finalText = String(res.text ?? '').trim();
       const elapsedMs = Date.now() - started;
       patchLast((last) => {
-        const withUsage: MiniMsg = {
+        const tl = (last.timeline ?? []).slice();
+        const prev = tl[tl.length - 1];
+        let text = finalText || last.text.trim();
+        let error = false;
+        if (!text) {
+          if (last.steps && last.steps.length) text = 'Готово.';
+          else {
+            text = 'Модель вернула пустой ответ — попробуй ещё раз или выбери другую модель.';
+            error = true;
+          }
+        }
+        // Итог — последний пункт ленты: если модель не стримила текст или после него остался шаг, дописываем его.
+        if (tl.length) {
+          const prevText = prev && prev.kind === 'text' ? prev.text : '';
+          if (prev && prev.kind === 'text' && (prevText.trim() === text || text.startsWith(prevText.trim()))) {
+            if (prev.text !== text) tl[tl.length - 1] = { ...prev, text };
+          } else {
+            tl.push({ kind: 'text', text, at: Date.now() });
+          }
+        }
+        return {
           ...last,
+          text,
+          ...(error ? { error: true } : {}),
           durationMs: elapsedMs,
-          ...(turnUsage ? { usage: turnUsage } : {})
+          ...(turnUsage ? { usage: turnUsage } : {}),
+          ...(tl.length ? { timeline: tl } : {})
         };
-        if (withUsage.text.trim()) return withUsage;
-        if (res.text.trim()) return { ...withUsage, text: res.text };
-        if (withUsage.steps && withUsage.steps.length) return { ...withUsage, text: 'Готово.' };
-        return { ...withUsage, text: 'Модель вернула пустой ответ — попробуй ещё раз или выбери другую модель.', error: true };
       });
     } catch (err) {
       const aborted = ctrl.signal.aborted;
       const msg = (err as Error)?.message || 'Не получилось получить ответ';
       patchLast((last) => {
-        if (aborted) return last.text.trim() ? last : { ...last, text: 'Остановлено' };
-        return last.text.trim()
-          ? { ...last, text: last.text + '\n\n' + msg, error: true }
-          : { ...last, text: msg, error: true };
+        const tl = (last.timeline ?? []).slice();
+        const put = (chunk: string) => {
+          const prev = tl[tl.length - 1];
+          if (prev && prev.kind === 'text') tl[tl.length - 1] = { ...prev, text: prev.text + chunk };
+          else tl.push({ kind: 'text', text: chunk.trim(), at: Date.now() });
+        };
+        if (aborted) {
+          if (last.text.trim()) return last;
+          put('Остановлено');
+          return { ...last, timeline: tl, text: 'Остановлено' };
+        }
+        if (last.text.trim()) {
+          put('\n\n' + msg);
+          return { ...last, timeline: tl, text: last.text + '\n\n' + msg, error: true };
+        }
+        put(msg);
+        return { ...last, timeline: tl, text: msg, error: true };
       });
     } finally {
       resetTurnUsage();
@@ -516,12 +602,6 @@ export default function MiniChat() {
   return (
     <div className={'mc' + (inCall ? ' is-call' : '')} data-mini-chat="1" data-mini-chat-style="board">
       <header className="mc-head" data-tauri-drag-region="deep">
-        <Mark />
-        <span className="mc-dot" />
-        <div className="mc-title" data-tauri-drag-region="deep">
-          <span className="mc-name">Project Tor</span>
-          <span className="mc-sub">мини-чат</span>
-        </div>
         <select
           className="mc-model"
           value={model}
@@ -535,17 +615,6 @@ export default function MiniChat() {
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          className={'mc-icon' + (siteOpen ? ' is-on' : '')}
-          data-mini="browser"
-          title={siteOpen ? 'Скрыть браузер' : 'Браузер: открыть сайт в мини-чате'}
-          aria-label="Браузер в мини-чате"
-          aria-pressed={siteOpen}
-          onClick={() => (siteOpen ? closeSite() : showSiteBar())}
-        >
-          <Icon name="window" size={15} />
-        </button>
         <button
           type="button"
           className="mc-icon"
@@ -697,33 +766,94 @@ export default function MiniChat() {
                       ))}
                     </div>
                   ) : null}
-                  {m.steps && m.steps.length ? (
-                    <details className="mc-steps" data-mini-steps={m.steps.length} open={busy && i === messages.length - 1}>
-                      <summary>
-                        <span className="mc-steps-count">{pluralSteps(m.steps.length)}</span>
-                        <span className="mc-steps-last">{m.steps[m.steps.length - 1].label}</span>
-                      </summary>
-                      <ol className="mc-steps-list">
-                        {m.steps.map((s, j) => (
-                          <li key={j} className={'mc-step' + (s.tool === 'computer' ? ' is-computer' : '')}>
-                            <b>{s.label}</b>
-                            {s.summary ? <span>{s.summary}</span> : null}
-                          </li>
-                        ))}
-                      </ol>
-                    </details>
-                  ) : null}
-                  <div className="mc-agent-body">
-                    {m.text ? (
-                      <MarkdownText text={m.text} streaming={busy && i === messages.length - 1} />
-                    ) : (
-                      <span className="mc-typing" aria-label="Модель печатает">
-                        <i />
-                        <i />
-                        <i />
-                      </span>
-                    )}
-                  </div>
+                  {(() => {
+                    // Хронологическая лента ответа: думал → выполнил → написал → снова подумал…
+                    // Старые сохранённые сообщения без timeline показываются по шагам и тексту.
+                    const tl: MiniTimelineItem[] =
+                      m.timeline && m.timeline.length
+                        ? m.timeline
+                        : (m.steps ?? []).map((s) => ({
+                            kind: 'step' as const,
+                            tool: s.tool,
+                            label: s.label,
+                            text: s.summary,
+                            at: m.at
+                          }));
+                    const isLive = busy && i === messages.length - 1;
+                    const lastIdx = tl.length - 1;
+                    const stepCount = tl.filter((it) => it.kind === 'step').length;
+                    const hasText = tl.some((it) => it.kind === 'text' && it.text.trim() !== '');
+                    const lastKind = lastIdx >= 0 ? tl[lastIdx].kind : '';
+                    return (
+                      <>
+                        {tl.length ? (
+                          <div className="mc-steps mc-timeline" data-mini-timeline={tl.length} data-mini-steps={stepCount}>
+                            {tl.map((it, j) => {
+                              if (it.kind === 'think') {
+                                const liveThink = isLive && j === lastIdx;
+                                return (
+                                  <div key={j} className={'mc-tl mc-tl-think' + (liveThink ? ' is-live' : '')} data-tl="think">
+                                    <div className="mc-tl-label">{liveThink ? 'Думает…' : 'Подумал'}</div>
+                                    <div className="mc-tl-think-text">{it.text}</div>
+                                  </div>
+                                );
+                              }
+                              if (it.kind === 'step') {
+                                return (
+                                  <div
+                                    key={j}
+                                    className={'mc-tl mc-tl-step mc-step' + (it.tool === 'computer' ? ' is-computer' : '')}
+                                    data-tl="step"
+                                    data-tool={it.tool || ''}
+                                  >
+                                    <div className="mc-tl-label mc-tl-step-label">Выполнил</div>
+                                    <b>{it.label || it.tool || 'шаг'}</b>
+                                    {it.text ? <span className="mc-tl-step-text">{it.text}</span> : null}
+                                  </div>
+                                );
+                              }
+                              if (it.kind === 'note') {
+                                return (
+                                  <div key={j} className="mc-tl mc-tl-note" data-tl="note">
+                                    <div className="mc-tl-label">Пометка</div>
+                                    <div className="mc-tl-note-text">{it.text}</div>
+                                  </div>
+                                );
+                              }
+                              // Последний текстовый блок — итоговый ответ; предыдущие — фразы по ходу работы.
+                              if (j === lastIdx) {
+                                return (
+                                  <div key={j} className="mc-agent-body mc-tl-answer" data-tl="text">
+                                    <MarkdownText text={it.text} streaming={isLive} />
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div key={j} className="mc-tl mc-tl-text" data-tl="text">
+                                  <div className="mc-tl-label">Написал</div>
+                                  <div className="mc-agent-body mc-tl-text-body">
+                                    <MarkdownText text={it.text} streaming={false} />
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : null}
+                        {!hasText && m.text ? (
+                          <div className="mc-agent-body mc-tl-answer" data-tl="text">
+                            <MarkdownText text={m.text} streaming={isLive} />
+                          </div>
+                        ) : null}
+                        {isLive && (tl.length ? lastKind !== 'text' : !m.text.trim()) ? (
+                          <span className="mc-typing" aria-label="Модель печатает">
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        ) : null}
+                      </>
+                    );
+                  })()}
                   {(() => {
                     const isLast = busy && i === messages.length - 1;
                     const u = m.usage ?? (isLast ? liveUsage : null);
@@ -753,7 +883,6 @@ export default function MiniChat() {
         )}
       </div>
 
-      <SiteBrowser />
 
       <div className="mc-compose">
         <textarea
@@ -772,9 +901,14 @@ export default function MiniChat() {
         />
         <button
           type="button"
-          className="mc-call-start"
+          className={'mc-call-start' + (wakeListening ? ' is-wake' : '')}
           data-mini="call"
-          title="Голосовой звонок с агентом"
+          data-wake-mode={wakePref && !inCall ? wakeMode : undefined}
+          title={
+            wakeListening
+              ? 'Голосовой звонок с агентом · «' + WAKE_WORD + '» слушаю ' + (wakeMode === 'local' ? 'локально' : 'через браузер')
+              : 'Голосовой звонок с агентом'
+          }
           aria-label="Голосовой звонок с агентом"
           disabled={busy}
           onClick={() => {
@@ -801,28 +935,6 @@ export default function MiniChat() {
           </button>
         )}
       </div>
-      <div className="mc-foot">
-        Enter — отправить · Shift+Enter — перенос · Esc — скрыть · трубка — звонок с агентом: компьютер, терминал, сабагенты
-        {wakePref && !inCall ? (
-          <>
-            {' · '}«{WAKE_WORD}» — звонок голосом{' '}
-            <span className="mc-wake" data-wake-mode={wakeMode}>
-              {wakeMode === 'local'
-                ? 'слушаю локально'
-                : wakeMode === 'browser'
-                  ? 'слушаю через браузер'
-                  : wakeMode === 'unsupported'
-                    ? 'нужен доступ к распознаванию'
-                    : wakeMode === 'error'
-                      ? 'микрофон недоступен'
-                      : wakeMode === 'off'
-                        ? 'пауза'
-                        : 'запускаю…'}
-            </span>
-          </>
-        ) : null}
-      </div>
-
       <VoiceCall call={call} model={model} onVoice={() => setVoiceOpen(true)} />
       <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />
     </div>
