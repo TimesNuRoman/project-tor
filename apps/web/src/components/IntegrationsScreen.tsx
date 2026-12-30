@@ -27,6 +27,7 @@ import {
   type TelegramStatus,
   type TgAccountView
 } from '../lib/telegram';
+import ThreadsPanel from './ThreadsPanel';
 import { useCloud } from '../lib/cloud';
 import { useFilesSync } from '../lib/cloudFiles';
 import {
@@ -72,7 +73,7 @@ async function fileToB64(f: File): Promise<string> {
   return btoa(bin);
 }
 
-type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'cloud' | 'drive';
+type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'cloud' | 'drive';
 
 /** Ссылка на создание токена GitHub с уже отмеченными правами. */
 const GH_TOKEN_URL =
@@ -153,6 +154,8 @@ export default function IntegrationsScreen({
   const [drvMkOpen, setDrvMkOpen] = useState(false);
   const [drvMkName, setDrvMkName] = useState('');
   const drvFileRef = useRef<HTMLInputElement | null>(null);
+  // Threads (Meta): одна строка-подпись в списке интеграций; сама страница — ThreadsPanel.
+  const [thSummary, setThSummary] = useState('проверяем подключение…');
 
   /* ---------- GitHub ---------- */
   async function loadGithub(refresh: boolean) {
@@ -892,6 +895,7 @@ export default function IntegrationsScreen({
     github: 'GitHub',
     hosting: 'Хостинг',
     telegram: 'Телеграм',
+    threads: 'Threads',
     cloud: 'Облако',
     drive: 'Облачный диск'
   };
@@ -953,6 +957,13 @@ export default function IntegrationsScreen({
             : tg.st?.configured && tg.st.me
               ? (tg.st.me.username ? '@' + tg.st.me.username : tg.st.me.firstName || 'аккаунт') + ' · подключён'
               : 'не подключён — войди в аккаунт',
+      tone: 'st-i6'
+    },
+    {
+      id: 'threads',
+      icon: 'threads',
+      title: 'Threads',
+      sub: thSummary,
       tone: 'st-i6'
     },
     {
@@ -2253,6 +2264,8 @@ export default function IntegrationsScreen({
             )}
           </div>
         ) : null}
+
+        {page === 'threads' ? <ThreadsPanel onSummary={setThSummary} /> : null}
 
         {page === 'cloud' ? (
           <div data-cloud="page">
