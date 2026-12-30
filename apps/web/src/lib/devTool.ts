@@ -255,7 +255,10 @@ async function procAction(op: string, input: Record<string, unknown>): Promise<s
   if (key === 'logs') {
     const lines = res.lines ?? [];
     if (!lines.length) return 'Процесс ' + (res.id || '') + ' [' + (res.status || '') + '] — логов пока нет.';
-    return 'Процесс ' + (res.id || '') + ' [' + (res.status || '') + (res.exitCode !== null && res.exitCode !== undefined ? ', код ' + res.exitCode : '') + ']\n' + clip(lines.join('\n'), 4000);
+    return await digestConsoleSummary(
+      'dev-logs',
+      'Процесс ' + (res.id || '') + ' [' + (res.status || '') + (res.exitCode !== null && res.exitCode !== undefined ? ', код ' + res.exitCode : '') + ']\n' + lines.join('\n')
+    );
   }
   if (key === 'stop') return 'Процесс ' + (res.id || '') + ' остановлен.';
   return JSON.stringify(res).slice(0, 1000);
@@ -629,7 +632,7 @@ export function devDigestForAgent(): string {
       '\n\nСреда разработки (инструмент dev): где — ' + mode + '; файлов в редакторе ' + files + ', шагов истории ' + st.history.steps.length + '. ' +
       'dev: where, files, read, write, replace, mkdir, delete, move, search, refs, def, map, lint, history, undo, redo, rollback, preview, exec, test, git (clone тоже), proc, reload. ' +
       'Если в папке проекта на сервере есть файлы, dev read/write/search/exec работают прямо с диском (папка — cwd команд). ' +
-      'Длинный вывод exec/test (свыше 4000 знаков) не уходит в контекст целиком: в ответе начало, ошибки и конец, а полный лог лежит в .panel/logs/ — дочитаешь dev read или поручишь ветке (branch mode=research). ' +
+      'Длинный вывод exec/test/логов (свыше 1200 знаков) в контекст целиком не идёт: начало, ошибки и конец, полный лог — в .panel/logs/ (дочитай dev read или поручи ветке). ' +
       'Песочница (sandbox) — отдельная пустая папка, компьютер (computer exec) — домашняя папка пользователя; не путай их с проектом.'
     ).slice(0, 700);
   } catch {
