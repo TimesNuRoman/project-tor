@@ -12,6 +12,7 @@
 | `functions/api/latest.js` | `GET /api/latest` — последний релиз с GitHub (JSON) |
 | `functions/download.js` | `GET /download` — 302 на установщик последнего релиза |
 | `functions/api/meta/*`, `functions/api/threads/*` | OAuth-эндпоинты Meta и Threads |
+| `functions/api/ig/*` | Instagram владельца: статус, профиль, публикация (через токен Meta) |
 | `functions/_lib/release.js` | выбор последнего релиза и главного ассета |
 | `wrangler.toml` | конфиг проекта Pages и KV для токенов Meta |
 
