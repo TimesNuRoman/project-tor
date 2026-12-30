@@ -108,6 +108,15 @@ function isSelfEvent(ev: TgIncomingEvent): boolean {
   return ev.self === true;
 }
 
+/** Сообщение пришло боту пользователя (@username бота). */
+function isBotEvent(ev: TgIncomingEvent): boolean {
+  return !!(ev.botUsername || ev.botId);
+}
+
+function botTagOf(ev: TgIncomingEvent): string {
+  return '@' + String(ev.botUsername || ev.botId || '');
+}
+
 function isGroupAddressed(ev: TgIncomingEvent): boolean {
   return ev.chatType === 'group' && (ev.mentionsMe === true || ev.replyToMe === true);
 }
@@ -120,6 +129,8 @@ function isGroupAddressed(ev: TgIncomingEvent): boolean {
  * на что отвечать. В группах без обращения агент молчит (правило в запросе). */
 function autoEligible(ev: TgIncomingEvent, autoReply: boolean): boolean {
   if (!autoReply) return false;
+  // Сообщения боту (его владельцу пишут пользователи) всегда передаём агенту: он отвечает от имени бота.
+  if (isBotEvent(ev)) return !ev.out;
   if (isSelfEvent(ev)) return true;
   if (ev.chatType === 'bot') return false;
   if (ev.chatType === 'user') return !ev.out;
@@ -129,6 +140,12 @@ function autoEligible(ev: TgIncomingEvent, autoReply: boolean): boolean {
 
 function replyPromptFor(ev: TgIncomingEvent): string {
   const text = ev.text && ev.text.trim() ? '«' + ev.text.trim().slice(0, 700) + '»' : 'вложение (' + messageText(ev) + ')';
+  if (isBotEvent(ev)) {
+    return (
+      'Пользователь ' + ev.from + ' написал боту ' + botTagOf(ev) + ' (chat id: ' + ev.chatId + ', сообщение id ' + ev.messageId + '): ' + text + '. ' +
+      'Ответь от имени бота инструментом telegram: action bot_send, bot "' + botTagOf(ev) + '", chat "' + ev.chatId + '", text "…", replyTo ' + ev.messageId + '.'
+    );
+  }
   return (
     'В Telegram написал(а) ' + ev.from + ' в чат «' + ev.chatTitle + '» (chat id: ' + ev.chatId +
     ', сообщение id ' + ev.messageId + '): ' + text + '. ' +
@@ -160,8 +177,59 @@ async function chatHistoryLines(chatId: string, excludeIds: Set<number>): Promis
   }
 }
 
+/** История переписки бота с пользователем: журнал полученных ботом сообщений. */
+async function botHistoryLines(botUsername: string, chatId: string, excludeIds: Set<number>): Promise<string[]> {
+  try {
+    const r = await telegramRun('bot_updates', { bot: botUsername, limit: 50 }, 8000);
+    const raw = Array.isArray(r.updates) ? (r.updates as Record<string, unknown>[]) : [];
+    const msgs = raw
+      .map((u) => u.message as Record<string, unknown> | undefined)
+      .filter((m): m is Record<string, unknown> => !!m && String(m.chatId ?? '') === String(chatId) && !excludeIds.has(Number(m.id)));
+    return msgs
+      .slice(-8)
+      .map((m) => {
+        const med = m.media ? '[' + (MEDIA_LABEL[String(m.media)] ?? String(m.media)) + '] ' : '';
+        const body = String(m.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 220);
+        return String(m.from || 'пользователь').slice(0, 40) + ': ' + med + (body || '(без текста)');
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+/** Запрос агенту на сообщения, которые написали боту: ответ от имени бота. */
+async function buildBotPrompt(b: Batch, evs: TgIncomingEvent[], bot: TgIncomingEvent): Promise<string> {
+  const first = evs[0];
+  const last = evs[evs.length - 1];
+  const many = evs.length > 1;
+  const exclude = new Set(evs.map((e) => Number(e.messageId)));
+  const botTag = botTagOf(bot);
+  const history = await botHistoryLines(String(bot.botUsername || bot.botId || '').replace(/^@/, ''), first.chatId, exclude);
+  const list = evs
+    .map((ev) => {
+      const body = String(ev.text || '').trim().slice(0, 1200);
+      return '- id ' + ev.messageId + ' · ' + (ev.from || 'пользователь') + ': «' + body + '»' + mediaNote(ev);
+    })
+    .join('\n');
+  const historyBlock = history.length
+    ? '\nПоследние сообщения этому боту в чате (контекст):\n' + history.map((l) => '  ' + l).join('\n')
+    : '';
+  return (
+    'Это автоматический ответ на сообщение, которое написали Telegram-боту ' + botTag + (bot.botName ? ' (' + bot.botName + ')' : '') + '. ' +
+    'Пишет ' + (first.from || 'пользователь') + ' в чате «' + first.chatTitle + '» (chat id: ' + first.chatId + ').' +
+    (many ? '\nСообщения подряд (' + evs.length + '):\n' : ' Сообщение (id ' + last.messageId + '):\n') + list + historyBlock + '\n' +
+    'Ты отвечаешь от имени этого бота, а не от имени владельца. Ответь инструментом telegram: action bot_send, bot "' + botTag + '", chat "' + first.chatId + '", text "…"' +
+    (many ? '' : ', replyTo ' + last.messageId) + '. ' +
+    'Если это /start или приветствие — поздоровайся и коротко скажи, что умеет бот (посмотри bot_info: описание и команды). ' +
+    'Если сообщение не требует ответа — ничего не отправляй и коротко напиши почему. Ничего не спрашивай у пользователя и не вызывай notify/show.'
+  );
+}
+
 /** Собрать запрос агенту на пачку входящих из одного чата. */
 async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[]): Promise<string> {
+  const botEv = evs.find((e) => isBotEvent(e));
+  if (botEv) return await buildBotPrompt(b, evs, botEv);
   const first = evs[0];
   const last = evs[evs.length - 1];
   const isGroup = first.chatType === 'group';
@@ -248,6 +316,9 @@ async function pumpAutoReplies(): Promise<void> {
 }
 
 function incomingLabel(ev: TgIncomingEvent): string {
+  if (isBotEvent(ev)) {
+    return 'Telegram-бот ' + botTagOf(ev) + ' · ' + (ev.from || 'пользователь') + ': ' + messageText(ev);
+  }
   const who = ev.from || ev.chatTitle || 'Telegram';
   const chat = ev.chatTitle && ev.chatTitle !== who ? ' (' + ev.chatTitle + ')' : '';
   const voice = ev.media === 'voice' && ev.text ? ' [голосовое]' : '';
@@ -257,6 +328,9 @@ function incomingLabel(ev: TgIncomingEvent): string {
 function batchLabel(evs: TgIncomingEvent[]): string {
   if (evs.length === 1) return incomingLabel(evs[0]);
   const last = evs[evs.length - 1];
+  if (isBotEvent(last)) {
+    return 'Telegram-бот ' + botTagOf(last) + ' · ' + (last.from || 'пользователь') + ' · ' + evs.length + ' сообщ.: ' + messageText(last);
+  }
   const who = last.from || last.chatTitle || 'Telegram';
   const chat = last.chatTitle && last.chatTitle !== who ? ' (' + last.chatTitle + ')' : '';
   return 'Telegram · ' + who + chat + ' · ' + evs.length + ' сообщ.: ' + messageText(last);
@@ -337,7 +411,7 @@ function handleEvent(ev: TgIncomingEvent, notify: boolean, autoReply: boolean): 
     const body = (ev.from ? ev.from + ': ' : '') + messageText(ev);
     notifyUser({
       kind: 'note',
-      title: 'Telegram · ' + (ev.chatTitle || ev.from),
+      title: isBotEvent(ev) ? 'Telegram-бот ' + botTagOf(ev) + ' · ' + (ev.chatTitle || ev.from) : 'Telegram · ' + (ev.chatTitle || ev.from),
       body: body.slice(0, 240),
       agent: 'Агент',
       tag: 'tg-' + ev.chatId,

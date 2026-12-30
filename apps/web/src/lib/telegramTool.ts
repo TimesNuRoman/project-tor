@@ -26,7 +26,8 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
     'Боты: bots — список подключённых; bot_create — создать нового бота через @BotFather (name — имя, username — @username, заканчивается на bot; account — с какого аккаунта писать @BotFather); ' +
     'bot_add — подключить готового бота по токену (token); bot_remove — отключить (bot); bot_info — профиль, команды и webhook (bot); ' +
     'bot_set — изменить имя/описание (name, description, shortDescription); bot_commands — показать или задать команды (commands — строки «start — Запуск бота», clear:true — удалить); ' +
-    'bot_webhook — показать или задать webhook (webhook — https-адрес, "-" или clear:true — удалить); bot_send — отправить сообщение от имени бота (chat — id/@username, text); bot_updates — последние обновления бота (getUpdates). ' +
+    'bot_webhook — показать или задать webhook (webhook — https-адрес, "-" или clear:true — удалить); bot_send — отправить сообщение от имени бота (bot, chat — id/@username, text, replyTo); bot_updates — последние сообщения, которые написали боту. ' +
+    'Сообщения боту приходят в мини-чат как входящие Telegram с пометкой @username бота — отвечай на них через bot_send от имени бота. ' +
     'Не подключён — войти на my.telegram.org.',
   input_schema: {
     type: 'object',
@@ -46,7 +47,7 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
       text: { type: 'string', description: 'Текст сообщения для send или озвучки для send_voice' },
       path: { type: 'string', description: 'Путь к файлу на компьютере для send_photo/send_file (например фото или скриншот)' },
       caption: { type: 'string', description: 'Подпись к фото или файлу для send_photo/send_file (до 1024 символов)' },
-      replyTo: { type: 'number', description: 'Id сообщения, на которое отвечаем (send, send_voice, send_photo, send_file)' },
+      replyTo: { type: 'number', description: 'Id сообщения, на которое отвечаем (send, send_voice, send_photo, send_file, bot_send)' },
       voice: { type: 'string', description: 'Голос для send_voice: имя/id голоса (пусто — выбранный в мини-чате)' },
       speed: { type: 'number', description: 'Скорость речи для send_voice: 0.6–1.6 (пусто — выбранная в мини-чате)' },
       bot: { type: 'string', description: 'Бот для действий управления: id, @username или имя' },
@@ -345,7 +346,7 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
     if (hook.url) {
       lines.push('Webhook: ' + String(hook.url) + (Number(hook.pending) ? ' · в очереди: ' + String(hook.pending) : ''));
     } else {
-      lines.push('Webhook: не установлен (обновления можно смотреть через bot_updates)');
+      lines.push('Webhook: не установлен — сообщения боту приходят в мини-чат сами (журнал можно смотреть через bot_updates)');
     }
     if (hook.lastError) lines.push('Последняя ошибка webhook: ' + tr(hook.lastError, 200));
     return { summary: cap(lines.join('\n')) };
@@ -379,7 +380,7 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
   }
   if (action === 'bot_send' || action === 'send_bot_message' || action === 'bot_message') {
     const m = (r.message ?? {}) as Record<string, unknown>;
-    return { summary: 'Бот ' + botTag(botObj) + ' отправил сообщение в чат ' + String(r.chat ?? '?') + ' (id ' + String(m.id ?? '?') + '): «' + tr(m.text ?? '', 160) + '».' };
+    return { summary: 'Бот ' + botTag(botObj) + ' отправил сообщение в чат ' + String(r.chat ?? '?') + ' (id ' + String(m.id ?? '?') + ')' + (m.replyTo ? ' в ответ на ' + String(m.replyTo) : '') + ': «' + tr(m.text ?? '', 160) + '».' };
   }
   if (action === 'bot_updates' || action === 'bot_get_updates' || action === 'get_bot_updates') {
     const list = Array.isArray(r.updates) ? (r.updates as Record<string, unknown>[]) : [];
@@ -477,6 +478,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
       params.chat = str(input.chat ?? input.chatId ?? input.to);
       params.text = String(input.text ?? input.message ?? input.content ?? '');
+      if (input.replyTo !== undefined) params.replyTo = num(input.replyTo);
     } else if (action === 'bot_updates' || action === 'bot_get_updates' || action === 'get_bot_updates') {
       params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
       if (input.limit !== undefined) params.limit = num(input.limit);
