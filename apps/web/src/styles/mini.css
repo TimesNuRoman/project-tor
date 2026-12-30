@@ -495,6 +495,26 @@ html.tor-mini #root {
   background: #2a3038;
 }
 
+/* Остановка — маленькая кнопка рядом с основным «Отправить»: писать можно и во время работы агента */
+.mc-stop {
+  width: 30px;
+  height: 30px;
+  margin-bottom: 3px;
+}
+
+.mc-bubble.user.is-queued {
+  border-style: dashed;
+  opacity: 0.82;
+}
+
+.mc-queued-tag {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(10.5px * var(--ui-fs, 1));
+  color: var(--muted-2, #8a93a0);
+  opacity: 0.9;
+}
+
 /* ── Голосовой звонок агенту ── */
 .mc-call {
   position: absolute;
