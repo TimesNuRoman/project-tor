@@ -106,6 +106,7 @@ const TOOL_LABELS: Record<string, string> = {
   computer: 'Компьютер',
   replay: 'Реплеи',
   github: 'GitHub',
+  bugreport: 'Баг-репорт',
   hosting: 'Хостинг',
   telegram: 'Телеграм',
   sandbox: 'Песочница',

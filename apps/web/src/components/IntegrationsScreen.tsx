@@ -1915,7 +1915,8 @@ export default function IntegrationsScreen({
                 </p>
                 <p className="st-note" style={{ marginTop: 6 }}>
                   Агент и мини-чат могут смотреть репозитории, issues и pull request, создавать их и комментировать, читать и
-                  коммитить файлы, искать по GitHub и проверять уведомления. Токен хранится{' '}
+                  коммитить файлы, искать по GitHub и проверять уведомления. Найденные баги самого Project Tor агент заводит в
+                  github.com/TimesNuRoman/project-tor/issues (инструмент bugreport). Токен хранится{' '}
                   {gh.st.local ? 'в этом браузере' : 'на твоём сервере'} и не попадает в запросы к ИИ.
                 </p>
                 {ghNote ? (
