@@ -842,6 +842,9 @@ export function registerTelegram(app: any, guard: Guard): void {
     const b = req.body ?? {};
     const cfg = loadConfig();
     const acct = findAccount(cfg, b.account ?? b.id);
+    // Пустой патч без аккаунта не должен плодить запись «вход не завершён».
+    const hasPatch = ['apiId', 'apiHash', 'phone', 'label'].some((k) => b[k] !== undefined);
+    if (!acct && !hasPatch) return telegramStatus();
     const target: TgAccount = acct ?? { id: newAccountId(cfg) };
     if (b.apiId !== undefined) {
       if (b.apiId === null || String(b.apiId).trim() === '') delete target.apiId;

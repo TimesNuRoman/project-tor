@@ -2445,3 +2445,12 @@
 }
 .st-input[readonly] { background: var(--panel-2); }
 
+/* Интеграции → Телеграм: карточка аккаунта в списке */
+.tg-acc {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px;
+  margin-bottom: 8px;
+  background: var(--panel-2);
+}
+

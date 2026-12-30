@@ -172,19 +172,28 @@ export async function telegramTest(account?: string): Promise<{ ok: boolean; sum
   return r as unknown as { ok: boolean; summary?: string; error?: string };
 }
 
+/** Ответ-статус сервера: ok: false — это ошибка, а не пустой список аккаунтов. */
+function statusOrThrow(r: Record<string, unknown>, fallback: string): TelegramStatus {
+  if (r && r.ok === false) throw new Error(String(r.error || fallback));
+  return r as unknown as TelegramStatus;
+}
+
 /** Выйти из аккаунта (account) или из всех сразу (без account). */
 export async function telegramReset(account?: string): Promise<TelegramStatus> {
-  return (await needSrv('/api/telegram/reset', jsonInit('POST', account ? { account } : {}), 30000)) as unknown as TelegramStatus;
+  const r = await needSrv('/api/telegram/reset', jsonInit('POST', account ? { account } : {}), 30000);
+  return statusOrThrow(r, 'Не удалось выйти из аккаунта');
 }
 
 /** Сделать аккаунт основным — с ним агент работает по умолчанию. */
 export async function telegramSetDefault(account: string): Promise<TelegramStatus> {
-  return (await needSrv('/api/telegram/default', jsonInit('POST', { account }), 15000)) as unknown as TelegramStatus;
+  const r = await needSrv('/api/telegram/default', jsonInit('POST', { account }), 15000);
+  return statusOrThrow(r, 'Не удалось выбрать основной аккаунт');
 }
 
 /** Переименовать аккаунт (подпись, по ней же агент его находит). */
 export async function telegramRename(account: string, label: string): Promise<TelegramStatus> {
-  return (await needSrv('/api/telegram/rename', jsonInit('POST', { account, label }), 15000)) as unknown as TelegramStatus;
+  const r = await needSrv('/api/telegram/rename', jsonInit('POST', { account, label }), 15000);
+  return statusOrThrow(r, 'Не удалось переименовать аккаунт');
 }
 
 export async function telegramRun(action: string, params: Record<string, unknown> = {}, timeoutMs = 60000): Promise<Record<string, unknown>> {
