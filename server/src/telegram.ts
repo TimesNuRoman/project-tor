@@ -369,6 +369,9 @@ async function ensureConnected(acct: TgAccount): Promise<TgBackend> {
 const INBOX_MAX = 200;
 const inbox: TgIncomingEvent[] = [];
 let inboxSeq = 0;
+/** Уже виденные входящие (аккаунт:чат:id) — чтобы одно сообщение не всплывало дважды, даже вытесненное из очереди. */
+const seenIncoming = new Set<string>();
+let lastSweepAt = 0;
 const watchedBackends = new WeakSet<TgBackend>();
 const inboxWaiters = new Set<() => void>();
 let watchTimer: ReturnType<typeof setInterval> | null = null;
@@ -396,7 +399,13 @@ function pushIncoming(accountId: string, raw: TgIncomingRaw): void {
   if (!watchEnabled(cfg)) return;
   const acct = cfg.accounts[accountId];
   if (!acct) return;
-  if (inbox.some((e) => e.accountId === accountId && e.chatId === raw.chatId && e.messageId === raw.messageId)) return;
+  const dedupKey = accountId + ':' + raw.chatId + ':' + raw.messageId;
+  if (seenIncoming.has(dedupKey)) return;
+  seenIncoming.add(dedupKey);
+  if (seenIncoming.size > 5000) {
+    const first = seenIncoming.values().next().value;
+    if (first !== undefined) seenIncoming.delete(first);
+  }
   const ev: TgIncomingEvent = {
     seq: ++inboxSeq,
     accountId,
@@ -443,6 +452,56 @@ function attachWatch(accountId: string, be: TgBackend): void {
 }
 
 /**
+ * Сверка непрочитанных чатов через Telegram: события NewMessage могли не дойти
+ * (обрыв, перезапуск, пропущенный апдейт). Непрочитанные входящие сообщения
+ * попадают в очередь как обычные события — с дедупликацией по чату и id.
+ */
+async function sweepInbox(minIntervalMs = 0): Promise<number> {
+  const now = Date.now();
+  if (minIntervalMs > 0 && now - lastSweepAt < minIntervalMs) return 0;
+  const cfg = loadConfig();
+  if (!watchEnabled(cfg)) return 0;
+  const list = Object.values(cfg.accounts).filter((a) => authorized(a));
+  if (!list.length) return 0;
+  lastSweepAt = now;
+  let added = 0;
+  for (const acct of list) {
+    try {
+      const be = await ensureConnected(acct);
+      const res = await be.listChats({ filter: 'unread', limit: 30 });
+      for (const chat of res.chats ?? []) {
+        if (!chat || !chat.id || !chat.unread) continue;
+        if (chat.type === 'channel') continue;
+        try {
+          const r = await be.readMessages(String(chat.id), { limit: Math.min(10, Math.max(1, chat.unread || 3)) });
+          for (const m of r.messages ?? []) {
+            if (!m || m.out || !m.id) continue;
+            const before = inboxSeq;
+            pushIncoming(acct.id, {
+              chatId: String(chat.id),
+              chatTitle: chat.title || m.from || String(chat.id),
+              chatType: chat.type || 'user',
+              ...(chat.username ? { chatUsername: chat.username } : {}),
+              messageId: m.id,
+              from: m.from || 'собеседник',
+              text: String(m.text ?? ''),
+              ...(m.media ? { media: m.media } : {}),
+              date: Number(m.date) || 0
+            });
+            if (inboxSeq > before) added++;
+          }
+        } catch {
+          /* один чат не должен ломать сверку остальных */
+        }
+      }
+    } catch {
+      /* нет связи с аккаунтом — попробуем в следующий раз */
+    }
+  }
+  return added;
+}
+
+/**
  * Подключить наблюдателей за входящими для всех авторизованных аккаунтов.
  * Повторяется по таймеру: после перезапуска сервера, нового входа или обрыва связи
  * соединение восстанавливается, и на него снова вешается обработчик сообщений.
@@ -464,6 +523,12 @@ async function syncWatch(): Promise<void> {
     }
   } finally {
     watchSyncing = false;
+  }
+  // Раз в ~16 секунд сверяем непрочитанные чаты: пропущенные события всё равно дойдут.
+  try {
+    await sweepInbox(16000);
+  } catch {
+    /* сверка не должна ронять наблюдение */
   }
 }
 
@@ -494,6 +559,12 @@ export interface TgInboxPoll {
  * wait — сколько миллисекунд держать long-poll в ожидании нового сообщения.
  */
 export async function pollTelegramInbox(afterRaw?: unknown, waitRaw?: unknown): Promise<TgInboxPoll> {
+  // Перед ожиданием сверяем непрочитанные чаты: событие могло потеряться.
+  try {
+    await sweepInbox(4000);
+  } catch {
+    /* */
+  }
   const waitMs = Math.min(25000, Math.max(0, Number(waitRaw) || 0));
   const afterNum = afterRaw === undefined || afterRaw === null || afterRaw === '' ? NaN : Number(afterRaw);
   const hasAfter = Number.isFinite(afterNum);
@@ -956,6 +1027,12 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
     };
   }
   if (action === 'inbox') {
+    // Сверяем непрочитанные чаты: если событие не дошло, inbox всё равно покажет входящие.
+    try {
+      await sweepInbox();
+    } catch {
+      /* */
+    }
     const cfg0 = loadConfig();
     const limit = Math.min(50, Math.max(1, Number(input.limit) || 20));
     const sinceRaw = input.since ?? input.after;
