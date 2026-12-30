@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
 import {
@@ -32,21 +32,23 @@ interface Props {
 
 type Filter = 'all' | VmScope;
 
-const FILTERS: { id: Filter; label: string }[] = [
-  { id: 'all', label: 'Всё' },
-  { id: 'chat', label: 'Основной чат' },
-  { id: 'mini', label: 'Мини-чат' },
-  { id: 'memory', label: 'Знания' },
-  { id: 'notes', label: 'Заметки' },
-  { id: 'projects', label: 'Проекты' },
-  { id: 'facts', label: 'Записи' },
-  { id: 'steps', label: 'Журнал шагов' },
-  { id: 'tasks', label: 'Задачи' },
-  { id: 'manuals', label: 'Мануалы' }
-];
+/** Порядок плиток «карты памяти»: сначала то, что читают чаще всего. */
+const SCOPE_ORDER: VmScope[] = ['facts', 'chat', 'mini', 'memory', 'notes', 'projects', 'steps', 'tasks', 'manuals'];
+
+const SCOPE_META: Record<VmScope, { label: string; icon: string; hint: string }> = {
+  facts: { label: 'Записи', icon: 'pin', hint: 'что агент запомнил сам' },
+  chat: { label: 'Основной чат', icon: 'chat', hint: 'переписка в чате' },
+  mini: { label: 'Мини-чат', icon: 'phone', hint: 'короткие диалоги' },
+  memory: { label: 'Знания', icon: 'sparkles', hint: 'выученные факты' },
+  notes: { label: 'Заметки', icon: 'edit', hint: 'заметки проектов' },
+  projects: { label: 'Проекты', icon: 'layers', hint: 'описания проектов' },
+  steps: { label: 'Журнал шагов', icon: 'clock', hint: 'что делал агент' },
+  tasks: { label: 'Задачи', icon: 'check', hint: 'из календаря и дел' },
+  manuals: { label: 'Мануалы', icon: 'library', hint: 'справка по инструментам' }
+};
 
 const RANGES: { id: string; label: string }[] = [
-  { id: '', label: 'За всё время' },
+  { id: '', label: 'Всё время' },
   { id: '7d', label: '7 дней' },
   { id: '30d', label: '30 дней' }
 ];
@@ -77,37 +79,80 @@ function ago(ts: number): string {
   return dd + '.' + mm + '.' + dt.getFullYear();
 }
 
-function scopeIcon(scope: VmScope): string {
-  switch (scope) {
-    case 'chat':
-      return 'chat';
-    case 'mini':
-      return 'phone';
-    case 'memory':
-      return 'sparkles';
-    case 'notes':
-      return 'edit';
-    case 'projects':
-      return 'layers';
-    case 'facts':
-      return 'pin';
-    case 'steps':
-      return 'clock';
-    case 'tasks':
-      return 'check';
-    case 'manuals':
-      return 'library';
-    default:
-      return 'file';
-  }
+function dayKey(ts: number): string {
+  if (!ts) return 'none';
+  const d = new Date(ts);
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
+function dayLabel(ts: number): string {
+  if (!ts) return 'Без даты';
+  const d = new Date(ts);
+  const now = new Date();
+  const startOf = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((startOf(now) - startOf(d)) / 86400000);
+  if (diff === 0) return 'Сегодня';
+  if (diff === 1) return 'Вчера';
+  const months = [
+    'января',
+    'февраля',
+    'марта',
+    'апреля',
+    'мая',
+    'июня',
+    'июля',
+    'августа',
+    'сентября',
+    'октября',
+    'ноября',
+    'декабря'
+  ];
+  const sameYear = d.getFullYear() === now.getFullYear();
+  return d.getDate() + ' ' + months[d.getMonth()] + (sameYear ? '' : ' ' + d.getFullYear());
+}
+
+/** Дуговая диаграмма распределения памяти по областям. */
+function MemoryRing({ counts }: { counts: Record<VmScope, number> | null }) {
+  const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
+  const R = 46;
+  const C = 2 * Math.PI * R;
+  let acc = 0;
+  const segs = counts
+    ? SCOPE_ORDER.map((s) => {
+        const v = counts[s] ?? 0;
+        const frac = total ? v / total : 0;
+        const seg = { s, v, frac, off: acc };
+        acc += frac;
+        return seg;
+      }).filter((x) => x.frac > 0)
+    : [];
+  return (
+    <div className="vm-ring" aria-hidden="true">
+      <svg viewBox="0 0 120 120" className="vm-ring-svg">
+        <circle className="vm-ring-track" cx="60" cy="60" r={R} />
+        {segs.map((seg) => (
+          <circle
+            key={seg.s}
+            className="vm-ring-seg"
+            data-scope={seg.s}
+            cx="60"
+            cy="60"
+            r={R}
+            strokeDasharray={seg.frac * C + ' ' + C}
+            strokeDashoffset={-seg.off * C}
+          />
+        ))}
+      </svg>
+      <span className="vm-ring-num">{total}</span>
+      <span className="vm-ring-cap">записей</span>
+    </div>
+  );
 }
 
 /**
- * vMemory — виртуальная память приложения. Здесь видно всё, что агент знает
- * и помнит: переписку основного чата и мини-чата, знания, заметки проектов,
- * сами проекты, свои записи (facts), журнал шагов инструментов (steps)
- * и мануалы по работе с приложением (manuals). Поиск идёт по всем областям,
- * свои записи можно добавлять и удалять, журнал шагов — очищать.
+ * vMemory — виртуальная память приложения. «Карта памяти»: кольцо распределения,
+ * плитки областей со счётчиками, задачи, поиск и лента записей по дням.
+ * Свои записи можно добавлять, править построчно и удалять; журнал шагов — чистить.
  */
 export default function VMemoryScreen({
   onBack,
@@ -133,9 +178,10 @@ export default function VMemoryScreen({
   const [confirmClear, setConfirmClear] = useState(false);
   const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null);
 
-  // Менеджер задач: добавление, отметки выполнения, прогресс
+  // Задачи
   const [tasks, setTasks] = useState<VmTask[]>([]);
   const [taskText, setTaskText] = useState('');
+  const [tasksOpen, setTasksOpen] = useState(true);
 
   // Форма новой записи
   const [composing, setComposing] = useState(false);
@@ -144,8 +190,22 @@ export default function VMemoryScreen({
   const [cTags, setCTags] = useState('');
   const [cKind, setCKind] = useState('fact');
   const [lineDraft, setLineDraft] = useState('');
+  const searchRef = useRef<HTMLInputElement | null>(null);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
+
+  // ⌘K / Ctrl+K — сразу к поиску по памяти
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -303,165 +363,49 @@ export default function VMemoryScreen({
     return Object.values(counts).reduce((a, b) => a + b, 0);
   }, [counts]);
 
-  const chipLabel = (id: Filter, label: string) => {
-    if (id === 'all' || !counts) return label;
-    return label + ' · ' + (counts[id] ?? 0);
-  };
+  /** Лента, разбитая по дням: свежие сверху. */
+  const groups = useMemo(() => {
+    const out: { key: string; label: string; ts: number; items: VmItemView[] }[] = [];
+    for (const it of items) {
+      const k = dayKey(it.at);
+      let g = out.find((x) => x.key === k);
+      if (!g) {
+        g = { key: k, label: dayLabel(it.at), ts: it.at || 0, items: [] };
+        out.push(g);
+      }
+      g.items.push(it);
+    }
+    return out;
+  }, [items]);
+
+  const latestAt = useMemo(() => {
+    let m = 0;
+    for (const it of items) if (it.at > m) m = it.at;
+    return m;
+  }, [items]);
+
+  const title = query ? 'Найдено' : filter === 'all' ? 'Последние записи' : SCOPE_META[filter].label;
 
   return (
     <div className="pm vm">
       <div className="pm-scroll">
         <div className="pg">
           <header className="st-top vm-top">
-            <h1>vMemory</h1>
+            <div className="vm-title">
+              <h1>vMemory</h1>
+              <span className="vm-sub">память приложения</span>
+            </div>
             <button
-              className="vr-icon-btn vm-add"
+              className={'vm-memo' + (composing ? ' is-open' : '')}
               title={composing ? 'Свернуть форму записи' : 'Запомнить запись'}
               aria-label={composing ? 'Свернуть форму записи' : 'Запомнить запись'}
               aria-expanded={composing}
               onClick={() => setComposing((v) => !v)}
             >
-              <Icon name={composing ? 'close' : 'plus'} size={20} />
+              <Icon name={composing ? 'close' : 'plus'} size={18} />
+              <span>{composing ? 'Свернуть' : 'Запомнить'}</span>
             </button>
           </header>
-
-          <div className="vr-stats vm-stats">
-            <span className="vr-stat">
-              Всего записей: <b>{allCount}</b>
-            </span>
-            <span className="vr-stat">
-              Записи: <b>{counts?.facts ?? 0}</b>
-            </span>
-            <span className="vr-stat">
-              Задачи: <b>{counts?.tasks ?? 0}</b>
-            </span>
-            <span className="vr-stat">
-              Шаги: <b>{counts?.steps ?? 0}</b>
-            </span>
-            <span className="vr-stat">
-              Мануалы: <b>{counts?.manuals ?? 0}</b>
-            </span>
-          </div>
-
-          <section className="vm-tasks" aria-label="Задачи">
-            <div className="vm-tasks-head">
-              <h2>Задачи</h2>
-              {tasks.length ? (
-                <>
-                  <span className="vm-tasks-prog">
-                    {tasksDone}/{tasks.length}
-                  </span>
-                  <span className="vm-tasks-bar" aria-hidden="true">
-                    <i style={{ width: tasksPct + '%' }} />
-                  </span>
-                  {tasksDone ? (
-                    <button className="vm-tasks-clear" onClick={clearDoneTasks} title="Убрать выполненные задачи">
-                      Убрать выполненные
-                    </button>
-                  ) : null}
-                </>
-              ) : null}
-            </div>
-            <form
-              className="vm-task-add"
-              onSubmit={(e) => {
-                e.preventDefault();
-                addTask();
-              }}
-            >
-              <input
-                className="vm-input"
-                placeholder="Что нужно сделать…"
-                aria-label="Новая задача"
-                value={taskText}
-                onChange={(e) => setTaskText(e.target.value)}
-              />
-              <button className="vm-task-btn" type="submit" disabled={!taskText.trim()} aria-label="Добавить задачу">
-                <Icon name="plus" size={17} />
-              </button>
-            </form>
-            {tasks.length ? (
-              <ul className="vm-task-list">
-                {tasks.map((t) => (
-                  <li key={t.id} className={'vm-task' + (t.done ? ' is-done' : '')}>
-                    <button
-                      className="vm-task-check"
-                      aria-pressed={t.done}
-                      aria-label={t.done ? 'Снять отметку: ' + t.text : 'Отметить выполненной: ' + t.text}
-                      onClick={() => toggleTask(t.id)}
-                    >
-                      {t.done ? <Icon name="check" size={12} /> : null}
-                    </button>
-                    <span className="vm-task-text">{t.text}</span>
-                    <button
-                      className="vm-task-del"
-                      aria-label={'Удалить задачу: ' + t.text}
-                      onClick={() => removeTask(t.id)}
-                    >
-                      <Icon name="close" size={12} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-          </section>
-
-          <div className="pm-search-row">
-            <Icon name="search" size={17} />
-            <input
-              className="pm-search vm-search"
-              type="search"
-              placeholder="Поиск по памяти: что обсуждали, правила, шаги, мануалы"
-              aria-label="Поиск по vMemory"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            {query ? (
-              <button className="vm-clear-q" onClick={() => setQuery('')} aria-label="Очистить поиск">
-                <Icon name="close" size={15} />
-              </button>
-            ) : null}
-          </div>
-
-          <div className="vr-chips vm-chips" role="tablist" aria-label="Область памяти">
-            {FILTERS.map((f) => (
-              <button
-                key={f.id}
-                role="tab"
-                aria-selected={filter === f.id}
-                className={'pm-chip vm-chip' + (filter === f.id ? ' is-on' : '')}
-                data-scope={f.id}
-                onClick={() => setFilter(f.id)}
-              >
-                {chipLabel(f.id, f.label)}
-              </button>
-            ))}
-          </div>
-
-          <div className="vm-sub">
-            <div className="vm-range" role="group" aria-label="Свежесть записей">
-              {RANGES.map((r) => (
-                <button
-                  key={r.id || 'all'}
-                  className={'vm-range-btn' + (range === r.id ? ' is-on' : '')}
-                  aria-pressed={range === r.id}
-                  onClick={() => setRange(r.id)}
-                >
-                  {r.label}
-                </button>
-              ))}
-            </div>
-            {filter === 'steps' ? (
-              <button
-                className={'vm-danger' + (confirmClear ? ' is-confirm' : '')}
-                onClick={clearSteps}
-                disabled={!counts?.steps}
-              >
-                <Icon name="trash" size={15} />
-                {confirmClear ? 'Точно очистить?' : 'Очистить журнал'}
-              </button>
-            ) : null}
-          </div>
 
           {composing ? (
             <section className="vm-form" aria-label="Новая запись vMemory">
@@ -501,6 +445,178 @@ export default function VMemoryScreen({
             </section>
           ) : null}
 
+          <section className="vm-hero" aria-label="Карта памяти">
+            <div className="vm-hero-side">
+              <MemoryRing counts={counts} />
+              <div className="vm-hero-text">
+                <strong>{allCount}</strong>
+                <span>записей в памяти</span>
+                {latestAt ? <em>свежее — {ago(latestAt)}</em> : null}
+              </div>
+            </div>
+            <div className="vm-map" role="tablist" aria-label="Область памяти">
+              {SCOPE_ORDER.map((s) => {
+                const meta = SCOPE_META[s];
+                const on = filter === s;
+                return (
+                  <button
+                    key={s}
+                    role="tab"
+                    aria-selected={on}
+                    className={'vm-tile' + (on ? ' is-on' : '')}
+                    data-scope={s}
+                    title={meta.hint}
+                    onClick={() => setFilter(on ? 'all' : s)}
+                  >
+                    <span className="vm-tile-ic">
+                      <Icon name={meta.icon} size={16} />
+                    </span>
+                    <span className="vm-tile-num">{counts ? (counts[s] ?? 0) : '…'}</span>
+                    <span className="vm-tile-label">{meta.label}</span>
+                  </button>
+                );
+              })}
+              <button
+                role="tab"
+                aria-selected={filter === 'all'}
+                className={'vm-tile vm-tile-all' + (filter === 'all' ? ' is-on' : '')}
+                data-scope="all"
+                onClick={() => setFilter('all')}
+              >
+                <span className="vm-tile-ic">
+                  <Icon name="grid" size={16} />
+                </span>
+                <span className="vm-tile-num">{counts ? allCount : '…'}</span>
+                <span className="vm-tile-label">Всё</span>
+              </button>
+            </div>
+          </section>
+
+          <section className={'vm-tasks' + (tasksOpen ? ' is-open' : '')} aria-label="Задачи">
+            <button className="vm-tasks-bar-btn" aria-expanded={tasksOpen} onClick={() => setTasksOpen((v) => !v)}>
+              <h2>Задачи</h2>
+              {tasks.length ? (
+                <>
+                  <span className="vm-tasks-prog">
+                    {tasksDone}/{tasks.length}
+                  </span>
+                  <span className="vm-tasks-bar" aria-hidden="true">
+                    <i style={{ width: tasksPct + '%' }} />
+                  </span>
+                </>
+              ) : (
+                <span className="vm-tasks-prog">пока пусто</span>
+              )}
+              <span className="vm-caret" aria-hidden="true">
+                <Icon name={tasksOpen ? 'chevronUp' : 'chevronDown'} size={15} />
+              </span>
+            </button>
+            {tasksOpen ? (
+              <div className="vm-tasks-body">
+                {tasksDone ? (
+                  <button className="vm-tasks-clear" onClick={clearDoneTasks} title="Убрать выполненные задачи">
+                    Убрать выполненные
+                  </button>
+                ) : null}
+                <form
+                  className="vm-task-add"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    addTask();
+                  }}
+                >
+                  <input
+                    className="vm-input"
+                    placeholder="Что нужно сделать…"
+                    aria-label="Новая задача"
+                    value={taskText}
+                    onChange={(e) => setTaskText(e.target.value)}
+                  />
+                  <button className="vm-task-btn" type="submit" disabled={!taskText.trim()} aria-label="Добавить задачу">
+                    <Icon name="plus" size={17} />
+                  </button>
+                </form>
+                {tasks.length ? (
+                  <ul className="vm-task-list">
+                    {tasks.map((t) => (
+                      <li key={t.id} className={'vm-task' + (t.done ? ' is-done' : '')}>
+                        <button
+                          className="vm-task-check"
+                          aria-pressed={t.done}
+                          aria-label={t.done ? 'Снять отметку: ' + t.text : 'Отметить выполненной: ' + t.text}
+                          onClick={() => toggleTask(t.id)}
+                        >
+                          {t.done ? <Icon name="check" size={12} /> : null}
+                        </button>
+                        <span className="vm-task-text">{t.text}</span>
+                        <button
+                          className="vm-task-del"
+                          aria-label={'Удалить задачу: ' + t.text}
+                          onClick={() => removeTask(t.id)}
+                        >
+                          <Icon name="close" size={12} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : null}
+          </section>
+
+          <div className="vm-bar">
+            <div className="pm-search-row vm-searchrow">
+              <Icon name="search" size={17} />
+              <input
+                className="pm-search vm-search"
+                ref={searchRef}
+                type="search"
+                placeholder="Поиск по памяти: договорённости, шаги, мануалы…"
+                aria-label="Поиск по vMemory"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+              {query ? (
+                <button className="vm-clear-q" onClick={() => setQuery('')} aria-label="Очистить поиск">
+                  <Icon name="close" size={15} />
+                </button>
+              ) : (
+                <span className="vm-kbd" aria-hidden="true">
+                  ⌘K
+                </span>
+              )}
+            </div>
+            <div className="vm-sub-row">
+              <div className="vm-range" role="group" aria-label="Свежесть записей">
+                {RANGES.map((r) => (
+                  <button
+                    key={r.id || 'all'}
+                    className={'vm-range-btn' + (range === r.id ? ' is-on' : '')}
+                    aria-pressed={range === r.id}
+                    onClick={() => setRange(r.id)}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+              {filter !== 'all' ? (
+                <button className="vm-back-all" onClick={() => setFilter('all')}>
+                  <Icon name="close" size={13} /> {SCOPE_META[filter].label}
+                </button>
+              ) : null}
+              {filter === 'steps' ? (
+                <button
+                  className={'vm-danger' + (confirmClear ? ' is-confirm' : '')}
+                  onClick={clearSteps}
+                  disabled={!counts?.steps}
+                >
+                  <Icon name="trash" size={15} />
+                  {confirmClear ? 'Точно очистить?' : 'Очистить журнал'}
+                </button>
+              ) : null}
+            </div>
+          </div>
+
           {note ? (
             <div className={'vr-note vm-note' + (note.err ? ' is-err' : '')} role="status">
               {note.text}
@@ -508,108 +624,122 @@ export default function VMemoryScreen({
           ) : null}
 
           <div className="vm-head">
-            <h2>{query ? 'Найдено' : filter === 'all' ? 'Последние записи' : 'Записи'}</h2>
+            <h2>{title}</h2>
             <span className="vm-count">{loading ? '…' : total}</span>
           </div>
 
           {items.length ? (
-            <div className="vm-list" data-vm-list="1">
-              {items.map((it) => {
-                const open = openId === it.id;
-                const full = open && openFull && openFull.id === it.id ? openFull : null;
-                return (
-                  <article
-                    key={it.id}
-                    className={'vm-card' + (open ? ' is-open' : '')}
-                    data-scope={it.scope}
-                    data-vm-id={it.id}
-                  >
-                    <button className="vm-card-btn" onClick={() => void openCard(it.id)} aria-expanded={open}>
-                      <span className={'vm-ic vm-ic-' + it.scope} aria-hidden="true">
-                        <Icon name={scopeIcon(it.scope)} size={17} />
-                      </span>
-                      <span className="vm-card-main">
-                        <span className="vm-card-title">{it.title || 'Без заголовка'}</span>
-                        <span className="vm-card-meta">
-                          {it.scopeLabel}
-                          {it.where ? ' · ' + it.where : ''}
-                          {it.at ? ' · ' + ago(it.at) : ''}
-                        </span>
-                        {!open ? <span className="vm-card-snip">{it.snippet || it.text}</span> : null}
-                      </span>
-                      <span className="vm-caret" aria-hidden="true">
-                        <Icon name={open ? 'chevronUp' : 'chevronDown'} size={16} />
-                      </span>
-                    </button>
-                    {open ? (
-                      <div className="vm-card-body">
-                        {it.editKind ? (
-                          <div className="vm-lines">
-                            {(full?.head ?? it.head) ? (
-                              <pre className="vm-card-head">{full?.head ?? it.head}</pre>
-                            ) : null}
-                            {(full?.editText ?? it.editText ?? '')
-                              .split(/\r?\n/)
-                              .map((l) => l.trim())
-                              .filter(Boolean)
-                              .map((l, i) => (
-                                <div className="vm-line" key={i}>
-                                  <span className="vm-line-text">{l}</span>
-                                  <button
-                                    className="vm-line-del"
-                                    onClick={() => void removeLine(it.id, i + 1)}
-                                    title="Удалить строку"
-                                    aria-label={'Удалить строку: ' + l}
-                                  >
-                                    <Icon name="close" size={13} />
-                                  </button>
-                                </div>
-                              ))}
-                            <div className="vm-line-add">
-                              <input
-                                className="vm-input"
-                                value={lineDraft}
-                                placeholder="Добавить строку…"
-                                onChange={(e) => setLineDraft(e.target.value)}
-                                onKeyDown={(e) => { if (e.key === 'Enter') void addLine(it.id); }}
-                              />
-                              <button className="vm-line-btn" onClick={() => void addLine(it.id)}>
-                                Добавить
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <pre className="vm-card-text">{full?.text || it.text}</pre>
-                        )}
-                        {it.tags && it.tags.length ? (
-                          <div className="vm-tags">
-                            {it.tags.map((t) => (
-                              <span key={t} className="vm-tag">
-                                {t}
+            <div className="vm-timeline" data-vm-list="1">
+              {groups.map((g) => (
+                <section key={g.key} className="vm-day" aria-label={g.label}>
+                  <div className="vm-day-head">
+                    <span className="vm-day-dot" aria-hidden="true" />
+                    <span className="vm-day-label">{g.label}</span>
+                    <span className="vm-day-line" aria-hidden="true" />
+                    <span className="vm-day-n">{g.items.length}</span>
+                  </div>
+                  <div className="vm-list">
+                    {g.items.map((it) => {
+                      const open = openId === it.id;
+                      const full = open && openFull && openFull.id === it.id ? openFull : null;
+                      return (
+                        <article
+                          key={it.id}
+                          className={'vm-card' + (open ? ' is-open' : '')}
+                          data-scope={it.scope}
+                          data-vm-id={it.id}
+                        >
+                          <button className="vm-card-btn" onClick={() => void openCard(it.id)} aria-expanded={open}>
+                            <span className="vm-ic" aria-hidden="true">
+                              <Icon name={SCOPE_META[it.scope]?.icon || 'file'} size={17} />
+                            </span>
+                            <span className="vm-card-main">
+                              <span className="vm-card-title">{it.title || 'Без заголовка'}</span>
+                              <span className="vm-card-meta">
+                                <span className="vm-card-scope">{it.scopeLabel}</span>
+                                {it.where ? ' · ' + it.where : ''}
+                                {it.at ? ' · ' + ago(it.at) : ''}
                               </span>
-                            ))}
-                          </div>
-                        ) : null}
-                        {it.editKind ? (
-                          <button
-                            className={'vm-danger' + (confirmId === it.id ? ' is-confirm' : '')}
-                            onClick={() => void forget(it.id)}
-                          >
-                            <Icon name="trash" size={15} />
-                            {confirmId === it.id
-                              ? it.editKind === 'fact'
-                                ? 'Точно забыть?'
-                                : 'Точно удалить?'
-                              : it.editKind === 'fact'
-                                ? 'Забыть запись'
-                                : 'Удалить запись'}
+                              {!open ? <span className="vm-card-snip">{it.snippet || it.text}</span> : null}
+                            </span>
+                            <span className="vm-caret" aria-hidden="true">
+                              <Icon name={open ? 'chevronUp' : 'chevronDown'} size={16} />
+                            </span>
                           </button>
-                        ) : null}
-                      </div>
-                    ) : null}
-                  </article>
-                );
-              })}
+                          {open ? (
+                            <div className="vm-card-body">
+                              {it.editKind ? (
+                                <div className="vm-lines">
+                                  {(full?.head ?? it.head) ? (
+                                    <pre className="vm-card-head">{full?.head ?? it.head}</pre>
+                                  ) : null}
+                                  {(full?.editText ?? it.editText ?? '')
+                                    .split(/\r?\n/)
+                                    .map((l) => l.trim())
+                                    .filter(Boolean)
+                                    .map((l, i) => (
+                                      <div className="vm-line" key={i}>
+                                        <span className="vm-line-text">{l}</span>
+                                        <button
+                                          className="vm-line-del"
+                                          onClick={() => void removeLine(it.id, i + 1)}
+                                          title="Удалить строку"
+                                          aria-label={'Удалить строку: ' + l}
+                                        >
+                                          <Icon name="close" size={13} />
+                                        </button>
+                                      </div>
+                                    ))}
+                                  <div className="vm-line-add">
+                                    <input
+                                      className="vm-input"
+                                      value={lineDraft}
+                                      placeholder="Добавить строку…"
+                                      onChange={(e) => setLineDraft(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') void addLine(it.id);
+                                      }}
+                                    />
+                                    <button className="vm-line-btn" onClick={() => void addLine(it.id)}>
+                                      Добавить
+                                    </button>
+                                  </div>
+                                </div>
+                              ) : (
+                                <pre className="vm-card-text">{full?.text || it.text}</pre>
+                              )}
+                              {it.tags && it.tags.length ? (
+                                <div className="vm-tags">
+                                  {it.tags.map((t) => (
+                                    <span key={t} className="vm-tag">
+                                      {t}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {it.editKind ? (
+                                <button
+                                  className={'vm-danger' + (confirmId === it.id ? ' is-confirm' : '')}
+                                  onClick={() => void forget(it.id)}
+                                >
+                                  <Icon name="trash" size={15} />
+                                  {confirmId === it.id
+                                    ? it.editKind === 'fact'
+                                      ? 'Точно забыть?'
+                                      : 'Точно удалить?'
+                                    : it.editKind === 'fact'
+                                      ? 'Забыть запись'
+                                      : 'Удалить запись'}
+                                </button>
+                              ) : null}
+                            </div>
+                          ) : null}
+                        </article>
+                      );
+                    })}
+                  </div>
+                </section>
+              ))}
             </div>
           ) : loading ? (
             <div className="vm-empty">Загружаю память…</div>
