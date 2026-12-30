@@ -28,7 +28,7 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
     'bot_set — изменить имя/описание (name, description, shortDescription); bot_commands — показать или задать команды (commands — строки «start — Запуск бота», clear:true — удалить); ' +
     'bot_webhook — показать или задать webhook (webhook — https-адрес, "-" или clear:true — удалить); bot_send — отправить сообщение от имени бота (bot, chat — id/@username, text, replyTo); bot_updates — последние сообщения, которые написали боту. ' +
     'Сообщения боту приходят в мини-чат как входящие Telegram с пометкой @username бота — отвечай на них через bot_send от имени бота. ' +
-    'Не подключён — войти на my.telegram.org.',
+    'Не подключён — сказать пользователю открыть Интеграции → Телеграм и войти по номеру телефона и коду (api_id/api_hash приложения уже встроены).',
   input_schema: {
     type: 'object',
     properties: {

@@ -1820,8 +1820,9 @@ export default function IntegrationsScreen({
                     ) : (
                       <p className="st-note">Новый аккаунт Telegram.</p>
                     )}
-                    <p className="st-note" style={{ marginTop: 6 }}>
-                      Понадобятся api_id и api_hash из{' '}
+                    <p className="st-note" style={{ marginTop: 6 }} data-telegram="builtin-hint">
+                      Вход через приложение Project Tor: api_id и api_hash уже встроены — нужен только номер телефона и
+                      код из Telegram. Свои api_id/api_hash (из{' '}
                       <a
                         className="st-link"
                         href="https://my.telegram.org/apps"
@@ -1831,7 +1832,7 @@ export default function IntegrationsScreen({
                       >
                         my.telegram.org → API development tools
                       </a>
-                      .
+                      ) можно указать ниже — они перекроют встроенные.
                     </p>
                     {tgStep === 'creds' ? (
                       <div data-telegram="form-creds">
@@ -1848,7 +1849,7 @@ export default function IntegrationsScreen({
                           <input
                             className="st-input"
                             data-telegram="api-id"
-                            placeholder="api_id (например 12345678)"
+                            placeholder="api_id (необязательно — встроен)"
                             value={tgForm.apiId}
                             onChange={(e) => setTgForm((f) => ({ ...f, apiId: e.target.value }))}
                           />
@@ -1857,7 +1858,7 @@ export default function IntegrationsScreen({
                             data-telegram="api-hash"
                             type="password"
                             autoComplete="off"
-                            placeholder="api_hash (32 символа)"
+                            placeholder="api_hash (необязательно — встроен)"
                             value={tgForm.apiHash}
                             onChange={(e) => setTgForm((f) => ({ ...f, apiHash: e.target.value }))}
                           />
@@ -1878,7 +1879,7 @@ export default function IntegrationsScreen({
                           <button
                             className="st-btn"
                             data-telegram="send-code"
-                            disabled={tgBusy || !tgForm.apiId.trim() || !tgForm.apiHash.trim() || !tgForm.phone.trim()}
+                            disabled={tgBusy || !tgForm.phone.trim()}
                             onClick={() => void tgStart()}
                           >
                             {tgBusy ? 'Отправляем код…' : 'Получить код в Telegram'}

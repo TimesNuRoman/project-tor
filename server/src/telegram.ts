@@ -11,8 +11,10 @@
  * Старый одиночный формат { apiId, apiHash, phone, session, me } читается как
  * один аккаунт с id «default».
  *
- * Вход: api_id и api_hash с my.telegram.org → номер → код из Telegram → облачный
- * пароль (если включён). Код и пароль в модель и в журнал не попадают.
+ * Вход: номер → код из Telegram → облачный пароль (если включён). api_id и
+ * api_hash уже встроены (приложение Project Tor), свои можно указать вручную
+ * или задать через PANEL_TG_API_ID / PANEL_TG_API_HASH. Код и пароль в модель и
+ * в журнал не попадают.
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -285,6 +287,24 @@ export function validApiHash(v: unknown): string {
   const s = String(v ?? '').trim();
   return /^[0-9a-f]{16,64}$/i.test(s) ? s : '';
 }
+
+/**
+ * Встроенное приложение Telegram (my.telegram.org → API development tools):
+ * благодаря ему вход идёт только по номеру и коду — свои api_id/api_hash
+ * вводить не нужно. Свои значения можно переопределить переменными
+ * окружения PANEL_TG_API_ID и PANEL_TG_API_HASH.
+ */
+export const DEFAULT_TG_API_ID = validApiId(process.env.PANEL_TG_API_ID) || 32509674;
+export const DEFAULT_TG_API_HASH =
+  validApiHash(process.env.PANEL_TG_API_HASH) || '57df6071eec8b8425315b85673a1135e';
+
+/** api_id/api_hash аккаунта, а если не заданы — встроенные. */
+export function tgCreds(a: { apiId?: number; apiHash?: string } | null | undefined): { apiId: number; apiHash: string } {
+  return {
+    apiId: validApiId(a?.apiId) || DEFAULT_TG_API_ID,
+    apiHash: validApiHash(a?.apiHash) || DEFAULT_TG_API_HASH,
+  };
+}
 export function normPhone(v: unknown): string {
   let s = String(v ?? '').trim().replace(/[\s()\-]/g, '');
   if (s && !s.startsWith('+')) s = '+' + s;
@@ -346,7 +366,8 @@ function entryOf(accountId: string): PoolEntry | undefined {
 }
 
 export function authorized(a: TgAccount | null | undefined): boolean {
-  return !!(a && a.apiId && a.apiHash && a.session && a.me);
+  // api_id/api_hash необязательны: без них используется встроенное приложение.
+  return !!(a && a.session && a.me);
 }
 
 function newAccountId(cfg: TgCfg): string {
@@ -378,17 +399,18 @@ function accountTag(a: TgAccount): Record<string, unknown> {
 
 /** Подключиться к Telegram с сохранённой сессией аккаунта (если ещё не подключён). */
 async function ensureConnected(acct: TgAccount): Promise<TgBackend> {
-  if (!acct.apiId || !acct.apiHash || !acct.session || !acct.me) {
+  if (!acct.session || !acct.me) {
     throw new Error('TELEGRAM_NEEDS_LOGIN');
   }
+  const creds = tgCreds(acct);
   let e = pool.get(acct.id);
   if (!e) {
     e = { be: await newBackend(), connKey: '' };
     pool.set(acct.id, e);
   }
-  const key = String(acct.apiId) + ':' + acct.session.slice(0, 16) + ':' + acct.session.length;
+  const key = String(creds.apiId) + ':' + acct.session.slice(0, 16) + ':' + acct.session.length;
   if (!e.be.isConnected() || e.connKey !== key) {
-    await e.be.connect(acct.session, acct.apiId, acct.apiHash);
+    await e.be.connect(acct.session, creds.apiId, creds.apiHash);
     e.connKey = key;
   }
   return e.be;
@@ -895,6 +917,10 @@ export interface TelegramStatus {
   notify: boolean;
   /** Агент сам отвечает на личные входящие (по умолчанию true). */
   autoReply: boolean;
+  /** Вход возможен без своих api_id/api_hash — приложение уже встроено. */
+  builtinApp: boolean;
+  /** Встроенный api_id (не секрет: он и так в сборке приложения). */
+  builtinApiId: string;
 }
 
 function maskMe(me: TgMe | undefined): TgMe | null {
@@ -935,7 +961,9 @@ export function telegramStatus(): TelegramStatus {
     defaultId: cfg.defaultId,
     accounts,
     notify: cfg.notify !== false,
-    autoReply: cfg.autoReply !== false
+    autoReply: cfg.autoReply !== false,
+    builtinApp: true,
+    builtinApiId: String(DEFAULT_TG_API_ID)
   };
 }
 
@@ -986,10 +1014,10 @@ export async function loginStart(
   labelRaw?: unknown,
   accountRef?: unknown
 ): Promise<{ ok: boolean; accountId?: string; phoneCodeHash?: string; phone?: string; viaApp?: boolean; error?: string }> {
-  const apiId = validApiId(apiIdRaw);
-  if (!apiId) return { ok: false, error: 'api_id — это число из my.telegram.org (например 12345678)' };
-  const apiHash = validApiHash(apiHashRaw);
-  if (!apiHash) return { ok: false, error: 'api_hash — 32 шестнадцатеричных символа из my.telegram.org' };
+  // Свои api_id/api_hash необязательны: без них вход идёт через встроенное
+  // приложение Project Tor (только номер и код).
+  const apiId = validApiId(apiIdRaw) || DEFAULT_TG_API_ID;
+  const apiHash = validApiHash(apiHashRaw) || DEFAULT_TG_API_HASH;
   const phone = normPhone(phoneRaw);
   if (!validPhone(phone)) return { ok: false, error: 'Номер телефона — с кодом страны, например +375291112233' };
   const cfg = loadConfig();

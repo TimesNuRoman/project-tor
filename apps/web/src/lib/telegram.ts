@@ -44,6 +44,9 @@ export interface TelegramStatus {
   notify?: boolean;
   /** Агент сам отвечает на личные входящие. */
   autoReply?: boolean;
+  /** Вход возможен без своих api_id/api_hash — приложение Project Tor уже встроено. */
+  builtinApp?: boolean;
+  builtinApiId?: string;
 }
 
 /** Входящее сообщение Telegram, которое приложение забирает для уведомлений. */
@@ -105,7 +108,7 @@ export interface TelegramLoginDone {
 }
 
 export const TG_NEED_SETUP =
-  'Телеграм не подключён. Пользователю нужно открыть Интеграции → Телеграм и войти в аккаунт: взять api_id и api_hash на my.telegram.org → API development tools, указать номер телефона, ввести код из Telegram и облачный пароль (если он включён). После этого станут доступны чаты, сообщения, поиск и отправка.';
+  'Телеграм не подключён. Пользователю нужно открыть Интеграции → Телеграм и войти в аккаунт: указать номер телефона и ввести код из Telegram (облачный пароль, если он включён). api_id и api_hash уже встроены в приложение Project Tor — свои вводить не нужно. После этого станут доступны чаты, сообщения, поиск и отправка.';
 
 async function srv(path: string, init: RequestInit = {}, timeoutMs = 30000): Promise<Record<string, unknown> | null> {
   let token = '';
