@@ -16,11 +16,13 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   description:
     'Telegram пользователя (его аккаунт, вход Интеграции → Телеграм): чаты и сообщения от его имени. ' +
     'О новых входящих приложение показывает уведомление; action inbox — недавние входящие, send — ответить (replyTo). ' +
-    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|send_voice|forward|delete|mark_read|download|bots|bot_create|bot_add|bot_info|bot_set|bot_commands|bot_webhook|bot_send|bot_updates|bot_remove. ' +
+    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|send_voice|send_photo|send_file|forward|delete|mark_read|download|bots|bot_create|bot_add|bot_info|bot_set|bot_commands|bot_webhook|bot_send|bot_updates|bot_remove. ' +
     'Аккаунтов может быть несколько: без account — основной, с account — указанный (подпись, id, @username, телефон), ' +
     'accounts — список всех подключённых. ' +
     'chat — имя, @username, id, t.me/…; chats — filter all|unread|archive, query; read — offsetId, topic; ' +
-    'search — query, chat; send — text, replyTo; send_voice — text (озвучить и отправить голосовым; голос и скорость берутся из настроек мини-чата, можно указать voice, speed, replyTo); forward — from, to, ids; delete — ids; download — id. ' +
+    'search — query, chat; send — text, replyTo; send_voice — text (озвучить и отправить голосовым; голос и скорость берутся из настроек мини-чата, можно указать voice, speed, replyTo); ' +
+    'send_photo — отправить фото из файла на компьютере (path — путь к jpg/png/webp/gif, caption, replyTo); send_file — отправить любой файл документом (path, caption, replyTo). Для отправки фото и файлов в Telegram всегда используй send_photo/send_file, а не инструмент computer. ' +
+    'forward — from, to, ids; delete — ids; download — id. ' +
     'Боты: bots — список подключённых; bot_create — создать нового бота через @BotFather (name — имя, username — @username, заканчивается на bot; account — с какого аккаунта писать @BotFather); ' +
     'bot_add — подключить готового бота по токену (token); bot_remove — отключить (bot); bot_info — профиль, команды и webhook (bot); ' +
     'bot_set — изменить имя/описание (name, description, shortDescription); bot_commands — показать или задать команды (commands — строки «start — Запуск бота», clear:true — удалить); ' +
@@ -29,7 +31,7 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | send_voice | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' },
+      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | send_voice | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' },
       account: { type: 'string', description: 'Аккаунт: подпись, id, @username или телефон. Пусто — основной' },
       chat: { type: 'string', description: 'Чат: имя, @username, id или ссылка t.me/…' },
       to: { type: 'string', description: 'Чат-получатель для forward' },
@@ -42,7 +44,9 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
       ids: { type: 'array', description: 'Id сообщений для forward или delete', items: { type: 'number' } },
       id: { type: 'number', description: 'Id сообщения (download, delete)' },
       text: { type: 'string', description: 'Текст сообщения для send или озвучки для send_voice' },
-      replyTo: { type: 'number', description: 'Id сообщения, на которое отвечаем (send, send_voice)' },
+      path: { type: 'string', description: 'Путь к файлу на компьютере для send_photo/send_file (например фото или скриншот)' },
+      caption: { type: 'string', description: 'Подпись к фото или файлу для send_photo/send_file (до 1024 символов)' },
+      replyTo: { type: 'number', description: 'Id сообщения, на которое отвечаем (send, send_voice, send_photo, send_file)' },
       voice: { type: 'string', description: 'Голос для send_voice: имя/id голоса (пусто — выбранный в мини-чате)' },
       speed: { type: 'number', description: 'Скорость речи для send_voice: 0.6–1.6 (пусто — выбранная в мини-чате)' },
       bot: { type: 'string', description: 'Бот для действий управления: id, @username или имя' },
@@ -252,6 +256,18 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
     const m = (r.message ?? {}) as Record<string, unknown>;
     return { summary: 'Сообщение отправлено в чат «' + title + '» (id ' + String(m.id ?? '?') + '): «' + tr(m.text ?? '', 160) + '».' };
   }
+  if (
+    action === 'send_photo' || action === 'photo' || action === 'send_picture' || action === 'sendpicture' || action === 'photo_message' || action === 'фото' ||
+    action === 'send_file' || action === 'send_document' || action === 'document' || action === 'send_doc' || action === 'file_message' ||
+    action === 'send_media' || action === 'media_message' || action === 'attach'
+  ) {
+    const title = String((r.chat as Record<string, unknown> | undefined)?.title ?? '');
+    const m = (r.message ?? {}) as Record<string, unknown>;
+    const media = String(r.kind ?? m.media ?? '');
+    const label = media === 'photo' ? 'Фото' : 'Файл';
+    const cap = m.text ? ' с подписью «' + tr(m.text, 160) + '»' : '';
+    return { summary: label + ' отправлено в чат «' + title + '» (id ' + String(m.id ?? '?') + ')' + cap + '.' };
+  }
   if (action === 'send_voice') {
     const title = String((r.chat as Record<string, unknown> | undefined)?.title ?? '');
     const msgs = Array.isArray(r.messages) ? (r.messages as { id?: number; durationSec?: number }[]) : [];
@@ -404,6 +420,16 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
     } else if (action === 'send' || action === 'send_message') {
       params.chat = str(input.chat ?? input.to);
       params.text = String(input.text ?? input.message ?? input.content ?? '');
+      if (input.replyTo !== undefined) params.replyTo = num(input.replyTo);
+    } else if (
+      action === 'send_photo' || action === 'photo' || action === 'send_picture' || action === 'sendpicture' || action === 'photo_message' || action === 'фото' ||
+      action === 'send_file' || action === 'send_document' || action === 'document' || action === 'send_doc' || action === 'file_message' ||
+      action === 'send_media' || action === 'media_message' || action === 'attach'
+    ) {
+      params.chat = str(input.chat ?? input.to);
+      params.path = str(input.path ?? input.file ?? input.photo ?? input.media);
+      if (input.caption !== undefined) params.caption = String(input.caption);
+      else if (input.text !== undefined) params.caption = String(input.text);
       if (input.replyTo !== undefined) params.replyTo = num(input.replyTo);
     } else if (action === 'send_voice' || action === 'voice' || action === 'voice_message' || action === 'голосовое') {
       params.chat = str(input.chat ?? input.to);

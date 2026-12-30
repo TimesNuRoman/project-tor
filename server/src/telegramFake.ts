@@ -4,7 +4,7 @@
  * входом: api_id 12345, api_hash 0123456789abcdef0123456789abcdef,
  * телефон +375291112233, код 12345, облачный пароль secret2fa.
  */
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { TgBackend, TgDialog, TgIncomingRaw, TgMessage } from './telegram';
 
@@ -63,6 +63,7 @@ export function createTelegramBackend(): TgBackend {
   let nextId = 1000;
   let incomingCb: ((msg: TgIncomingRaw) => void) | null = null;
   const voiceFiles = new Map<string, Buffer>();
+  const mediaFiles = new Map<string, Buffer>();
 
   function filesRoot(): string {
     return join(process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data'), 'telegram', 'files');
@@ -211,6 +212,38 @@ export function createTelegramBackend(): TgBackend {
       c.lastDate = msg.date;
       return { chat: { ...c }, message: msg };
     },
+    async sendMedia(opts) {
+      needConnected();
+      const c = findChat(opts.chat);
+      let buf: Buffer;
+      try {
+        buf = readFileSync(opts.path);
+      } catch {
+        throw new Error('Файл не найден: ' + opts.path);
+      }
+      const ext = String(opts.path).split('.').pop()?.toLowerCase() ?? '';
+      const isImg = ['jpg', 'jpeg', 'png', 'webp', 'gif'].includes(ext);
+      const kind = opts.kind === 'photo' ? 'photo' : opts.kind === 'document' ? 'document' : isImg ? 'photo' : 'document';
+      if (kind === 'photo' && !isImg) throw new Error('Для send_photo нужен файл изображения (jpg, png, webp или gif)');
+      const id = nextId++;
+      const date = Math.floor(Date.now() / 1000);
+      const caption = String(opts.caption ?? '');
+      const msg: FakeMsg = {
+        id,
+        chatId: c.id,
+        date,
+        from: 'Вы',
+        text: caption,
+        out: true,
+        media: kind,
+        ...(opts.replyTo ? { replyTo: opts.replyTo } : {})
+      };
+      msgsOf(c.id).push(msg);
+      mediaFiles.set(c.id + ':' + id, buf);
+      c.lastText = (caption || (kind === 'photo' ? '[фото]' : '[файл]')).slice(0, 120);
+      c.lastDate = date;
+      return { chat: { ...c }, message: msg, kind };
+    },
     async forwardMessages(opts) {
       needConnected();
       const from = findChat(opts.from);
@@ -249,7 +282,7 @@ export function createTelegramBackend(): TgBackend {
       if (!m.media) throw new Error('У сообщения нет вложения');
       const dir = join(filesRoot(), c.id);
       mkdirSync(dir, { recursive: true });
-      const stored = m.media === 'voice' ? voiceFiles.get(c.id + ':' + id) : undefined;
+      const stored = m.media === 'voice' ? voiceFiles.get(c.id + ':' + id) : mediaFiles.get(c.id + ':' + id);
       const name = m.media === 'photo' ? 'photo_' + id + '.jpg' : m.media === 'voice' ? 'voice_' + id + '.ogg' : 'file_' + id + '.bin';
       const path = join(dir, id + '_' + name);
       const buf = stored ?? (m.media === 'photo' ? Buffer.from('fake-jpeg-bytes:' + id) : Buffer.from('fake-document-bytes:' + id));
@@ -259,7 +292,7 @@ export function createTelegramBackend(): TgBackend {
         name,
         kind: m.media,
         size: buf.length,
-        ...(m.media === 'photo' ? { mime: 'image/jpeg' } : m.media === 'voice' ? { mime: 'audio/ogg' } : {})
+        ...(m.media === 'photo' ? { mime: 'image/jpeg' } : m.media === 'voice' ? { mime: 'audio/ogg' } : m.media === 'document' ? { mime: 'application/octet-stream' } : {})
       };
     },
     async createBot(opts) {

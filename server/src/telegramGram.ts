@@ -838,6 +838,34 @@ export function createTelegramBackend(): TgBackend {
       };
     },
 
+    async sendMedia(opts) {
+      const c = requireClient();
+      const entity = await resolveEntity(opts.chat);
+      const chatId = String(entity?.id ?? '');
+      const msg: any = await c.sendFile(entity, {
+        file: opts.path,
+        ...(opts.caption ? { caption: opts.caption } : {}),
+        ...(opts.replyTo ? { replyTo: opts.replyTo } : {}),
+        ...(opts.kind === 'document' ? { forceDocument: true } : {})
+      } as any);
+      rememberSent(chatId, Number(msg?.id ?? 0));
+      const chat: TgDialog = { id: chatId, title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+      const media = mediaKind(msg) || (opts.kind === 'photo' ? 'photo' : 'document');
+      return {
+        chat,
+        kind: media,
+        message: {
+          id: Number(msg?.id ?? 0),
+          chatId: chat.id,
+          date: Number(msg?.date ?? Math.floor(Date.now() / 1000)),
+          from: 'Вы',
+          text: String(opts.caption ?? msg?.message ?? ''),
+          out: true,
+          media
+        }
+      };
+    },
+
     async forwardMessages(opts) {
       const c = requireClient();
       const fromEntity = await resolveEntity(opts.from);
