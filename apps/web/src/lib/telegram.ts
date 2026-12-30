@@ -1,7 +1,8 @@
 /**
  * Telegram пользователя (режим аккаунта) для настроек и агента: вход по коду и
- * облачному паролю, статус, действия с чатами. Секреты (сессия, api_hash, код)
- * хранит только личный сервер Project Tor (data/telegram.json, права 0600).
+ * облачному паролю, статус, действия с чатами. Аккаунтов может быть несколько.
+ * Секреты (сессия, api_hash, код) хранит только личный сервер Project Tor
+ * (data/telegram.json, права 0600).
  */
 import { getServerUrl, getToken } from './api';
 import { clearHostToken, hostToken } from './hostAuth';
@@ -14,6 +15,20 @@ export interface TgMe {
   phone: string;
 }
 
+export interface TgAccountView {
+  id: string;
+  label: string;
+  isDefault: boolean;
+  configured: boolean;
+  hasSession: boolean;
+  connected: boolean;
+  apiId: string;
+  apiHashHint: string;
+  phone: string;
+  me: TgMe | null;
+  connectedAt?: number;
+}
+
 export interface TelegramStatus {
   ok?: boolean;
   configured: boolean;
@@ -23,10 +38,13 @@ export interface TelegramStatus {
   apiHashHint: string;
   phone: string;
   me: TgMe | null;
+  defaultId?: string;
+  accounts?: TgAccountView[];
 }
 
 export interface TelegramLoginStart {
   ok: boolean;
+  accountId?: string;
   phone?: string;
   viaApp?: boolean;
   error?: string;
@@ -34,6 +52,7 @@ export interface TelegramLoginStart {
 
 export interface TelegramLoginDone {
   ok: boolean;
+  accountId?: string;
   needPassword?: boolean;
   error?: string;
   status?: TelegramStatus;
@@ -114,34 +133,67 @@ export async function telegramSaveConfig(patch: Record<string, unknown>): Promis
   return (await needSrv('/api/telegram/config', jsonInit('POST', patch))) as unknown as TelegramStatus;
 }
 
-export async function telegramLoginStart(apiId: string, apiHash: string, phone: string): Promise<TelegramLoginStart> {
-  const r = await needSrv('/api/telegram/login/start', jsonInit('POST', { apiId, apiHash, phone }), 45000);
+export async function telegramLoginStart(
+  apiId: string,
+  apiHash: string,
+  phone: string,
+  label?: string,
+  account?: string
+): Promise<TelegramLoginStart> {
+  const body: Record<string, unknown> = { apiId, apiHash, phone };
+  if (label) body.label = label;
+  if (account) body.account = account;
+  const r = await needSrv('/api/telegram/login/start', jsonInit('POST', body), 45000);
   return r as unknown as TelegramLoginStart;
 }
 
-export async function telegramLoginCode(code: string): Promise<TelegramLoginDone> {
-  return (await needSrv('/api/telegram/login/code', jsonInit('POST', { code }), 45000)) as unknown as TelegramLoginDone;
+export async function telegramLoginCode(code: string, account?: string): Promise<TelegramLoginDone> {
+  const body: Record<string, unknown> = { code };
+  if (account) body.account = account;
+  return (await needSrv('/api/telegram/login/code', jsonInit('POST', body), 45000)) as unknown as TelegramLoginDone;
 }
 
-export async function telegramLoginPassword(password: string): Promise<TelegramLoginDone> {
-  return (await needSrv('/api/telegram/login/password', jsonInit('POST', { password }), 45000)) as unknown as TelegramLoginDone;
+export async function telegramLoginPassword(password: string, account?: string): Promise<TelegramLoginDone> {
+  const body: Record<string, unknown> = { password };
+  if (account) body.account = account;
+  return (await needSrv('/api/telegram/login/password', jsonInit('POST', body), 45000)) as unknown as TelegramLoginDone;
 }
 
-export async function telegramLoginCancel(): Promise<void> {
+export async function telegramLoginCancel(account?: string): Promise<void> {
   try {
-    await srv('/api/telegram/login/cancel', jsonInit('POST', {}), 10000);
+    await srv('/api/telegram/login/cancel', jsonInit('POST', account ? { account } : {}), 10000);
   } catch {
     /* необязательно */
   }
 }
 
-export async function telegramTest(): Promise<{ ok: boolean; summary?: string; error?: string }> {
-  const r = await needSrv('/api/telegram/test', jsonInit('POST', {}), 45000);
+export async function telegramTest(account?: string): Promise<{ ok: boolean; summary?: string; error?: string }> {
+  const r = await needSrv('/api/telegram/test', jsonInit('POST', account ? { account } : {}), 45000);
   return r as unknown as { ok: boolean; summary?: string; error?: string };
 }
 
-export async function telegramReset(): Promise<TelegramStatus> {
-  return (await needSrv('/api/telegram/reset', jsonInit('POST', {}), 30000)) as unknown as TelegramStatus;
+/** Ответ-статус сервера: ok: false — это ошибка, а не пустой список аккаунтов. */
+function statusOrThrow(r: Record<string, unknown>, fallback: string): TelegramStatus {
+  if (r && r.ok === false) throw new Error(String(r.error || fallback));
+  return r as unknown as TelegramStatus;
+}
+
+/** Выйти из аккаунта (account) или из всех сразу (без account). */
+export async function telegramReset(account?: string): Promise<TelegramStatus> {
+  const r = await needSrv('/api/telegram/reset', jsonInit('POST', account ? { account } : {}), 30000);
+  return statusOrThrow(r, 'Не удалось выйти из аккаунта');
+}
+
+/** Сделать аккаунт основным — с ним агент работает по умолчанию. */
+export async function telegramSetDefault(account: string): Promise<TelegramStatus> {
+  const r = await needSrv('/api/telegram/default', jsonInit('POST', { account }), 15000);
+  return statusOrThrow(r, 'Не удалось выбрать основной аккаунт');
+}
+
+/** Переименовать аккаунт (подпись, по ней же агент его находит). */
+export async function telegramRename(account: string, label: string): Promise<TelegramStatus> {
+  const r = await needSrv('/api/telegram/rename', jsonInit('POST', { account, label }), 15000);
+  return statusOrThrow(r, 'Не удалось переименовать аккаунт');
 }
 
 export async function telegramRun(action: string, params: Record<string, unknown> = {}, timeoutMs = 60000): Promise<Record<string, unknown>> {

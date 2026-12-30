@@ -11,6 +11,8 @@ import type { TgBackend, TgDialog, TgMessage } from './telegram';
 const API_ID = 12345;
 const API_HASH = '0123456789abcdef0123456789abcdef';
 const PHONE = '+375291112233';
+// Второй номер — чтобы проверять несколько аккаунтов: своя сессия и своё имя.
+const ALT_PHONE = '+375297778899';
 const CODE = '12345';
 const PASSWORD = 'secret2fa';
 const SESSION = 'fake-session-owner';
@@ -45,9 +47,18 @@ function seed(): { chats: TgDialog[]; msgs: Record<string, FakeMsg[]> } {
   };
 }
 
+/** Кто вошёл: у основного и второго номера разные id, @username и имя. */
+function meFor(phone: string): { id: string; username: string; firstName: string; lastName: string; phone: string } {
+  if (phone === ALT_PHONE) {
+    return { id: '77', username: 'alt_user', firstName: 'Пётр', lastName: 'Соколов', phone: ALT_PHONE };
+  }
+  return { id: '42', username: 'owner', firstName: 'Иван', lastName: 'Петров', phone: PHONE };
+}
+
 export function createTelegramBackend(): TgBackend {
   const state = seed();
   let connected = false;
+  let currentPhone = PHONE;
   let pending: { phone: string; phoneCodeHash: string; apiId: number; apiHash: string } | null = null;
   let nextId = 1000;
 
@@ -78,7 +89,7 @@ export function createTelegramBackend(): TgBackend {
     async sendCode(apiId, apiHash, phone) {
       if (apiId !== API_ID) throw new Error('API_ID_INVALID');
       if (String(apiHash).toLowerCase() !== API_HASH) throw new Error('API_HASH_INVALID');
-      if (phone !== PHONE) throw new Error('PHONE_NUMBER_INVALID');
+      if (phone !== PHONE && phone !== ALT_PHONE) throw new Error('PHONE_NUMBER_INVALID');
       pending = { phone, phoneCodeHash: 'fake-code-hash', apiId, apiHash };
       return { phoneCodeHash: 'fake-code-hash', maskedPhone: '+375••••••233', viaApp: true };
     },
@@ -92,16 +103,21 @@ export function createTelegramBackend(): TgBackend {
       if (password !== PASSWORD) throw new Error('PASSWORD_HASH_INVALID');
       pending = null;
       connected = true;
+      currentPhone = p.phone;
       return {
-        session: SESSION,
-        me: { id: '42', username: 'owner', firstName: 'Иван', lastName: 'Петров', phone: PHONE }
+        session: SESSION + ':' + p.phone,
+        me: meFor(p.phone)
       };
     },
     async cancelPending() {
       pending = null;
     },
     async connect(session, apiId, apiHash) {
-      if (session !== SESSION || apiId !== API_ID || String(apiHash).toLowerCase() !== API_HASH) throw new Error('AUTH_KEY_UNREGISTERED');
+      if (!String(session).startsWith(SESSION) || apiId !== API_ID || String(apiHash).toLowerCase() !== API_HASH) {
+        throw new Error('AUTH_KEY_UNREGISTERED');
+      }
+      // Сессия помнит номер: по нему понимаем, чей это аккаунт и кого отдавать в me().
+      currentPhone = String(session).includes(ALT_PHONE) ? ALT_PHONE : PHONE;
       connected = true;
     },
     isConnected() {
@@ -109,7 +125,7 @@ export function createTelegramBackend(): TgBackend {
     },
     async me() {
       needConnected();
-      return { id: '42', username: 'owner', firstName: 'Иван', lastName: 'Петров', phone: PHONE };
+      return meFor(currentPhone);
     },
     async listChats(opts) {
       needConnected();
