@@ -12,8 +12,8 @@ export const SANDBOX_TOOL_SCHEMA: ToolSchema = {
   name: 'sandbox',
   description:
     'Песочница агента: настоящий контейнер Docker/Podman (отдельная ФС, лимиты памяти/CPU/процессов, без доступа к файлам ПК и без токенов; папка песочницы смонтирована в /work). Если Docker/Podman недоступен — папка на сервере с проверками путей. Это не проект (проект в dev). ' +
-    'action: status (режим, контейнер, лимиты), prepare (собрать образ и запустить контейнер), recreate (пересоздать контейнер), list (path), read (path), write (path, content, append), mkdir, delete (recursive), move (path, to), ' +
-    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset (очистить папку и удалить контейнер). В контейнере команды идут в /work, файлы видны и действиям list/read/write; длинный вывод — выжимка + файл в .panel/logs, /dev/null и 2>&1 можно. Пример: exec node script.js.',
+    'action: status (режим, контейнер, лимиты), prepare (собрать образ и запустить контейнер), recreate (пересоздать контейнер), list (path), read (path, offset?, limit? — файл или кусок строк), write (path, content, append), mkdir, delete (recursive), move (path, to), ' +
+    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset (очистить папку и удалить контейнер). В контейнере команды идут в /work, файлы видны и действиям list/read/write; вывод команды до ~24 000 знаков отдаётся целиком, больше — выжимка (начало, ошибки, конец) + полный лог файлом в .panel/logs, который читается через read с offset и limit. /dev/null и 2>&1 можно. Пример: exec node script.js.',
   input_schema: {
     type: 'object',
     properties: {
@@ -25,9 +25,10 @@ export const SANDBOX_TOOL_SCHEMA: ToolSchema = {
       recursive: { type: 'boolean', description: 'Удалить папку со всем содержимым (delete)' },
       query: { type: 'string', description: 'Текст или регулярное выражение для search' },
       regex: { type: 'boolean', description: 'Считать query регулярным выражением' },
-      limit: { type: 'number', description: 'Сколько совпадений вернуть (search)' },
+      limit: { type: 'number', description: 'Сколько совпадений вернуть (search) или сколько строк вернуть (read)' },
       cmd: { type: 'string', description: 'Команда оболочки внутри папки песочницы (exec)' },
-      timeoutMs: { type: 'number', description: 'Таймаут команды в мс (exec, до 120000)' }
+      timeoutMs: { type: 'number', description: 'Таймаут команды в мс (exec, до 120000)' },
+      offset: { type: 'number', description: 'read: с какой строки начать (0 — с начала)' }
     },
     required: ['action']
   }
@@ -142,7 +143,7 @@ async function fmtExecDigest(r: Record<string, unknown>): Promise<string> {
     /* файл не сохранился — отдаём выжимку без пути */
   }
   const where = saved
-    ? '\n\nПолный вывод (' + d.lines + ' стр., ' + d.chars + ' знаков) сохранён в песочнице: ' + saved + '. Дочитай кусками: sandbox read path=' + saved + '.'
+    ? '\n\nПолный вывод (' + d.lines + ' стр., ' + d.chars + ' знаков) сохранён в песочнице: ' + saved + '. Нужные строки читай кусками: sandbox read path=' + saved + ' offset=<с какой строки, с 0> limit=<сколько строк>.'
     : '\n\n(Полный вывод не сохранён. Сузь команду или перенаправь вывод в файл: cmd > out.log.)';
   return d.head + where;
 }
@@ -160,9 +161,13 @@ function fmtResult(action: string, r: Record<string, unknown>): SandboxOut {
   if (action === 'read') {
     const text = String(r.text ?? '');
     const path = String(r.path ?? '');
-    return {
-      summary: cap('Файл «' + path + '» (' + humanBytes(Number(r.size) || 0) + ')' + (r.truncated ? ', показано начало' : '') + ':\n' + text)
-    };
+    const total = Number(r.totalLines) || 0;
+    const sliced = r.offset !== undefined || r.hasMore;
+    const range = sliced && total ? ' · строки ' + (Number(r.lineFrom) || 1) + '–' + (Number(r.lineTo) || total) + ' из ' + total : '';
+    const more = r.hasMore && r.lineTo
+      ? '\n… ещё ' + Math.max(0, total - Number(r.lineTo)) + ' строк: sandbox read path=' + path + ' offset=' + Number(r.lineTo) + ' limit=200'
+      : '';
+    return { summary: 'Файл «' + path + '» (' + humanBytes(Number(r.size) || 0) + range + '):\n' + text + more };
   }
   if (action === 'write' || action === 'append') {
     return { summary: 'Файл сохранён в песочнице: ' + String(r.path ?? '') + ' (' + humanBytes(Number(r.size) || 0) + (r.appended ? ', дописан' : '') + ').' };
@@ -265,6 +270,7 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
     if (input.recursive !== undefined) params.recursive = !!input.recursive;
     if (input.regex !== undefined) params.regex = !!input.regex;
     if (input.limit !== undefined) params.limit = Number(input.limit);
+    if (input.offset !== undefined) params.offset = Number(input.offset);
     if (input.timeoutMs !== undefined) params.timeoutMs = Number(input.timeoutMs);
     const action = raw === 'sh' || raw === 'shell' || raw === 'run' || raw === 'bash' || raw === 'cmd' ? 'exec' : raw;
     const step =

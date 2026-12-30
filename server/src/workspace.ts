@@ -392,8 +392,27 @@ export function registerWorkspace(app: FastifyInstance): void {
       if (op === 'read') {
         if (!existsSync(abs) || !statSync(abs).isFile()) return reply.code(404).send({ error: 'файл не найден' });
         const st = statSync(abs);
-        if (st.size > 1024 * 1024) return reply.code(413).send({ error: 'файл больше 1 МБ' });
-        return { ok: true, path: rel, content: readFileSync(abs, 'utf8') };
+        if (st.size > 32 * 1024 * 1024) return reply.code(413).send({ error: 'файл больше 32 МБ — прочитай его часть командой (head, tail, sed)' });
+        const full = readFileSync(abs, 'utf8');
+        const all = full.split(/\r?\n/);
+        const totalLines = all.length;
+        const offRaw = Math.trunc(Number(b.offset ?? b.from ?? 0));
+        const limRaw = Math.trunc(Number(b.limit ?? b.lines ?? 0));
+        const off = Number.isFinite(offRaw) && offRaw > 0 ? Math.min(offRaw, totalLines) : 0;
+        const end = Number.isFinite(limRaw) && limRaw > 0 ? Math.min(totalLines, off + limRaw) : totalLines;
+        const content = off === 0 && end === totalLines ? full : all.slice(off, end).join('\n');
+        const hasMore = end < totalLines;
+        return {
+          ok: true,
+          path: rel,
+          content,
+          totalLines,
+          offset: off,
+          lineFrom: totalLines ? off + 1 : 0,
+          lineTo: end,
+          hasMore,
+          truncated: off > 0 || hasMore
+        };
       }
       if (op === 'write') {
         const content = String(b.content ?? '');

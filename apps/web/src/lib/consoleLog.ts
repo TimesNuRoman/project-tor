@@ -58,8 +58,8 @@ export async function digestConsoleSummary(kind: string, full: string): Promise<
   const where = saved
     ? '\n\nПолный вывод (' + d.lines + ' стр., ' + d.chars + ' знаков) сохранён в файл: ' + saved.path +
       (saved.dir ? ' (папка: ' + saved.dir + ')' : '') +
-      '. Прочитать кусками: dev read path=' + saved.path +
-      '. Или поручи разбор веткой: branch mode=research scope=' + saved.path + '.'
-    : '\n\n(Полный вывод не сохранён: сервер не подключён. Подними timeoutMs или сузь команду.)';
+      '. Нужные строки читай кусками: dev read path=' + saved.path + ' offset=<с какой строки, с 0> limit=<сколько строк>' +
+      '. Или перенаправь вывод в файл (cmd > out.log) и читай его так же; можно поручить разбор веткой: branch mode=research scope=' + saved.path + '.'
+    : '\n\n(Полный вывод не сохранён: сервер не подключён. Перенаправь вывод в файл (cmd > out.log) или сузь команду.)';
   return d.head + where;
 }

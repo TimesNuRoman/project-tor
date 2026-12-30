@@ -29,7 +29,8 @@ const MAX_FILES = 2000;
 const MAX_BYTES = 200 * 1024 * 1024;
 const MAX_FILE = 2 * 1024 * 1024;
 const READ_LIMIT = 120000;
-const OUT_LIMIT = 16000;
+const OUT_LIMIT = 200000;
+const ERR_LIMIT = 100000;
 const CMD_LIMIT = 16000;
 const TIMEOUT_DEFAULT = 30000;
 const TIMEOUT_MAX = 120000;
@@ -297,7 +298,7 @@ function spawnCollected(bin: string, args: string[], opts: CollectOpts): Promise
     let timedOut = false;
     let finished = false;
     const collect = (buf: Buffer, toErr: boolean) => {
-      const cap = toErr ? 8000 : OUT_LIMIT;
+      const cap = toErr ? ERR_LIMIT : OUT_LIMIT;
       if (toErr) {
         if (errSize >= cap) {
           truncated = true;
@@ -923,12 +924,35 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
         throw notFound(rel);
       }
       if (st.isDirectory()) throw new Error('Это папка — выбери файл внутри: ' + rel);
-      if (st.size > 6 * 1024 * 1024) throw new Error('Файл слишком большой (' + Math.max(1, Math.round(st.size / 1048576)) + ' МБ) — прочитай часть командой (head, tail…)');
+      if (st.size > 32 * 1024 * 1024) throw new Error('Файл слишком большой (' + Math.max(1, Math.round(st.size / 1048576)) + ' МБ) — прочитай часть командой (head, tail…)');
       const buf = readFileSync(abs);
       if (buf.includes(0)) throw new Error('Файл бинарный — его нельзя показать текстом: ' + rel);
       const full = buf.toString('utf8');
-      const truncated = full.length > READ_LIMIT;
-      return { ok: true, path: rel, size: st.size, text: truncated ? full.slice(0, READ_LIMIT) : full, truncated };
+      const all = full.split(/\r?\n/);
+      const totalLines = all.length;
+      const offRaw = Math.trunc(Number(input.offset ?? input.from ?? 0));
+      const limRaw = Math.trunc(Number(input.limit ?? input.lines ?? 0));
+      const off = Number.isFinite(offRaw) && offRaw > 0 ? Math.min(offRaw, totalLines) : 0;
+      const end = Number.isFinite(limRaw) && limRaw > 0 ? Math.min(totalLines, off + limRaw) : totalLines;
+      let text = off === 0 && end === totalLines ? full : all.slice(off, end).join('\n');
+      let cut = false;
+      if (text.length > READ_LIMIT) {
+        text = text.slice(0, READ_LIMIT);
+        cut = true;
+      }
+      const hasMore = cut || end < totalLines;
+      return {
+        ok: true,
+        path: rel,
+        size: st.size,
+        text,
+        truncated: off > 0 || hasMore,
+        totalLines,
+        offset: off,
+        lineFrom: totalLines ? off + 1 : 0,
+        lineTo: end,
+        hasMore
+      };
     }
 
     if (action === 'write' || action === 'append') {

@@ -1203,7 +1203,7 @@ function spawnExec(bin: string, args: string[], ms: number, LIMIT: number, opts:
     let errBytes = 0;
     let timedOut = false;
     let truncated = false;
-    const CAP = 128 * 1024;
+    const CAP = 512 * 1024;
     const push = (arr: Buffer[], d: Buffer | string, which: 'o' | 'e'): void => {
       const b = Buffer.isBuffer(d) ? d : Buffer.from(String(d), 'utf8');
       const total = (which === 'o' ? outBytes : errBytes) + b.length;
@@ -1289,7 +1289,7 @@ export function execShell(cmdRaw: string, timeoutMsRaw?: number, cwdRaw?: string
     });
   }
   const ms = Math.max(500, Math.min(120000, Math.round(Number(timeoutMsRaw) || 30000)));
-  const LIMIT = 16000;
+  const LIMIT = 150000;
   const wantCwd = String(cwdRaw ?? '').trim();
   let cwd = homedir();
   if (wantCwd) {

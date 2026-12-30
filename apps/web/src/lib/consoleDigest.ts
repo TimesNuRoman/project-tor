@@ -6,13 +6,13 @@
  * из середины и конец — плюс путь к полному логу. Здесь только чистые функции.
  */
 
-/** Вывод длиннее этого числа знаков уже не отдаём в модель целиком. */
-export const CONSOLE_DIGEST_THRESHOLD = 1200;
+/** Вывод длиннее этого числа знаков уже не отдаём в модель целиком (до порога — как есть). */
+export const CONSOLE_DIGEST_THRESHOLD = 24000;
 /** Длина одной строки выжимки. */
-export const CONSOLE_DIGEST_LINE_MAX = 140;
-export const CONSOLE_DIGEST_HEAD_LINES = 4;
-export const CONSOLE_DIGEST_TAIL_LINES = 4;
-export const CONSOLE_DIGEST_ERROR_LINES = 5;
+export const CONSOLE_DIGEST_LINE_MAX = 400;
+export const CONSOLE_DIGEST_HEAD_LINES = 10;
+export const CONSOLE_DIGEST_TAIL_LINES = 10;
+export const CONSOLE_DIGEST_ERROR_LINES = 12;
 
 /** Строка похожа на ошибку (JS/TS, питон, Go, тесты, русские сообщения). */
 const ERROR_RE =
@@ -69,7 +69,10 @@ export function buildConsoleDigest(
       picked.push(i + 1 + ': ' + c);
     }
     errs = picked;
-    out.push('… [пропущено строк: ' + skipped.length + ', знаков: ' + skippedChars + ' — полный вывод сохранён в файл] …');
+    out.push(
+      '… [строки ' + (headEnd + 1) + '–' + tailStart + ' пропущены: ' + skipped.length + ' стр., ' + skippedChars +
+        ' знаков — полный вывод сохранён в файл, нужный кусок читай с offset/limit] …'
+    );
     if (picked.length) {
       out.push('Ошибки и важные строки из середины:');
       out.push(...picked);

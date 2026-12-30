@@ -27,7 +27,7 @@ export const DEV_TOOL_SCHEMA: ToolSchema = {
   description:
     'Среда разработки на сервере: проект как дерево файлов (HTML/CSS/JS, модули, package.json, любой репозиторий), история шагов с откатом, терминал и тесты, git. ' +
     'Если в папке проекта на диске сервера есть файлы — все действия идут с ней напрямую: путь к папке виден в where, files, exec и в каждом ответе на write. ' +
-    'Действия: where (где лежит проект на диске); files; read (path — файл целиком); write (path, content, title?); replace (path, old, new, all?); mkdir (path); delete (path); move (path, to); ' +
+    'Действия: where (где лежит проект на диске); files; read (path, offset?, limit? — файл целиком или кусок строк); write (path, content, title?); replace (path, old, new, all?); mkdir (path); delete (path); move (path, to); ' +
     'search (query, regex?, path?); refs (name — где используется); def (name — определение); map (структура, импорты, точки входа); lint; ' +
     'history; undo; redo; rollback (cursor — на какой шаг перемотать, 0 — пусто); preview (сборка страницы); ' +
     'exec (cmd, timeoutMs? — команда в терминале папки проекта, код возврата и вывод); test (прогон тестов списком); ' +
@@ -61,7 +61,9 @@ export const DEV_TOOL_SCHEMA: ToolSchema = {
       create: { type: 'boolean', description: 'git checkout: создать ветку' },
       rev: { type: 'string', description: 'Точка отката (git reset)' },
       id: { type: 'string', description: 'id процесса (proc logs/stop)' },
-      lines: { type: 'number', description: 'Сколько строк логов показать (proc logs)' }
+      lines: { type: 'number', description: 'Сколько строк логов показать (proc logs)' },
+      offset: { type: 'number', description: 'read: с какой строки начать (0 — с начала)' },
+      limit: { type: 'number', description: 'read: сколько строк вернуть (по умолчанию — все)' }
     },
     required: ['action']
   }
@@ -318,13 +320,41 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
 
     case 'read': {
       if (!path) return 'Нужен path — путь файла в проекте.';
+      const off = Math.max(0, Math.trunc(Number(input?.offset ?? input?.from ?? 0)) || 0);
+      const lim = Math.max(0, Math.trunc(Number(input?.limit ?? input?.lines ?? 0)) || 0);
+      const sliced = (text: string): { content: string; total: number; from: number; to: number; hasMore: boolean } => {
+        const all = text.split(/\r?\n/);
+        const total = all.length;
+        const start = Math.min(off, total);
+        const end = lim > 0 ? Math.min(total, start + lim) : total;
+        const content = start === 0 && end === total ? text : all.slice(start, end).join('\n');
+        return { content, total, from: total ? start + 1 : 0, to: end, hasMore: end < total };
+      };
+      const rangeNote = (s: { content: string; total: number; from: number; to: number; hasMore: boolean }, atPath: string): string => {
+        const head =
+          off || lim
+            ? 'Файл ' + atPath + ' (строки ' + s.from + '–' + s.to + ' из ' + s.total + ', ' + s.content.length + ' симв.):'
+            : 'Файл ' + atPath + ' (' + s.total + ' стр., ' + s.content.length + ' симв.):';
+        const next = s.hasMore
+          ? '\n… ещё ' + (s.total - s.to) + ' строк: dev read path=' + path + ' offset=' + s.to + (lim ? ' limit=' + lim : '')
+          : '';
+        return head + '\n' + s.content + next;
+      };
       if (remoteMode()) {
         const st = useDevStudio.getState();
         try {
-          const r = await wsServerFsSafe(st.pid, { op: 'read', path });
+          const r = await wsServerFsSafe(st.pid, { op: 'read', path, ...(off ? { offset: off } : {}), ...(lim ? { limit: lim } : {}) });
           const content = String(r.content ?? '');
-          const lines = content.split('\n').length;
-          return 'Файл ' + onDisk(path) + ' (' + lines + ' стр., ' + content.length + ' симв.):\n' + content;
+          const s = sliced(content);
+          if (r.totalLines !== undefined && r.totalLines !== null) {
+            const total = Number(r.totalLines) || s.total;
+            const from = Number(r.lineFrom) || (total ? Math.min(off, total - 1) + 1 : 0);
+            const to = Number(r.lineTo) || total;
+            const hasMore = !!r.hasMore;
+            const shown = { content, total, from, to, hasMore };
+            return rangeNote(shown, onDisk(path));
+          }
+          return rangeNote(s, onDisk(path));
         } catch (e) {
           return 'Файла нет или не читается: ' + path + ' — ' + errText(e) + '. Список файлов — dev action=files.';
         }
@@ -332,8 +362,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       const entry = useDevStudio.getState().project.entries[path];
       if (!entry) return 'Файла нет: ' + path + '. Список файлов — dev action=files.';
       if (entry.kind === 'dir') return 'Это папка: ' + path + '. Читать можно только файлы.';
-      const lines = entry.content.split('\n').length;
-      return 'Файл ' + path + ' (' + lines + ' стр., ' + entry.content.length + ' симв.):\n' + entry.content;
+      return rangeNote(sliced(entry.content), path);
     }
 
     case 'write': {
