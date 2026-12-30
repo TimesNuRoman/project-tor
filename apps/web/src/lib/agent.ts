@@ -34,6 +34,7 @@ import {
   estimateToolsTokens,
   fitToolName,
   pickTools,
+  type FitMessageLike,
   type FitToolLike,
   wsNormPath,
   type ToolSchema,
@@ -59,7 +60,7 @@ import { trackToolUse } from './usageStats';
 import { LIVE_TOOL_SCHEMA, runLiveAction } from './liveProjects';
 import { BROWSER_TOOL_SCHEMA, runBrowserAction } from './liveDev';
 import { KIT_TOOL_SCHEMA, runKitAction } from './kitTool';
-import { DEV_TOOL_SCHEMA, runDevAction } from './devTool';
+import { DEV_TOOL_SCHEMA, ensureDevServer, runDevAction } from './devTool';
 import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
 import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
@@ -82,7 +83,31 @@ import { runPhotoAction } from './photoTool';
 import { useDevStudio } from './devStudio';
 import { toDataUrl } from './imageLoad';
 import { PERSONAS } from './agents';
-import { ctxNodesCap, isContextOverflowError, localContextWindow, packContext } from './contextFit';
+import { buildCheckpoint, ctxNodesCap, isContextOverflowError, localContextWindow, packContext } from './contextFit';
+import { peekTurnUsage } from './aiUsage';
+import {
+  FORK_CONTEXT_TOKENS,
+  FORK_MAX_DEPTH,
+  branchPersonaName,
+  branchResultSummary,
+  buildBranchMessages,
+  buildBranchSystem,
+  reserveBranch,
+  chargeBranch,
+  diffBranchUsage,
+  buildBranchLog,
+  buildBranchPatch,
+  fmtTokens,
+  newBranchState,
+  normalizeBranchSpec,
+  scopeFilePaths,
+  type BranchEvent,
+  type BranchPatch,
+  type BranchResult,
+  type BranchState,
+  type BranchingMode
+} from './fork';
+import { wsServerFs, wsServerTree } from './wsApi';
 
 export { PERSONAS };
 
@@ -218,6 +243,16 @@ export interface AgentRunOptions {
   schemasOverride?: AgentToolSchema[];
   /** Запуск сабагента (инструмент subagent): задача + роль → отчёт и обновлённый документ. */
   runSubagent?: (task: string, role: string) => Promise<{ summary: string; doc?: Document }>;
+  /** Глубина ветки контекста: 0 — основной агент, 1 — ветка, 2 — ветка ветки. */
+  forkDepth?: number;
+  /** Общий бюджет веток на один ответ пользователя (живёт весь ответ, делят все ветки). */
+  forkState?: BranchState;
+  /** Запуск ветки контекста (инструмент branch): бриф → итог, без копии переписки. */
+  runBranch?: (input: Record<string, unknown>) => Promise<{ summary: string; doc?: Document }>;
+  /** Ветвление контекста: выкл | линейно | линейно + веер research (по умолчанию веер). */
+  branching?: BranchingMode;
+  /** События веток для карточки в чате: старт (с остановкой) и финиш (итог, токены, лог). */
+  onBranch?: (ev: BranchEvent) => void;
 }
 
 /** Окно основного агента в режиме мультитаска (разговор) и окно сабагента. */
@@ -650,7 +685,7 @@ async function runToolStep(
   persona: Persona,
   name: string,
   args: Record<string, unknown>,
-  opts: Pick<AgentRunOptions, 'model' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent'>,
+  opts: Pick<AgentRunOptions, 'model' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent' | 'runBranch'>,
   steps: AgentStep[],
   autoLayout: boolean,
   stepArgs: Record<string, unknown> = args,
@@ -662,7 +697,8 @@ async function runToolStep(
       onShow: opts.onShow ? (item) => opts.onShow!(persona.name, item) : undefined,
       captureShot: opts.captureShot,
       onNotify: opts.onNotify ? (payload) => opts.onNotify!(persona.name, payload) : undefined,
-      subagent: opts.runSubagent
+      subagent: opts.runSubagent,
+      branch: opts.runBranch
     });
     const nextDoc = autoLayout ? applyAutoLayout(applied.doc) : applied.doc;
     const summary = capToolSummary(summaryText ?? applied.summary);
@@ -711,6 +747,263 @@ function capToolSummary(s: string): string {
   return text.slice(0, TOOL_RESULT_CHAR_LIMIT) + '\n… (сокращено: было ' + text.length + ' симв.)';
 }
 
+/**
+ * Инструмент branch: подзадача уходит в отдельную короткую сессию.
+ * Ветка получает роль, те же схемы инструментов и бриф (без копии переписки),
+ * работает в своём окне и возвращает только итог — контекст родителя не растёт.
+ */
+function makeBranchRunner(
+  persona: Persona,
+  opts: AgentRunOptions,
+  startDoc: Document,
+  getDoc: () => Document,
+  schemas: AgentToolSchema[],
+  parentMaxSteps: number,
+  board?: SwarmBoard
+): (input: Record<string, unknown>) => Promise<{ summary: string; doc?: Document }> {
+  return async (input) => {
+    const depth = opts.forkDepth ?? 0;
+    const spec = normalizeBranchSpec(input);
+    if (!spec.goal) return { summary: 'Ветке нужна задача: укажи goal — что сделать и что вернуть.' };
+    if (opts.branching === 'off') return { summary: 'Ветвление контекста выключено в настройках — работай сам.' };
+    if (depth >= FORK_MAX_DEPTH) {
+      return { summary: 'Вложенность веток — не больше ' + FORK_MAX_DEPTH + ': дальше работай сам.' };
+    }
+    const gate = reserveBranch(opts.forkState);
+    if (!gate.ok) return { summary: 'Ветка «' + spec.label + '» не открыта: ' + gate.reason + '.' };
+    const agentName = branchPersonaName(spec.label);
+    const branchPersona: Persona = { name: agentName, brief: spec.role || persona.brief };
+    const nextDepth = depth + 1;
+    // Своя остановка у ветки: кнопка «остановить» в карточке прерывает только её, не весь ответ.
+    const branchId = 'br-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+    const branchAbort = new AbortController();
+    if (opts.signal) {
+      if (opts.signal.aborted) branchAbort.abort();
+      else opts.signal.addEventListener('abort', () => branchAbort.abort(), { once: true });
+    }
+    // Схемы ветки — те же, что у родителя: сабагент и (на последней глубине) ветки убираются.
+    const branchSchemas = schemas.filter((s) => {
+      const n = fitToolName(s);
+      if (n === 'subagent') return false;
+      if (n === 'branch') return nextDepth < FORK_MAX_DEPTH;
+      return true;
+    });
+    const branchSystem = buildBranchSystem({
+      base: AGENT_ROLE + ' ' + branchPersona.brief,
+      spec,
+      depth: nextDepth,
+      facts: envFacts(getDoc(), branchSchemas.map((s) => fitToolName(s))),
+      noNested: nextDepth >= FORK_MAX_DEPTH
+    });
+    const snapshot = board ? board.read() : getDoc();
+    const branchSteps: AgentStep[] = [];
+    // Файлы из scope запоминаем до работы ветки: родителю вернётся патч, а не тексты файлов.
+    const scopeBefore = spec.scope && spec.mode !== 'research' ? await readScopeFiles(spec.scope) : new Map<string, string>();
+    const branchOpts: AgentRunOptions = {
+      ...opts,
+      messages: buildBranchMessages(spec) as AgentMessage[],
+      personas: [branchPersona],
+      doc: snapshot,
+      isSubagent: false,
+      multitask: false,
+      forkDepth: nextDepth,
+      signal: branchAbort.signal,
+      windowTokens: FORK_CONTEXT_TOKENS,
+      systemOverride: branchSystem,
+      schemasOverride: branchSchemas,
+      onDelta: undefined,
+      onReasoning: undefined,
+      onTurnText: undefined,
+      onAgentDone: undefined,
+      onNotice: undefined,
+      runSubagent: undefined,
+      runBranch: undefined,
+      // Шаги ветки идут в её собственном списке, а доску фиксируем и показываем ход
+      // как шаги родителя: иначе правки ветки не дойдут до редактора.
+      onTool: opts.onTool
+        ? (_agent, step, nextDoc) => {
+            branchSteps.push(step);
+            opts.onTool!(persona.name, step, nextDoc);
+          }
+        : undefined
+    };
+    const before = peekTurnUsage();
+    const t0 = Date.now();
+    opts.onBranch?.({
+      phase: 'start',
+      id: branchId,
+      label: spec.label,
+      goal: spec.goal,
+      depth: nextDepth,
+      mode: spec.mode,
+      stop: () => branchAbort.abort()
+    });
+    opts.onNotice?.(persona.name, agentName + ' взяла задачу: ' + spec.goal.replace(/\s+/g, ' ').slice(0, 140));
+    const branchMaxSteps = Number.isFinite(parentMaxSteps) ? Math.min(parentMaxSteps, spec.maxSteps) : spec.maxSteps;
+    let res: AgentRun | null = null;
+    let errText = '';
+    const runOnce = (): Promise<AgentRun> => runPersonaLadder(branchPersona, branchOpts, snapshot, branchMaxSteps, [], board);
+    try {
+      // Один писатель: ветки с правками выполняются по очереди, research — свободно.
+      res = spec.mode === 'research' ? await runOnce() : await withBranchWriteLock(runOnce);
+    } catch (err) {
+      errText = (err as Error)?.message ?? 'ошибка';
+    }
+    const usage = diffBranchUsage(before, peekTurnUsage());
+    const nextDoc = board ? board.read() : res?.doc ?? snapshot;
+    const patch = scopeBefore.size ? await collectScopePatch(scopeBefore) : undefined;
+    const result: BranchResult = {
+      ok: !!res && !errText,
+      label: spec.label,
+      summary: res?.text ?? '',
+      steps: res ? res.steps.length : branchSteps.length,
+      usage,
+      depth: nextDepth,
+      elapsedMs: Date.now() - t0,
+      docChanged: nextDoc !== snapshot,
+      mode: spec.mode,
+      ...(patch ? { patch } : {}),
+      ...(errText ? { error: errText } : {})
+    };
+    chargeBranch(opts.forkState, result);
+    const branchLog = buildBranchLog({
+      steps: res ? res.steps : branchSteps,
+      summary: res?.text ?? '',
+      patch: patch?.text
+    });
+    opts.onBranch?.({
+      phase: 'done',
+      id: branchId,
+      label: spec.label,
+      goal: spec.goal,
+      depth: nextDepth,
+      mode: spec.mode,
+      steps: result.steps,
+      tokens: usage.totalTokens,
+      ok: result.ok,
+      summary: result.summary,
+      log: branchLog
+    });
+    opts.onNotice?.(
+      persona.name,
+      agentName +
+        ': ' +
+        result.steps +
+        ' шаг(ов), ' +
+        fmtTokens(usage.totalTokens) +
+        ' токенов' +
+        (result.ok ? '' : ' — не справилась')
+    );
+    return { doc: nextDoc, summary: branchResultSummary(result) };
+  };
+}
+
+/** Сжатие старой части контекста в контрольную точку: та же модель без инструментов. */
+function checkpointSummarizer(opts: AgentRunOptions): (prompt: string, system: string) => Promise<string> {
+  const key = getLocalKey();
+  return async (prompt, system) => {
+    if (opts.model.startsWith('pollinations/')) return '';
+    if (isLocalModel(opts.model)) {
+      const r = await api.directLocalToolsChat(
+        [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+        opts.model,
+        [],
+        undefined,
+        undefined,
+        { signal: opts.signal, maxTokens: 900, agent: 'Контрольная точка' }
+      );
+      return r.text ?? '';
+    }
+    if (isBridgeModel(opts.model)) {
+      const r = await api.directBridgeToolsChat(
+        [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+        opts.model,
+        [],
+        undefined,
+        undefined,
+        { signal: opts.signal, agent: 'Контрольная точка' }
+      );
+      return r.text ?? '';
+    }
+    const r = await api.directAnthropicChat(
+      [{ role: 'user', content: prompt }],
+      system,
+      opts.model,
+      key,
+      [],
+      undefined,
+      undefined,
+      { signal: opts.signal, agent: 'Контрольная точка' }
+    );
+    return r.text ?? '';
+  };
+}
+
+let branchWriteQueue: Promise<unknown> = Promise.resolve();
+/** Один писатель за раз: ветки, меняющие файлы и доску, идут по очереди (research — параллельно). */
+function withBranchWriteLock<T>(fn: () => Promise<T>): Promise<T> {
+  const run = branchWriteQueue.then(fn, fn);
+  branchWriteQueue = run.catch(() => undefined);
+  return run;
+}
+
+/** Файлы проекта из scope ветки: читаем их с диска до её работы (путь → содержимое). */
+async function readScopeFiles(scope: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  try {
+    const off = await ensureDevServer();
+    if (off) return out;
+    const st = useDevStudio.getState();
+    if (st.server !== 'on' || !st.remote) return out;
+    const tree = await wsServerTree(st.pid);
+    const entries = Array.isArray(tree?.entries) ? tree.entries : [];
+    for (const p of scopeFilePaths(scope, entries)) {
+      try {
+        const r = await wsServerFs(st.pid, { op: 'read', path: p });
+        if (r && r.ok !== false && typeof r.content === 'string') out.set(p, r.content);
+      } catch {
+        /* файла ещё нет — это не ошибка ветки */
+      }
+    }
+  } catch {
+    /* сервер недоступен — патча не будет */
+  }
+  return out;
+}
+
+/** Перечитывает файлы scope после ветки и собирает короткий патч изменений. */
+async function collectScopePatch(before: Map<string, string>): Promise<BranchPatch | undefined> {
+  if (!before.size) return undefined;
+  try {
+    const off = await ensureDevServer();
+    if (off) return undefined;
+    const pid = useDevStudio.getState().pid;
+    const changes: { path: string; before: string; after: string }[] = [];
+    for (const [p, old] of before) {
+      let cur = '';
+      try {
+        const r = await wsServerFs(pid, { op: 'read', path: p });
+        cur = typeof r?.content === 'string' ? r.content : '';
+      } catch {
+        cur = '';
+      }
+      if (cur !== old) changes.push({ path: p, before: old, after: cur });
+    }
+    if (!changes.length) return undefined;
+    return buildBranchPatch(changes);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Веер: несколько исследовательских веток в одном шаге идут параллельно (не для локальной модели). */
+function canFanOutCalls(calls: { name: string; input?: unknown }[], model: string, branching?: BranchingMode): boolean {
+  if ((branching ?? 'fanout') !== 'fanout' || isLocalModel(model) || calls.length < 2) return false;
+  return calls.every(
+    (c) => c.name === 'branch' && normalizeBranchSpec((c.input ?? {}) as Record<string, unknown>).mode === 'research'
+  );
+}
+
 /** Роль агента. */
 const AGENT_ROLE =
   'Ты агент-дизайнер в редакторе Project Tor.' +
@@ -718,6 +1011,13 @@ const AGENT_ROLE =
   ' Облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV) — инструмент drive: список, скачивание, загрузка, папки, удаление, перемещение.' +
   ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
   ' а повод сказать, что не вышло, и попробовать иначе.';
+
+/** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */
+const BRANCH_ROLE_HINT =
+  ' Отдельную подзадачу (изучить, проверить, разобрать ошибку, собрать факты с источниками) уводи в ветку инструментом branch:' +
+  ' она работает в своём малом окне по краткому брифу без копии переписки и возвращает только итог — твой контекст не раздувается.' +
+  ' Исследование собирай веером: несколько вызовов branch с mode=research в одном шаге (по одному вопросу на ветку) идут параллельно; важный вывод перепроверяй второй веткой с role «скептик».' +
+  ' Ветки с правками файлов идут по очереди — задавай им scope, изменения вернутся коротким патчем.';
 
 /** Факты о среде: активный лист и инструменты, доступные в этом запросе. */
 function envFacts(doc: Document, toolNames: string[]): string {
@@ -746,8 +1046,31 @@ function historyQueryOf(messages: AgentMessage[]): string {
  * сбрасывает кэш для всей переписки.
  */
 function systemPromptFor(persona: Persona, doc: Document, toolNames: string[], prevReport = '', localHint = ''): string {
-  return AGENT_ROLE + ' ' + persona.brief + envFacts(doc, toolNames) + LIVE_PAGE_HINT + prevReport + localHint + callHint();
+  const branchHint = toolNames.includes('branch') ? BRANCH_ROLE_HINT : '';
+  return AGENT_ROLE + branchHint + ' ' + persona.brief + envFacts(doc, toolNames) + LIVE_PAGE_HINT + prevReport + localHint + callHint();
 }
+
+/** Инструмент ветки контекста: отдельная короткая сессия с брифом вместо копии переписки. */
+const BRANCH_TOOL_SCHEMA: ToolSchema = {
+  name: 'branch',
+  description:
+    'Ветка контекста: вынести отдельную подзадачу (изучить, проверить, собрать факты, разобрать ошибку) в новую короткую сессию. ' +
+    'Ветка получает твой системный промпт, инструменты и бриф (без копии переписки), работает в своём окне и возвращает только итог — твой контекст не растёт. ' +
+    'goal пиши самодостаточно: что сделать, где смотреть и что вернуть. ' +
+    'Несколько вызовов branch в одном шаге идут параллельно (веер) — для mode=research заводи по ветке на вопрос; важный факт перепроверяй веткой с role «скептик».',
+  input_schema: {
+    type: 'object',
+    properties: {
+      goal: { type: 'string', description: 'Задача ветке: что сделать, с какими фактами и что вернуть.' },
+      label: { type: 'string', description: 'Короткое имя ветки (2–4 слова) для пользователя и учёта токенов.' },
+      mode: { type: 'string', enum: ['general', 'research'], description: 'research — только чтение и сбор фактов, ничего не менять.' },
+      expects: { type: 'string', description: 'Что вернуть в итоге: пункты, поля, формат.' },
+      scope: { type: 'string', description: 'Файлы, папки или листы, с которыми можно работать; их изменения вернутся патчем.' },
+      role: { type: 'string', description: 'Кем быть в ветке: инженер, критик, исследователь…' }
+    },
+    required: ['goal']
+  }
+};
 
 /** Инструмент запуска сабагента: он получает контекст основного агента и своё окно 200k. */
 const SUBAGENT_TOOL_SCHEMA: ToolSchema = {
@@ -766,7 +1089,7 @@ const SUBAGENT_TOOL_SCHEMA: ToolSchema = {
 };
 
 /** Все схемы инструментов агента (до отбора под задачу). */
-function agentToolSchemas(includeSubagent = true) {
+function agentToolSchemas(includeSubagent = true, includeBranch = true) {
   return [
     ...toolSchemasCompact(160, 36),
     ...customSchemas().map((s) => compactSchema(s, 160, 36)),
@@ -784,6 +1107,7 @@ function agentToolSchemas(includeSubagent = true) {
     compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
     compactSchema(WEB_SEARCH_TOOL_SCHEMA, 300, 44),
     compactSchema(WEATHER_TOOL_SCHEMA, 200, 36),
+    ...(includeBranch ? [compactSchema(BRANCH_TOOL_SCHEMA, 460, 46)] : []),
     ...(includeSubagent ? [compactSchema(SUBAGENT_TOOL_SCHEMA, 200, 56)] : [])
   ];
 }
@@ -794,7 +1118,7 @@ function agentToolSchemas(includeSubagent = true) {
  */
 const AGENT_CORE_TOOLS = [
   'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify',
-  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'subagent'
+  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent'
 ];
 
 /**
@@ -936,7 +1260,7 @@ async function runOne(
   const runSchemas =
     opts.schemasOverride ??
     pickAgentSchemas(
-      agentToolSchemas(!opts.isSubagent && opts.multitask !== false),
+      agentToolSchemas(!opts.isSubagent && opts.multitask !== false, opts.branching !== 'off'),
       taskQuery,
       wantsBlockTools(doc, taskQuery)
     );
@@ -947,6 +1271,8 @@ async function runOne(
     { role: 'system', content: systemText },
     ...opts.messages.map((m) => ({ role: m.role, content: plainContent(m.content) }))
   ];
+  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => doc, runSchemas, maxSteps, board);
+  const loopOpts: AgentRunOptions = { ...opts, runBranch };
 
   for (let step = 0; step < maxSteps; step++) {
     if (opts.shouldStop?.()) break;
@@ -1086,7 +1412,7 @@ async function runOne(
         persona,
         withAgent.tool,
         withAgent.args,
-        opts,
+        loopOpts,
         steps,
         !!board,
         call.args,
@@ -1121,6 +1447,7 @@ interface ShowHooks {
   captureShot?: AgentRunOptions['captureShot'];
   onNotify?: (payload: AgentNotifyPayload) => void;
   subagent?: AgentRunOptions['runSubagent'];
+  branch?: AgentRunOptions['runBranch'];
 }
 
 /**
@@ -1242,6 +1569,12 @@ async function applyCall(
   // Считаем каждый вызов инструмента агента — для сводки на главной.
   trackToolUse(name);
   const base = getDoc ? getDoc() : doc;
+  // Ветка контекста: отдельная короткая сессия с брифом — переписка родителя не копируется.
+  if (name === 'branch') {
+    if (!hooks?.branch) return { doc: base, summary: 'Ветки недоступны в этом режиме: продолжай сам.' };
+    const out = await hooks.branch(input ?? {});
+    return { doc: out.doc ?? base, summary: out.summary };
+  }
   // Сабагент: получает задачу от основного агента, работает в своём окне 200k.
   if (name === 'subagent') {
     const task = String(input?.task ?? '').trim();
@@ -1710,7 +2043,7 @@ async function runOneNative(
   let lastSignature = '';
   let repeatCount = 0;
   const key = getLocalKey();
-  const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false);
+  const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false, opts.branching !== 'off');
   // Запрос для отбора инструментов — весь чат: набор схем не должен меняться от реплики к реплике.
   const taskQuery = historyQueryOf(opts.messages);
 
@@ -1783,7 +2116,9 @@ async function runOneNative(
             (report ? report.slice(0, 4000) : '(без текста — смотри правки на доске)')
         };
       };
-  const loopOpts: AgentRunOptions = { ...opts, runSubagent };
+  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), runSchemas, maxSteps, board);
+  const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch };
+  const checkpointSummarize = checkpointSummarizer(opts);
 
   let finished = false;
   for (let step = 0; step < maxSteps; step++) {
@@ -1791,6 +2126,24 @@ async function runOneNative(
     await opts.waitResume?.();
     if (opts.shouldStop?.()) break;
     if (board) doc = board.read();
+    // Контекст занят на 75% окна — старая часть сжимается в контрольную точку (резюме),
+    // чтобы не терять её простым отбрасыванием и не тащить весь лог до предела.
+    if (!opts.isSubagent) {
+      const cp = await buildCheckpoint(messages, {
+        windowTokens,
+        system: systemText,
+        tools: runSchemas,
+        summarize: checkpointSummarize,
+        signal: opts.signal
+      });
+      if (cp.changed) {
+        messages.splice(0, messages.length, ...(cp.messages as unknown as typeof messages));
+        opts.onNotice?.(
+          persona.name,
+          'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: ' + cp.plan.compressCount + ' сообщ. старой части сжаты в контрольную точку (занято было ' + Math.round(cp.plan.ratio * 100) + '%).'
+        );
+      }
+    }
     // История только дописывается в конец — прошлые шаги не переписываем, иначе
     // провайдер перестаёт находить кэшированный префикс (за окном 200k сторожит fitContextWindow).
     const fit = fitContextWindow(messages, { system: systemText, tools: runSchemas, maxTokens: windowTokens });
@@ -1889,6 +2242,18 @@ async function runOneNative(
 
     const results: AnthropicBlock[] = [];
     let shot: string | null = null;
+    if (canFanOutCalls(calls, opts.model, opts.branching)) {
+      // Веер research-веток: все идут разом, результаты возвращаются в порядке вызовов.
+      const runs = await Promise.all(
+        calls.map((call) => runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true))
+      );
+      for (let i = 0; i < calls.length; i++) {
+        doc = runs[i].doc;
+        results.push({ type: 'tool_result', tool_use_id: calls[i].id, content: runs[i].summary });
+      }
+      messages.push({ role: 'user', content: results });
+      continue;
+    }
     for (const call of calls) {
       const applied = await runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true);
       doc = applied.doc;
@@ -1964,7 +2329,7 @@ async function runOneNativeOpenAI(
   let repeatCount = 0;
   let lastAnswer = '';
   const key = getLocalKey();
-  const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false);
+  const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false, opts.branching !== 'off');
   const toOpenAITool = (s: AgentToolSchema) => ({
     type: 'function' as const,
     function: { name: s.name, description: s.description, parameters: s.input_schema }
@@ -1977,9 +2342,8 @@ async function runOneNativeOpenAI(
   const taskQuery = historyQueryOf(opts.messages);
 
   // Набор схем фиксируем на весь чат — стабильный префикс кэшируется провайдером.
-  const runTools = opts.schemasOverride
-    ? opts.schemasOverride.map(toOpenAITool)
-    : pickAgentSchemas(tools, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const runSchemasA = opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery));
+  const runTools = runSchemasA.map(toOpenAITool);
   const toolNames = runTools.map((s) => fitToolName(s));
   const systemText = opts.systemOverride ?? systemPromptFor(persona, startDoc, toolNames);
   const windowTokens = opts.windowTokens ?? CONTEXT_WINDOW_TOKENS;
@@ -2038,7 +2402,7 @@ async function runOneNativeOpenAI(
           multitask: false,
           windowTokens: SUBAGENT_CONTEXT_TOKENS,
           systemOverride: systemText,
-          schemasOverride: opts.schemasOverride ?? pickAgentSchemas(allSchemas, taskQuery, wantsBlockTools(startDoc, taskQuery)),
+          schemasOverride: runSchemasA,
           onDelta: undefined,
           onReasoning: undefined,
           runSubagent: undefined
@@ -2062,13 +2426,35 @@ async function runOneNativeOpenAI(
             (report ? report.slice(0, 4000) : '(без текста — смотри правки на доске)')
         };
       };
-  const loopOpts: AgentRunOptions = { ...opts, runSubagent };
+  const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), runSchemasA, maxSteps, board);
+  const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch };
+  const checkpointSummarize = checkpointSummarizer(opts);
 
   for (let step = 0; step < maxSteps; step++) {
     if (opts.shouldStop?.()) break;
     await opts.waitResume?.();
     if (opts.shouldStop?.()) break;
     if (board) doc = board.read();
+    // Контекст занят на 75% окна (не локальная модель) — старая часть сжимается в контрольную точку.
+    if (!win && !opts.isSubagent) {
+      const cp = await buildCheckpoint(messages.slice(1) as unknown as FitMessageLike[], {
+        windowTokens,
+        system: systemText,
+        tools: runTools as unknown as FitToolLike[],
+        summarize: checkpointSummarize,
+        signal: opts.signal
+      });
+      if (cp.changed) {
+        const head = messages[0];
+        messages.splice(0, messages.length, head, ...(cp.messages as unknown as typeof messages));
+        baseLen = messages.length;
+        keeper = makeStepKeeper(messages, baseLen);
+        opts.onNotice?.(
+          persona.name,
+          'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: ' + cp.plan.compressCount + ' сообщ. старой части сжаты в контрольную точку (занято было ' + Math.round(cp.plan.ratio * 100) + '%).'
+        );
+      }
+    }
     // Ужимаем старые шаги только локальной модели (у неё маленькое окно). Облачной
     // истории только дописываются в конец — так префикс совпадает с прошлым шагом и кэш попадает.
     if (win) {
@@ -2197,6 +2583,17 @@ async function runOneNativeOpenAI(
     }));
     messages.push({ role: 'assistant', content: reply.text || null, tool_calls: callBlocks });
     let shot: string | null = null;
+    if (canFanOutCalls(calls, opts.model, opts.branching)) {
+      // Веер research-веток: все идут разом, результаты возвращаются в порядке вызовов.
+      const runs = await Promise.all(
+        calls.map((call) => runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true))
+      );
+      for (let i = 0; i < calls.length; i++) {
+        doc = runs[i].doc;
+        messages.push({ role: 'tool', tool_call_id: calls[i].id, content: runs[i].summary });
+      }
+      continue;
+    }
     for (const call of calls) {
       const applied = await runToolStep(board, doc, persona, call.name, call.input ?? {}, loopOpts, steps, true);
       doc = applied.doc;
@@ -2383,6 +2780,8 @@ export async function runAgent(opts0: AgentRunOptions): Promise<AgentRunResult> 
     ...opts0,
     multitask,
     windowTokens: opts0.windowTokens ?? (multitask ? MAIN_CONTEXT_TOKENS : CONTEXT_WINDOW_TOKENS),
+    forkDepth: opts0.forkDepth ?? 0,
+    forkState: opts0.forkState ?? newBranchState(),
     personas: [PERSONAS[0]]
   };
   const personas = [PERSONAS[0]];

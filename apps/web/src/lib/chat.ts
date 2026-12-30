@@ -6,8 +6,10 @@ import type { TurnUsage } from './aiUsage';
 
 /** Шаг агента: размышление, реплика модели или вызов инструмента — в ленте видно по отдельности. */
 export interface ChatEvent {
-  /** note — тихая служебная пометка (например, история сжата под контекст). */
-  kind: 'thinking' | 'tool' | 'say' | 'note';
+  /** note — тихая служебная пометка (история сжата под контекст); branch — карточка ветки контекста. */
+  kind: 'thinking' | 'tool' | 'say' | 'note' | 'branch';
+  /** id ветки — по нему карточка обновляется и останавливается. */
+  branchId?: string;
   text?: string;
   label?: string;
   detail?: string;
