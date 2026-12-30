@@ -33,6 +33,7 @@ import './styles/fontgen.css';
 import './styles/preview.css';
 import './styles/kit.css';
 import './styles/storage.css';
+import './styles/vm.css';
 import './styles/dev.css';
 import './styles/titlebar.css';
 import './styles/mini.css';

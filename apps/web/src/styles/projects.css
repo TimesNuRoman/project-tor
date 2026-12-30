@@ -568,8 +568,8 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  /* Семь вкладок в мобильной панели: подпись чуть подстраивается под ширину экрана, чтобы не обрезаться */
-  font-size: calc(clamp(8px, 2.5vw, 10.8px) * var(--ui-fs, 1));
+  /* Восемь вкладок в мобильной панели: подпись чуть подстраивается под ширину экрана, чтобы не обрезаться */
+  font-size: calc(clamp(7.4px, 2.1vw, 9.8px) * var(--ui-fs, 1));
   line-height: 1.15;
   font-weight: 600;
   letter-spacing: -0.02em;

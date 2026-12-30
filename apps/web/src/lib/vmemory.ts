@@ -21,9 +21,10 @@ import { useEditor } from '../state';
 import { localActiveId, localProjects } from './persist';
 import { collectProjectRefs } from './projectTool';
 import { knowledgeNow, loadKnowledge } from './knowledge';
+import { VM_MANUALS } from './vmemoryManuals';
 
-export type VmScope = 'chat' | 'mini' | 'memory' | 'notes' | 'projects' | 'facts' | 'steps';
-const SCOPES: VmScope[] = ['chat', 'mini', 'memory', 'notes', 'projects', 'facts', 'steps'];
+export type VmScope = 'chat' | 'mini' | 'memory' | 'notes' | 'projects' | 'facts' | 'steps' | 'manuals';
+const SCOPES: VmScope[] = ['chat', 'mini', 'memory', 'notes', 'projects', 'facts', 'steps', 'manuals'];
 const SCOPE_LABEL: Record<VmScope, string> = {
   chat: 'основной чат',
   mini: 'мини-чат',
@@ -31,7 +32,8 @@ const SCOPE_LABEL: Record<VmScope, string> = {
   notes: 'заметки',
   projects: 'проекты',
   facts: 'vMemory',
-  steps: 'журнал шагов'
+  steps: 'журнал шагов',
+  manuals: 'мануалы'
 };
 
 export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
@@ -39,11 +41,12 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
   description:
     'Виртуальная память приложения: найди контекст, который уже был в Project Tor — прошлые переписки основного чата и мини-чата, ' +
     'знания, заметки проектов, сами проекты и сохранённые факты. ' +
-    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps, limit, since) — поиск по словам; ' +
+    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|manuals, limit, since) — поиск по словам; ' +
     'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
     'remember (text, title, tags, kind) — сохранить факт, договорённость или предпочтение в vMemory; ' +
     'forget (id) — удалить свою запись; stats — сколько чего в памяти. ' +
-    'scope=steps — журнал шагов: каждый вызов инструмента с меткой label (что делаем) и его результат сохраняются туда автоматически; ищи там, что уже делали и чем закончилось. ' +
+    'scope=steps — журнал шагов: каждый вызов инструмента с меткой label (что делаем) и его результат сохраняются туда автоматически; ' +
+    'scope=manuals — инструкции по инструментам и правилам (ищи, если не знаешь, как делать или каким инструментом воспользоваться: query=консоль/dev/хостинг/…). ' +
     'Зови, когда пользователь ссылается на прошлый разговор, просит вспомнить/найти что обсуждали или нужно решение из истории.',
   input_schema: {
     type: 'object',
@@ -52,7 +55,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
       query: { type: 'string', description: 'Что найти: слова темы или вопроса' },
       scope: {
         type: 'string',
-        description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | notes (заметки) | projects (проекты) | facts (записи vMemory) | steps (журнал шагов)'
+        description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | notes (заметки) | projects (проекты) | facts (записи vMemory) | steps (журнал шагов) | manuals (мануалы и инструкции)'
       },
       limit: { type: 'number', description: 'Сколько результатов вернуть (по умолчанию 12)' },
       since: { type: 'string', description: 'Только свежее: 7d, 12h, 30d или дата' },
@@ -112,7 +115,8 @@ function parseScope(v: unknown): VmScope | undefined {
     notes: 'notes', note: 'notes', 'заметки': 'notes', 'заметка': 'notes',
     projects: 'projects', project: 'projects', 'проекты': 'projects', 'проект': 'projects',
     facts: 'facts', fact: 'facts', vmemory: 'facts', memories: 'facts', 'память': 'facts',
-    steps: 'steps', step: 'steps', 'шаг': 'steps', 'шаги': 'steps', 'журнал': 'steps', 'журнал шагов': 'steps', actions: 'steps', 'действия': 'steps'
+    steps: 'steps', step: 'steps', 'шаг': 'steps', 'шаги': 'steps', 'журнал': 'steps', 'журнал шагов': 'steps', actions: 'steps', 'действия': 'steps',
+    manuals: 'manuals', manual: 'manuals', 'мануал': 'manuals', 'мануалы': 'manuals', 'инструкции': 'manuals', 'инструкция': 'manuals', help: 'manuals'
   };
   return map[s];
 }
@@ -366,12 +370,25 @@ export function recordVmStep(tool: string, input: Record<string, unknown>, summa
   }
 }
 
+function manualDocs(): VmDoc[] {
+  return VM_MANUALS.map((m) => ({
+    id: 'manual:' + m.id,
+    scope: 'manuals' as const,
+    title: m.title,
+    text: m.text,
+    at: 0,
+    where: 'Мануалы vMemory',
+    role: 'Справка',
+    tags: m.tags
+  }));
+}
+
 function stepDocs(): VmDoc[] {
   return loadSteps().map((s) => ({
     id: s.id,
     scope: 'steps' as const,
     title: s.label || s.tool,
-    text: [s.label, 'Инструмент: ' + s.tool, s.args ? 'Аргументы: ' + s.args : '', s.summary].filter(Boolean).join('\n'),
+    text: [s.label, 'Инструмент: ' + s.tool, s.args ? 'Аргументы: ' + (typeof s.args === 'string' ? s.args : JSON.stringify(s.args)) : '', s.summary].filter(Boolean).join('\n'),
     at: s.ts,
     where: 'Журнал шагов · ' + s.tool,
     role: 'Агент'
@@ -556,6 +573,7 @@ async function collectDocs(scope?: VmScope): Promise<VmDoc[]> {
   const out: VmDoc[] = [];
   if (want('facts')) out.push(...factDocs());
   if (want('steps')) out.push(...stepDocs());
+  if (want('manuals')) out.push(...manualDocs());
   if (want('chat')) out.push(...(await collectChatDocs()));
   if (want('mini')) out.push(...collectMiniDocs());
   if (want('memory')) out.push(...(await collectMemoryDocs()));
@@ -618,7 +636,7 @@ async function searchMemory(input: Record<string, unknown>): Promise<string> {
     return (
       'В памяти приложения по запросу «' + clip(oneLine(query), 80) + '» ничего не нашлось' +
       (scope ? ' (область: ' + scope + ')' : '') +
-      '. Попробуй другие слова или scope: all | chat | mini | memory | notes | projects | facts | steps.'
+      '. Попробуй другие слова или scope: all | chat | mini | memory | notes | projects | facts | steps | manuals.'
     );
   }
   const lines = top.map((h, i) => i + 1 + '. ' + docLine(h.doc, qTokens));
@@ -803,4 +821,118 @@ export async function runVmAction(action: string, input: Record<string, unknown>
   } catch (e) {
     return 'Виртуальная память не ответила: ' + String((e as Error)?.message || e);
   }
+}
+
+/* ---------------- API для вкладки vMemory ---------------- */
+
+export interface VmItemView {
+  id: string;
+  scope: VmScope;
+  scopeLabel: string;
+  title: string;
+  where: string;
+  role?: string;
+  at: number;
+  snippet: string;
+  text: string;
+  tags?: string[];
+}
+
+function viewOf(d: VmDoc, qTokens: string[]): VmItemView {
+  return {
+    id: d.id,
+    scope: d.scope,
+    scopeLabel: SCOPE_LABEL[d.scope],
+    title: d.title,
+    where: d.where,
+    ...(d.role ? { role: d.role } : {}),
+    at: d.at,
+    snippet: snippet(d.text, qTokens, 220),
+    text: d.text,
+    ...(d.tags && d.tags.length ? { tags: d.tags } : {})
+  };
+}
+
+/** Что есть в памяти по областям. */
+export async function vmCounts(): Promise<Record<VmScope, number>> {
+  const docs = await collectDocs();
+  const counts = {} as Record<VmScope, number>;
+  for (const s of SCOPES) counts[s] = 0;
+  for (const d of docs) counts[d.scope] = (counts[d.scope] || 0) + 1;
+  return counts;
+}
+
+/** Поиск/список записей памяти для экрана. */
+export async function vmBrowse(
+  opts: { query?: string; scope?: string; since?: string; limit?: number } = {}
+): Promise<{ total: number; items: VmItemView[] }> {
+  const scope = parseScope(opts.scope);
+  const limit = clamp(Number(opts.limit) || 60, 1, 300);
+  const query = String(opts.query ?? '').trim();
+  const since = parseSince(opts.since);
+  const docs = await collectDocs(scope);
+  const fresh = since ? docs.filter((d) => !d.at || d.at >= since) : docs.slice();
+  if (query) {
+    const qTokens = tokens(query);
+    const qNorm = oneLine(norm(query));
+    if (qTokens.length) {
+      const hits = fresh
+        .map((d) => scoreDoc(qTokens, qNorm, d))
+        .filter((s) => s.matched)
+        .filter((s) => {
+          const coverage = s.matched / qTokens.length;
+          const phrase = qNorm.length >= 4 && norm(s.doc.title + ' ' + s.doc.text).includes(qNorm);
+          return !(qTokens.length > 2 && coverage < 0.34 && !phrase);
+        })
+        .sort((a, b) => b.score - a.score);
+      return { total: hits.length, items: hits.slice(0, limit).map((h) => viewOf(h.doc, qTokens)) };
+    }
+  }
+  const list = fresh.sort((a, b) => (b.at || 0) - (a.at || 0));
+  const qTokens = query ? tokens(query) : [];
+  return { total: list.length, items: list.slice(0, limit).map((d) => viewOf(d, qTokens)) };
+}
+
+/** Запись целиком по id (для раскрытия карточки). */
+export async function vmItem(id: string): Promise<VmItemView | null> {
+  const docs = await collectDocs();
+  const d = docs.find((x) => x.id === id);
+  return d ? viewOf(d, []) : null;
+}
+
+/** Сохранить свою запись из интерфейса (remember). */
+export function vmRemember(input: Record<string, unknown>): { ok: boolean; id: string; message: string } {
+  const before = new Set(loadFacts().map((f) => f.id));
+  const message = rememberFact(input);
+  const ok = !/^Напиши text|^Слишком коротко/.test(message);
+  let id = '';
+  if (ok) {
+    const after = loadFacts();
+    const fresh = after.find((f) => !before.has(f.id));
+    if (fresh) id = fresh.id;
+    else {
+      const text = String(input.text ?? input.note ?? input.content ?? input.details ?? '');
+      const hit = after.filter((f) => similarText(f.text, text) >= 0.8).sort((a, b) => Number(b.updatedAt) - Number(a.updatedAt))[0];
+      if (hit) id = hit.id;
+    }
+  }
+  return { ok, id, message };
+}
+
+/** Удалить свою запись из интерфейса (forget). */
+export function vmForget(id: string): { ok: boolean; message: string } {
+  const had = loadFacts().some((f) => f.id === id);
+  const message = forgetFact({ id });
+  return { ok: had, message };
+}
+
+/** Очистить журнал шагов целиком; возвращает, сколько записей удалено. */
+export function vmClearSteps(): number {
+  const n = loadSteps().length;
+  try {
+    localStorage.removeItem(LS_STEPS);
+  } catch {
+    /* хранилище недоступно */
+  }
+  return n;
 }

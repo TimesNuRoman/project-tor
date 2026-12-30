@@ -19,6 +19,7 @@ import SettingsScreen from './components/SettingsScreen';
 import IntegrationsScreen from './components/IntegrationsScreen';
 import LibraryScreen from './components/LibraryScreen';
 import StorageScreen from './components/StorageScreen';
+import VMemoryScreen from './components/VMemoryScreen';
 import UpdateBanner from './components/UpdateBanner';
 import HelpOverlay from './components/HelpOverlay';
 import AnimSheet from './components/AnimSheet';
@@ -67,7 +68,7 @@ const TOOL_KEYS: Record<string, Tool> = {
   b: 'brush'
 };
 
-type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
+type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'vmemory' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
 
 function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/preview')) return 'preview';
@@ -76,6 +77,7 @@ function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/settings')) return 'settings';
   if (hash.startsWith('#/app/library')) return 'library';
   if (hash.startsWith('#/app/storage')) return 'storage';
+  if (hash.startsWith('#/app/vmemory')) return 'vmemory';
   if (hash.startsWith('#/app/forum')) return 'forum';
   if (hash.startsWith('#/app/notes')) return 'notes';
   if (hash.startsWith('#/app/brand')) return 'brand';
@@ -521,7 +523,8 @@ export default function App() {
       integrations: '#/app/integrations',
       settings: '#/app/settings',
       library: '#/app/library',
-      storage: '#/app/storage'
+      storage: '#/app/storage',
+      vmemory: '#/app/vmemory'
     };
     location.hash = hashes[r] ?? '#/app/editor';
     setRoute(r);
@@ -689,6 +692,24 @@ export default function App() {
           onOpenForum={() => go('forum')}
           onOpenIntegrations={() => go('integrations')}
           onBack={() => go('landing')}
+        />
+        {updateBanner}
+      </div>
+    );
+  }
+
+  if (route === 'vmemory') {
+    return (
+      <div className="app">
+        <VMemoryScreen
+          onBack={() => go('landing')}
+          onOpenEditor={() => go('editor')}
+          onOpenProjects={() => go('projects')}
+          onOpenSettings={() => go('settings')}
+          onOpenLibrary={() => go('library')}
+          onOpenForum={() => go('forum')}
+          onOpenStorage={() => go('storage')}
+          onOpenIntegrations={() => go('integrations')}
         />
         {updateBanner}
       </div>
