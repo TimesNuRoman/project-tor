@@ -204,3 +204,32 @@ describe('aiUsage: кэш-хит-рейт', () => {
     expect(cacheHitPercent({ cacheReadTokens: 150, promptTokens: 100 })).toBe(100);
   });
 });
+
+describe('aiUsage: агрегированные записи архива', () => {
+  it('запись с requests считается как несколько запросов', () => {
+    const agg = normalizeAiUsageRecord({
+      provider: 'anthropic',
+      model: 'DeepSeek-Flash',
+      agent: 'Дизайнер',
+      at: NOW - 3600 * 1000,
+      promptTokens: 5000,
+      completionTokens: 1000,
+      cacheReadTokens: 4000,
+      estimated: true,
+      requests: 25
+    });
+    expect(agg.requests).toBe(25);
+    const s = summarizeAiUsage([agg, rec({ at: NOW, promptTokens: 10, completionTokens: 5 })], NOW, 7);
+    expect(s.all.requests).toBe(26);
+    expect(s.all.totalTokens).toBe(6015);
+    expect(s.all.estimated).toBe(25);
+    expect(s.byModel.find((m) => m.label === 'DeepSeek-Flash')?.requests).toBe(25);
+    expect(s.byAgent.find((a) => a.label === 'Дизайнер')?.requests).toBe(25);
+    expect(s.today.requests).toBe(26);
+  });
+
+  it('обычная запись не получает лишнего поля requests', () => {
+    const r = rec({ at: NOW, promptTokens: 10, completionTokens: 5 });
+    expect(r.requests).toBeUndefined();
+  });
+});

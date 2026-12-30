@@ -25,6 +25,8 @@ export interface AiUsageRecord {
   /** Оценка стоимости запроса, $ (по тарифу модели). */
   costUsd?: number;
   ok?: boolean;
+  /** Сколько запросов объединено в записи (дневной архив вытесненных записей); по умолчанию 1. */
+  requests?: number;
 }
 
 export interface AiUsageBucket {
@@ -118,9 +120,11 @@ export function normalizeAiUsageRecord(
   };
   const durationMs = toCount(input.durationMs);
   const costUsd = toCost(input.costUsd);
+  const reqCount = Math.max(1, toCount(input.requests) || 1);
   const extraFields = {
     ...(durationMs ? { durationMs } : {}),
-    ...(costUsd ? { costUsd } : {})
+    ...(costUsd ? { costUsd } : {}),
+    ...(reqCount > 1 ? { requests: reqCount } : {})
   };
   let totalTokens = promptTokens + completionTokens;
   const givenTotal = toCount(input.totalTokens);
@@ -172,7 +176,9 @@ export function emptyUsageBucket(): AiUsageBucket {
 }
 
 function addToBucket(b: AiUsageBucket, r: AiUsageRecord): void {
-  b.requests += 1;
+  // Запись может быть дневным агрегатом (несколько запросов из архива).
+  const n = Math.max(1, Math.round(r.requests ?? 1));
+  b.requests += n;
   b.promptTokens += r.promptTokens;
   b.completionTokens += r.completionTokens;
   b.totalTokens += r.totalTokens;
@@ -180,7 +186,7 @@ function addToBucket(b: AiUsageBucket, r: AiUsageRecord): void {
   b.cacheWriteTokens += r.cacheWriteTokens ?? 0;
   b.costUsd += r.costUsd ?? 0;
   b.durationMs += r.durationMs ?? 0;
-  if (r.estimated) b.estimated += 1;
+  if (r.estimated) b.estimated += n;
 }
 
 /** Доля входных токенов из кэша: 0..1. */
