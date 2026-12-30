@@ -42,7 +42,7 @@ export interface TgCfg {
   updatedAt?: number;
   /** Присылать уведомления о входящих сообщениях (по умолчанию включено). */
   notify?: boolean;
-  /** Агент сам отвечает на личные входящие сообщения (по умолчанию выключено). */
+  /** Агент сам отвечает на личные входящие сообщения (по умолчанию включено; false — выключено). */
   autoReply?: boolean;
 }
 
@@ -201,7 +201,7 @@ export function loadConfig(): TgCfg {
       defaultId: def,
       ...(Number(raw.updatedAt) ? { updatedAt: Number(raw.updatedAt) } : {}),
       ...(raw.notify === false ? { notify: false } : {}),
-      ...(raw.autoReply === true ? { autoReply: true } : {})
+      ...(raw.autoReply === false ? { autoReply: false } : {})
     };
   }
   // Старый одиночный формат: { apiId, apiHash, phone, session, me }
@@ -375,7 +375,7 @@ let watchTimer: ReturnType<typeof setInterval> | null = null;
 let watchSyncing = false;
 
 function watchEnabled(cfg: TgCfg): boolean {
-  return cfg.notify !== false || cfg.autoReply === true;
+  return cfg.notify !== false || cfg.autoReply !== false;
 }
 
 function wakeInbox(): void {
@@ -408,6 +408,28 @@ function pushIncoming(accountId: string, raw: TgIncomingRaw): void {
   inbox.push(ev);
   while (inbox.length > INBOX_MAX) inbox.shift();
   wakeInbox();
+}
+
+const claims = new Map<string, number>();
+const CLAIM_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * «Застолбить» входящее сообщение за одним окном приложения: при двух открытых
+ * окнах (приложение в трее и браузер) автоответ отправит только первое.
+ */
+export function claimTelegramEvent(accountId: string, chatId: string, messageId: number): boolean {
+  const now = Date.now();
+  for (const [k, t] of claims) if (now - t > CLAIM_TTL_MS) claims.delete(k);
+  if (!chatId || !Number(messageId)) return true;
+  const key = String(accountId || '') + ':' + String(chatId) + ':' + String(messageId);
+  const prev = claims.get(key);
+  if (prev !== undefined && now - prev <= CLAIM_TTL_MS) return false;
+  claims.set(key, now);
+  if (claims.size > 1000) {
+    const first = claims.keys().next().value;
+    if (first !== undefined) claims.delete(first);
+  }
+  return true;
 }
 
 function attachWatch(accountId: string, be: TgBackend): void {
@@ -449,7 +471,7 @@ async function syncWatch(): Promise<void> {
 export function startTelegramWatch(): void {
   if (watchTimer) return;
   void syncWatch();
-  watchTimer = setInterval(() => void syncWatch(), 30000);
+  watchTimer = setInterval(() => void syncWatch(), 8000);
   try {
     watchTimer.unref?.();
   } catch {
@@ -505,7 +527,7 @@ export async function pollTelegramInbox(afterRaw?: unknown, waitRaw?: unknown): 
     events,
     cursor: events.length ? events[events.length - 1].seq : baseline,
     notify: cfg.notify !== false,
-    autoReply: cfg.autoReply === true,
+    autoReply: cfg.autoReply !== false,
     watching: watchTimer !== null
   };
 }
@@ -520,8 +542,8 @@ export function setTelegramWatch(patch: { notify?: unknown; autoReply?: unknown 
   }
   if (patch.autoReply !== undefined) {
     const on = patch.autoReply === true || patch.autoReply === 'true' || patch.autoReply === 1 || patch.autoReply === '1';
-    if (on) cfg.autoReply = true;
-    else delete cfg.autoReply;
+    if (on) delete cfg.autoReply;
+    else cfg.autoReply = false;
   }
   saveConfig(cfg);
   void syncWatch();
@@ -557,7 +579,7 @@ export interface TelegramStatus {
   accounts: TgAccountView[];
   /** Уведомления о входящих (по умолчанию true). */
   notify: boolean;
-  /** Агент сам отвечает на личные входящие (по умолчанию false). */
+  /** Агент сам отвечает на личные входящие (по умолчанию true). */
   autoReply: boolean;
 }
 
@@ -599,7 +621,7 @@ export function telegramStatus(): TelegramStatus {
     defaultId: cfg.defaultId,
     accounts,
     notify: cfg.notify !== false,
-    autoReply: cfg.autoReply === true
+    autoReply: cfg.autoReply !== false
   };
 }
 
@@ -944,7 +966,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       events: list.slice(-limit),
       cursor: inboxSeq,
       notify: cfg0.notify !== false,
-      autoReply: cfg0.autoReply === true
+      autoReply: cfg0.autoReply !== false
     };
   }
   if (action === 'test') return await testTelegram(requestedAccount(input));
@@ -1087,6 +1109,16 @@ export function registerTelegram(app: any, guard: Guard): void {
     } catch (e) {
       return { ok: false, error: tgErrorText(e), events: [], cursor: 0, notify: false, autoReply: false, watching: false };
     }
+  });
+
+  app.post('/api/telegram/claim', { preHandler: guard }, async (req: any) => {
+    const b = req.body ?? {};
+    const chatId = String(b.chatId ?? '').trim();
+    const messageId = Number(b.messageId ?? 0);
+    if (!chatId || !Number.isFinite(messageId) || messageId <= 0) {
+      return { ok: false, claimed: false, error: 'Нужны chatId и messageId' };
+    }
+    return { ok: true, claimed: claimTelegramEvent(String(b.account ?? ''), chatId, messageId) };
   });
 
   app.post('/api/telegram/settings', { preHandler: guard }, async (req: any) => {

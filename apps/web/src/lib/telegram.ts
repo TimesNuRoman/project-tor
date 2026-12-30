@@ -239,6 +239,19 @@ export async function telegramSetWatch(patch: { notify?: boolean; autoReply?: bo
 }
 
 /**
+ * Застолбить входящее сообщение за этим окном (чтобы два открытых окна не ответили
+ * на него дважды). true — можно отвечать, false — уже занято другим окном.
+ */
+export async function telegramClaim(account: string, chatId: string, messageId: number): Promise<boolean> {
+  try {
+    const r = await needSrv('/api/telegram/claim', jsonInit('POST', { account, chatId, messageId }), 10000);
+    return !!r && r.ok !== false && r.claimed === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Long-poll входящих сообщений: after — курсор (номер последнего обработанного),
  * wait — сколько сервер держит запрос в ожидании нового сообщения.
  */

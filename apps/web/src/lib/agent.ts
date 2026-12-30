@@ -556,6 +556,8 @@ export interface MiniAgentHooks {
   call?: boolean;
   /** Настройка ветвления контекста (по умолчанию — как в основном чате: веер research). */
   branching?: BranchingMode;
+  /** Автоответ на входящее в Telegram: только telegram/vmemory/notify, без веток и лишних шагов. */
+  autoReply?: boolean;
   /** События ветки: старт с кнопкой остановки, финиш с итогом и логом. */
   onBranch?: (ev: BranchEvent) => void;
 }
@@ -617,25 +619,33 @@ export async function miniAgentReply(
     .map((m): AgentMessage => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.content }));
   // Быстрый путь: «открой хром» открывается сразу, без запроса к модели.
   const lastUserText = [...messages].reverse().find((m) => m.role === 'user')?.content ?? '';
-  const quick = lastUserText ? await quickOpen(String(lastUserText), hooks) : null;
+  const autoOnly = hooks.autoReply === true;
+  const quick = lastUserText && !autoOnly ? await quickOpen(String(lastUserText), hooks) : null;
   if (quick) return quick;
-  const multitask = hooks.multitask !== false;
+  const multitask = hooks.multitask !== false && !autoOnly;
   // Ветвление — как в основном чате: выключено в настройках → инструмента нет и подсказки нет.
-  const branching: BranchingMode = hooks.branching ?? 'fanout';
+  const branching: BranchingMode = autoOnly ? 'off' : hooks.branching ?? 'fanout';
   const strict = strictBranching(branching, model, 0);
+  // Автоответ на входящее в Telegram: только telegram (отправить ответ), vmemory (факты о владельце)
+  // и notify — меньше схем и шагов, ответ уходит быстрее и агент не уходит в сторону.
+  const AUTO_REPLY_TOOLS = new Set(['telegram', 'vmemory', 'notify']);
   const schemas = withoutDirectResearch(
     [
-      ...agentToolSchemas(multitask, branching !== 'off')
+      ...agentToolSchemas(multitask && !autoOnly, branching !== 'off')
         .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
+        .filter((s) => !autoOnly || AUTO_REPLY_TOOLS.has(fitToolName(s)))
         .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46) : s)),
-      withStepLabel(compactSchema(APP_TOOL_SCHEMA, 580, 68))
+      ...(autoOnly ? [] : [withStepLabel(compactSchema(APP_TOOL_SCHEMA, 580, 68))])
     ],
     strict
   );
   // Подсказка о ветках добавляется только когда инструмент branch реально выдан —
   // системный префикс остаётся стабильным (кэш провайдера не сбрасывается).
   const branchHint = branching !== 'off' ? BRANCH_ROLE_HINT + (strict ? STRICT_BRANCH_HINT : '') : '';
-  const systemText = MINI_AGENT_SYSTEM + branchHint + (hooks.call ? callVoiceHint(true) : '');
+  const autoHint = autoOnly
+    ? ' Это автоответ на входящее личное сообщение в Telegram: сразу отправь готовый ответ инструментом telegram (action send, chat, text, replyTo) — коротко, от лица владельца; другие инструменты и вопросы пользователю не нужны.'
+    : '';
+  const systemText = MINI_AGENT_SYSTEM + branchHint + autoHint + (hooks.call ? callVoiceHint(true) : '');
   const res = await runAgent({
     messages: history,
     model,

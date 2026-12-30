@@ -172,7 +172,7 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
   }
   if (action === 'inbox') {
     const list = Array.isArray(r.events) ? (r.events as Record<string, unknown>[]) : [];
-    const auto = r.autoReply === true ? ' Автоответ агента включён.' : '';
+    const auto = r.autoReply !== false ? ' Автоответ агента включён (отвечает на личные входящие сразу).' : '';
     if (!list.length) return { summary: 'Новых входящих сообщений в Telegram нет.' + auto };
     const lines = list.map((e) => {
       const media = e.media ? '[' + (MEDIA_LABEL[String(e.media)] ?? String(e.media)) + '] ' : '';
