@@ -1256,41 +1256,6 @@ app.get('/api/image/proxy', { preHandler: requireAuth }, async (req: any, reply:
   }
 });
 
-/**
- * Прокси страниц для встроенного браузера в чате: сервер скачивает сайт
- * (без CORS и X-Frame-Options) и отдаёт HTML как есть — клиент готовит его
- * к показу в песочнице (base href, зонд консоли).
- */
-app.get('/api/page/proxy', { preHandler: requireAuth }, async (req: any, reply: any) => {
-  const raw = String(req.query?.url ?? '').trim();
-  if (!/^https?:\/\//i.test(raw)) {
-    return reply.code(400).send({ error: 'нужен http-адрес страницы' });
-  }
-  try {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 15000);
-    const res = await fetch(raw, {
-      redirect: 'follow',
-      signal: ctrl.signal,
-      headers: {
-        'user-agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36',
-        accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-        'accept-language': 'ru-RU,ru;q=0.9,en;q=0.8'
-      }
-    });
-    clearTimeout(timer);
-    if (!res.ok) return reply.code(502).send({ error: 'страница недоступна: ' + res.status });
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > 4 * 1024 * 1024) return reply.code(413).send({ error: 'страница слишком большая' });
-    reply.header('content-type', 'text/html; charset=utf-8');
-    reply.header('x-final-url', res.url || raw);
-    return reply.send(buf);
-  } catch (err) {
-    return reply.code(502).send({ error: 'не удалось загрузить страницу' });
-  }
-});
-
 app.post('/api/ai/image', { preHandler: requireAuth }, async (req: any, reply: any) => {
   const prompt = String(req.body?.prompt ?? '');
   if (!prompt) return reply.code(400).send({ error: 'prompt is required' });

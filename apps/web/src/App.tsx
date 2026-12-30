@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Canvas from './components/Canvas';
 import SheetBar from './components/SheetBar';
-import BrowserPanel from './components/BrowserPanel';
 import PreviewOverlay from './components/PreviewOverlay';
 import KitSheet from './components/KitSheet';
 import Rail from './components/Rail';
@@ -144,7 +143,6 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(true);
-  const [browserOpen, setBrowserOpen] = useState(false);
   
   const [agentMode, setAgentMode] = useState<'compact' | 'full'>('compact');
   const [agentHeight, setAgentHeight] = useState(300);
@@ -734,7 +732,6 @@ export default function App() {
           onHome={() => go('landing')}
           panel={sheet}
           onTogglePanel={(p) => setSheet((cur) => (cur === p ? 'none' : p))}
-          onOpenBrowser={() => setBrowserOpen(true)}
         />
         <Layers open={sheet === 'layers'} />
         <Canvas />
@@ -777,7 +774,6 @@ export default function App() {
           </div>
         </div>
         <SidePanel tab={tab} onTab={setTab} open={sheet === 'side'} />
-        {browserOpen ? <BrowserPanel onClose={() => setBrowserOpen(false)} /> : null}
 
         <section
           ref={panelRef}

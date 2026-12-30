@@ -58,7 +58,6 @@ import type { ReasoningLevel } from './reasoning';
 import { runForumAction } from './forumTool';
 import { trackToolUse } from './usageStats';
 import { LIVE_TOOL_SCHEMA, runLiveAction } from './liveProjects';
-import { BROWSER_TOOL_SCHEMA, runBrowserAction } from './liveDev';
 import { KIT_TOOL_SCHEMA, runKitAction } from './kitTool';
 import { DEV_TOOL_SCHEMA, ensureDevServer, runDevAction } from './devTool';
 import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
@@ -66,13 +65,13 @@ import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
 import { BUG_TOOL_SCHEMA, runBugAction } from './bugTool';
+import { VMEMORY_TOOL_SCHEMA, runVmAction } from './vmemory';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
 import { readPageSmart, runWeather, runWebSearch, WEATHER_TOOL_SCHEMA, WEB_SEARCH_TOOL_SCHEMA } from './webTools';
 import { APP_TOOL_SCHEMA, runAppAction } from './appTool';
-import { openSite } from './siteBrowser';
 import {
   customContract,
   customSchemas,
@@ -507,13 +506,14 @@ const MINI_AGENT_SYSTEM =
   ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Интеграции → Хостинг, выбрать платформу и авторизоваться;' +
   ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Интеграции → Телеграм и войти по api_id и api_hash с my.telegram.org; о новых входящих приходят уведомления, action inbox — недавние входящие, send с replyTo — ответить;' +
   ' bugreport — если во время работы нашёл воспроизводимый баг самого Project Tor (не проекта пользователя), заведи о нём issue в GitHub проекта; сначала report (он сам проверит дубли), детали — comment; без секретов и личных данных; GitHub не подключён — скажи пользователю;' +
+  ' vmemory — виртуальная память приложения: найди контекст, который уже был в Project Tor (прошлые переписки основного чата и мини-чата, знания, заметки проектов, сами проекты) действием search (query, scope, since); recent — что обсуждалось последним, get (id) — полный текст, remember — сохранить факт или договорённость, forget — удалить свою запись, stats — что есть в памяти; зови, когда пользователь ссылается на прошлый разговор или просит вспомнить, что уже обсуждали;' +
   ' drive — облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV): список файлов и папок, скачивание и чтение, загрузка, создание папок, удаление, перемещение; если диск не подключён — скажи открыть Интеграции → Облачный диск и выбрать сервис;' +
   ' sandbox — изолированная песочница агента: отдельная пустая рабочая папка на сервере и команды только внутри неё, без доступа к системе (файлы, поиск, скрипты, тесты; токен GitHub для консоли — в GH_TOKEN); это НЕ папка проекта — сам пиши туда код и запускай, если нужно что-то проверить, посчитать или собрать на стороне без файлов проекта;' +
   ' Три места, где выполняются команды, не путай: computer exec — компьютер пользователя (по умолчанию домашняя папка, другую укажи в cwd), dev — папка проекта на сервере (cwd команд — она; где именно — действие where), sandbox — своя изолированная папка; в ответе каждого видно, в какой папке выполнилась команда;' +
   ' planner — календарь и список дел пользователя (Настройки → Календарь и дела): сам записывай события и задачи, отмечай сделанное и смотри повестку;' +
   ' schedule — отложенные задания агента: по расписанию Project Tor запускает тебя с заданием (один раз, каждый день или с интервалом) и присылает итог пользователю;' +
   ' dev — файлы, поиск по коду, терминал и команды, тесты, git (включая clone репозитория в папку проекта), сборка; если в папке проекта на сервере уже есть файлы (клон, код), dev читает и пишет прямо по диску — это и есть проект, а не «Макет»;' +
-  ' browser — свой браузер в мини-чате: open откроет сайт в окне под перепиской, read (url) сразу вернёт текст страницы и ссылки, чтобы подтянуть информацию в контекст; ещё есть snapshot (кнопки и ссылки), eval (JS в странице), click, type, key, text, html, logs (консоль и ошибки), reload, pages; live — живые страницы;' +
+  ' live — живые страницы;' +
   ' search — поиск по памяти, библиотеке, навыкам и проектам; web_search — быстрый поиск в интернете (факты, новости, сайты, статьи);' +
   ' read_page — прочитать найденную страницу целиком; weather — погода в городе на дни вперёд; notify — позвать пользователя звонком или уведомлением;' +
   ' show — показать пользователю отчёт, страницу, картинку или файл: действие page (html в content) открывает страницу, а window:true — снимок, картинку или файл в отдельном окне рядом с мини-чатом, его видно даже во время звонка; отчёты и собранные html-страницы показывай так, а не просто текстом;' +
@@ -538,13 +538,13 @@ const MINI_AGENT_SYSTEM =
 const MINI_AGENT_TOOLS = new Set([
   'computer',
   'dev',
-  'browser',
   'live',
   'search',
   'replay',
   'hosting',
   'telegram',
   'bugreport',
+  'vmemory',
   'drive',
   'sandbox',
   'planner',
@@ -1102,6 +1102,7 @@ const AGENT_ROLE =
   ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
   ' а повод сказать, что не вышло, и попробовать иначе.' +
   ' Если во время работы ты встретил воспроизводимый баг самого Project Tor (интерфейс, редактор, сервер, инструменты агента, обновление, интеграции), а не ошибку в проекте пользователя, — заведи issue в GitHub проекта инструментом bugreport: title коротко что не работает, details, steps, expected, actual, logs. Инструмент сам проверит похожие открытые issues и не создаст дубль; повторно о том же баге не пиши (новые детали — action=comment). Без секретов и личных данных. Если GitHub не подключён — не повторяй попытки, а скажи пользователю подключить его в Интеграции → GitHub. Баги в проекте или на сайте пользователя исправляй сам — issues о них не заводи.' +
+  ' Виртуальная память приложения — инструмент vmemory: search находит по словам контекст, который уже был в Project Tor (прошлые переписки основного чата и мини-чата, знания, заметки и проекты), scope сужает область, since — свежесть (7d, 12h, 30d); recent показывает последнее обсуждавшееся, get (id) — полный текст записи или переписки, remember сохраняет факт, договорённость или предпочтение в vMemory, forget удаляет свою запись, stats — что есть в памяти. Зови его, когда пользователь ссылается на прошлый разговор («как мы решали…», «что я говорил про…», «найди, что обсуждали про…») или просит вспомнить деталь из истории, а не переспрашивай.' +
   ' Несколько независимых вызовов (поиски, чтение страниц и файлов, заметки) делай одним вызовом batch: в calls перечисли инструменты с их args — все ответы придут разом за один шаг.';
 
 /** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */
@@ -1208,7 +1209,6 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     ...toolSchemasCompact(160, 36),
     ...customSchemas().map((s) => compactSchema(s, 160, 36)),
     compactSchema(LIVE_TOOL_SCHEMA, 160, 36),
-    compactSchema(BROWSER_TOOL_SCHEMA, 300, 36),
     compactSchema(KIT_TOOL_SCHEMA, 200, 26),
     compactSchema(DEV_TOOL_SCHEMA, 160, 36),
     compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46),
@@ -1216,6 +1216,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(BUG_TOOL_SCHEMA, 460, 40),
+    compactSchema(VMEMORY_TOOL_SCHEMA, 460, 46),
     compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
@@ -1234,7 +1235,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  * полный список из 80+ инструментов занимает ~14 тыс. токенов на каждом шаге.
  */
 const AGENT_CORE_TOOLS = [
-  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport',
+  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport', 'vmemory',
   'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'batch'
 ];
 
@@ -1256,8 +1257,7 @@ const AGENT_TOOLS_BUDGET = 3400;
  */
 const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/блок|кит|kit|компонент|фрейм|секци|лендинг|подвал|баннер|карточк|галере|отзыв|тариф|меню|навбар|форм|график|таблиц|видео|3d|ar\b|шейдер|прокрутк|hero|navbar|footer|шапк|хедер|кнопк|попап|модал|слайдер|карусел|аккордеон|щит/i, ['kit', 'add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
-  [/жив(ая|ую|ый|ое|ые|ой)|страниц|сайт|демо|прототип|мини-?прилож|калькулятор|игр|html/i, ['live', 'browser']],
-  [/браузер|консол|логи|devtools|ошибк|ссылк|сайт/i, ['browser']],
+  [/жив(ая|ую|ый|ое|ые|ой)|страниц|сайт|демо|прототип|мини-?прилож|калькулятор|игр|html/i, ['live']],
   [/\bdev\b|файл|репозитор|сервер|тест|git|сборк|запуст|деплой|npm|терминал|разработк/i, ['dev']],
   [/скриншот|снимок экрана|экран|клик|мышк|мышь|блокнот|калькулятор|проводник|рабочий стол|курсор/i, ['computer']],
   [/открой|открыть|запусти|запустить|включи|приложени|программу|ярлык|exe\b|браузер|ютуб|youtube|телеграм/i, ['computer']],
@@ -1274,7 +1274,8 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/найди|поиск|истори|проект|открой/i, ['search', 'project', 'list_sheets', 'switch_sheet']],
   [/интернет|новост|погод|курс|валют|что такое|кто такой|кто такая|сколько стоит|стать[яи]|википед|справк|событ|факт|поищи|загугл/i, ['web_search', 'read_page', 'weather']],
   [/лист|страниц/i, ['list_sheets', 'switch_sheet']],
-  [/заметк|запомни/i, ['write_note', 'list_notes']],
+  [/заметк|запомни/i, ['write_note', 'list_notes', 'vmemory']],
+  [/vmemory|виртуальн\w* памят|вспомни|напомни|что (мы|я|ты) (обсуждал|говорил|просил|делал)|прошл\w* (разговор|чат|переписк|сесси)|раньше (говорил|обсуждал|просил)|из истории|в истории|по памяти|что было в приложении/i, ['vmemory']],
   [/слой|узел|элемент|доск|дерев/i, ['read_canvas', 'list_nodes', 'get_node', 'view_canvas', 'update_node', 'delete_node', 'apply_ops']],
   [/удал|измен|подвин|передвин|раскладк|леяут|[фигур]|прямоугольник|стрелк|связ/i, ['add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
   [/картинк|изображен|нарисуй|нарисовать|сгенерир|иллюстрац|обложк|flux/i, ['add_image', 'replace_image']],
@@ -1855,38 +1856,6 @@ async function applyCall(
     const summary = await runLiveAction(String(input?.action ?? 'list'), input ?? {}, persona.name);
     return { doc: base, summary };
   }
-  // Дев-инструменты живой страницы: консоль, ошибки JS, DOM, клики, eval.
-  if (name === 'browser') {
-    const act = String(input?.action ?? 'logs').toLowerCase();
-    if (act === 'open') {
-      const res = await openSite(String(input?.url ?? ''), {
-        mode: input?.mode === 'direct' ? 'direct' : 'proxy'
-      });
-      return { doc: base, summary: res.summary };
-    }
-    if (act === 'read') {
-      // Открыть сайт (если дан url) и сразу вернуть текст страницы и ссылки: агент
-      // забирает информацию в контекст одним вызовом, без отдельных text/eval.
-      const url = String(input?.url ?? '').trim();
-      let opened = '';
-      if (url) {
-        const res = await openSite(url, { mode: input?.mode === 'direct' ? 'direct' : 'proxy' });
-        opened = res.summary.split(' Дальше по нему:')[0] + '\n';
-      }
-      const sel = input?.selector ? String(input.selector) : '';
-      const txt = await runBrowserAction('text', { ...(input ?? {}), action: 'text', selector: sel });
-      const links = await runBrowserAction('eval', {
-        ...(input ?? {}),
-        action: 'eval',
-        code: "Array.from(document.querySelectorAll('a[href]')).slice(0,40).map(a => ((a.innerText||'').trim().replace(/\\s+/g,' ').slice(0,80) || 'ссылка') + ' — ' + a.href).join('\\n')"
-      });
-      const linkBlock = links.startsWith('Результат: ') ? links.slice('Результат: '.length) : links;
-      const out = opened + txt + (linkBlock && !/^undefined$/i.test(linkBlock.trim()) ? '\nСсылки на странице:\n' + linkBlock.slice(0, 1800) : '');
-      return { doc: base, summary: out.slice(0, Math.max(1500, Math.min(9000, Number(input?.limit) * 10 || 7000))) };
-    }
-    const summary = await runBrowserAction(act, input ?? {});
-    return { doc: base, summary };
-  }
   // Среда разработки: файлы проекта, история шагов, терминал, тесты, git.
   if (name === 'dev') {
     const summary = await runDevAction(input ?? {});
@@ -1920,6 +1889,11 @@ async function applyCall(
   // Баг-репорт самого Project Tor в GitHub issues (Интеграции → GitHub).
   if (name === 'bugreport') {
     const summary = await runBugAction(String(input?.action ?? 'report'), input ?? {});
+    return { doc: base, summary };
+  }
+  // Виртуальная память приложения: поиск по прошлым перепискам, знаниям, заметкам и проектам.
+  if (name === 'vmemory') {
+    const summary = await runVmAction(String(input?.action ?? 'search'), input ?? {});
     return { doc: base, summary };
   }
   // Instagram владельца: профиль, последние публикации, публикация поста.
