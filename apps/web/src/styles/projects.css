@@ -542,12 +542,12 @@
   -webkit-backdrop-filter: blur(30px) saturate(1.8);
   backdrop-filter: blur(30px) saturate(1.8);
   border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
-  box-shadow: 0 14px 30px -16px rgba(18, 22, 28, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  box-shadow: 0 20px 38px -14px rgba(18, 22, 28, 0.42), 0 4px 12px rgba(18, 22, 28, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 :root[data-theme="dark"] .pm-nav-pill {
   background: color-mix(in srgb, var(--panel) 70%, transparent);
   border-color: rgba(255, 255, 255, 0.12);
-  box-shadow: 0 16px 34px -14px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 20px 40px -14px rgba(0, 0, 0, 0.7), 0 4px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .pm-nav-desktop { display: none; }
 .pm-nav-sep { display: none; }
@@ -598,11 +598,13 @@
 }
 .pm-nav-btn:hover { color: var(--ink); }
 .pm-nav-btn:active { transform: scale(0.96); opacity: 0.85; }
-/* Активный раздел: без цветной плашки — только оранжевая иконка, текст остаётся ink */
+/* Активный раздел: своя стеклянная капсула (без цветной подсветки), иконка оранжевая, текст ink */
 .pm-nav-btn.is-current {
   color: var(--ink);
-  background: transparent;
-  box-shadow: none;
+  background: rgba(255, 255, 255, 0.5);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  backdrop-filter: blur(14px) saturate(1.5);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6), 0 6px 14px -8px rgba(18, 22, 28, 0.28);
 }
 .pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff4d2e); }
 .pm-nav-btn.is-current span { font-weight: 700; color: var(--ink); }
@@ -610,8 +612,8 @@
 :root[data-theme="dark"] .pm-nav-btn:hover { color: var(--ink); }
 :root[data-theme="dark"] .pm-nav-btn.is-current {
   color: var(--ink);
-  background: transparent;
-  box-shadow: none;
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 14px -8px rgba(0, 0, 0, 0.5);
 }
 :root[data-theme="dark"] .pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff5c3f); }
 .pm-nav-btn.is-accent { color: #ff4d2e; }
@@ -621,6 +623,20 @@
   .pm-rows { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .pm-cover, .pm-art { width: 176px; }
   .pm-art { height: 176px; }
+}
+/* Телефон: навбар парит над содержимым — капсула поверх прокрутки, с запасом снизу */
+@media (max-width: 1023px) {
+  .pm, .hm { position: relative; }
+  .pm > .pm-nav, .hm > .pm-nav {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    pointer-events: none;
+  }
+  .pm > .pm-nav .pm-nav-pill, .hm > .pm-nav .pm-nav-pill { pointer-events: auto; }
+  .pm-nav { padding: 8px 14px calc(16px + env(safe-area-inset-bottom, 0px)); }
+  .pm > .pm-scroll, .hm > .hm-scroll { padding-bottom: calc(112px + env(safe-area-inset-bottom, 0px)); }
 }
 @media (max-width: 420px) {
   .pm-nav { padding-left: 12px; padding-right: 12px; }
