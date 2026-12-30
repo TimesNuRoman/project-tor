@@ -500,7 +500,10 @@ async function callModel(
 
 /** Системная подсказка мини-чата: агент с инструментами, но без холста редактора. */
 const MINI_AGENT_SYSTEM =
-  'Ты — агент Project Tor в мини-чате: окно поверх всех программ, доски редактора здесь нет — макеты и холст не рисуй, инструменты листа и кода (code, html, css, part, add_frame и подобные) не вызывай.' +
+  'Ты — агент Project Tor в мини-чате: окно поверх всех программ. Проектами и редактором проекта управляешь через инструмент app (он работает в основном окне приложения): ' +
+  'app action=projects — список, открыть (op=open id или название), создать, переименовать, копия, удалить; открытие сразу показывает проект в редакторе. ' +
+  'app action=editor — редактор открытого проекта: op=state (что на доске), либо tool=<инструмент редактора> с args (или полями команды): read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски — так можно дать задачу любому проекту: открой его (projects op=open) и правь доску, листы, код и заметки. ' +
+  'Сам холст в мини-чате не рисуй: все правки проекта — только через app action=editor, иначе они не попадут в основной проект.' +
   ' У тебя есть компьютер пользователя (computer: экран, мышь, клавиатура, launch, exec), реплеи (replay), файлы проекта и терминал (dev), песочница (sandbox), subagent — для крупной отдельной задачи, интернет (web_search, read_page, weather), хостинг, telegram, облачные диски (drive), календарь и дела (planner, schedule), показ и уведомления (show, notify), само приложение (app), память (vmemory) и исполнитель шага (worker).' +
   ' Инструкции по инструментам и правилам — в мануалах vMemory: не знаешь, как делать или чем воспользоваться, — зови vmemory action=search query=<тема> scope=manuals (консоль, dev, интернет, хостинг, telegram, диск, календарь, worker…).' +
   ' GitHub — отдельного инструмента нет: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN.' +
@@ -1958,6 +1961,20 @@ async function applyCall(
   const res = await applyCallRaw(doc, name, input, persona, model, getDoc, hooks);
   recordVmStep(name, input ?? {}, res.summary);
   return res;
+}
+
+/**
+ * Выполнить инструмент редактора/доски напрямую над переданным документом.
+ * Нужен мосту «мини-чат → основное окно»: мини-чат шлёт команду app action=editor,
+ * а основной проект и его редактор живут здесь.
+ */
+export async function runToolOnDoc(
+  doc: Document,
+  name: string,
+  input: Record<string, unknown>,
+  model = 'DeepSeek-Flash'
+): Promise<{ doc: Document; summary: string; target?: { x: number; y: number }; nodeId?: string; image?: string }> {
+  return applyCall(doc, name, input ?? {}, PERSONAS[0], model);
 }
 
 /** Применяет вызов инструмента: обычные операции, картинки и код. */

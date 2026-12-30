@@ -44,6 +44,13 @@ html.tor-mini #root {
   color: var(--ink, var(--text));
 }
 
+/* Полоса перетаскивания окна мини-чата: только она тянет окно, элементы управления — нет. */
+.mc-drag {
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 16px;
+}
+
 .mc-model {
   margin-left: auto;
   min-width: 0;

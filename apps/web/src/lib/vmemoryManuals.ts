@@ -85,7 +85,7 @@ export const VM_MANUALS: VmManual[] = [
     tags: ['показать', 'show', 'уведомление', 'notify', 'звонок', 'app', 'приложение', 'настройки', 'раздел'],
     text:
       'show — показать пользователю отчёт, страницу, картинку или файл: action page (html в content) открывает страницу, window:true — снимок/картинку/файл в отдельном окне рядом с мини-чатом (видно даже во время звонка); отчёты и собранные html-страницы показывай так, а не просто текстом. notify — позвать пользователя звонком или уведомлением. ' +
-      'app — само приложение Project Tor через ядро: screen (экран и кнопки), click, fill, nav (home | projects | map | editor | settings | storage | forum | library | notes | brand | icons | dev), projects (list, current, get, open, create, rename, duplicate, delete). Открыть/создать/переименовать проект, перейти в раздел или нажать кнопку в самом приложении — делай app, а не компьютером.'
+      'app — само приложение Project Tor через ядро: screen (экран и кнопки), click, fill, nav (home | projects | map | editor | settings | storage | forum | library | notes | brand | icons | dev), projects (list, current, get, open, create, rename, duplicate, delete), editor (op=state — что на доске открытого проекта, либо tool=<инструмент редактора> с args: read_canvas, list_nodes, list_sheets, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и др.). В мини-чате это единственный способ править проекты: открой проект (projects op=open) и правь его через editor. Открыть/создать/переименовать проект, перейти в раздел или нажать кнопку в самом приложении — делай app, а не компьютером.'
   },
   {
     id: 'manual-canvas',

@@ -741,7 +741,10 @@ export default function MiniChat() {
 
   return (
     <div className={'mc' + (inCall ? ' is-call' : '')} data-mini-chat="1" data-mini-chat-style="board">
-      <header className="mc-head" data-tauri-drag-region="deep">
+      <header className="mc-head">
+        {/* Зона перетаскивания — отдельная полоса слева: селект модели и кнопки
+            вне её, чтобы в окне Tauri клики по ним не превращались в перетаскивание. */}
+        <div className="mc-drag" data-tauri-drag-region="deep" aria-hidden="true" />
         <select
           className="mc-model"
           value={model}
