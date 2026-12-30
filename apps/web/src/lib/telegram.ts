@@ -72,6 +72,10 @@ export interface TgIncomingEvent {
   replyToMe?: boolean;
   /** Текст — расшифровка голосового. */
   transcribed?: boolean;
+  /** Сообщение пришло боту, а не аккаунту: id, @username и имя бота. */
+  botId?: string;
+  botUsername?: string;
+  botName?: string;
 }
 
 export interface TelegramInboxResponse {

@@ -18,7 +18,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, c
 import { join, resolve } from 'node:path';
 import { speakLocal } from './tts.js';
 import { encodeOggOpusFromWav } from './voiceOgg.js';
-import { runBotAction, addBotByToken } from './telegramBots.js';
+import { runBotAction, addBotByToken, pollAllBots, simulateBotIncoming, type BotRef, type BotIncomingMessage } from './telegramBots.js';
 
 export interface TgMe {
   id: string;
@@ -130,6 +130,10 @@ export interface TgIncomingEvent extends TgIncomingRaw {
   accountLabel: string;
   accountUsername?: string;
   receivedAt: number;
+  /** Сообщение пришло боту (не аккаунту): id, @username и имя бота. */
+  botId?: string;
+  botUsername?: string;
+  botName?: string;
 }
 
 export interface TgBackend {
@@ -445,6 +449,8 @@ const watchedBackends = new WeakSet<TgBackend>();
 const inboxWaiters = new Set<() => void>();
 let watchTimer: ReturnType<typeof setInterval> | null = null;
 let watchSyncing = false;
+let botTimer: ReturnType<typeof setInterval> | null = null;
+let botPolling = false;
 
 function watchEnabled(cfg: TgCfg): boolean {
   return cfg.notify !== false || cfg.autoReply !== false;
@@ -484,6 +490,42 @@ function pushIncoming(accountId: string, raw: TgIncomingRaw): void {
     ...(acct.me?.username ? { accountUsername: acct.me.username } : {}),
     ...raw,
     receivedAt: Date.now()
+  };
+  inbox.push(ev);
+  while (inbox.length > INBOX_MAX) inbox.shift();
+  wakeInbox();
+}
+
+/** Входящее сообщение боту (Bot API getUpdates) — в ту же очередь, что и сообщения аккаунта. */
+function pushBotIncoming(bot: BotRef, m: BotIncomingMessage): void {
+  const cfg = loadConfig();
+  if (!watchEnabled(cfg)) return;
+  loadSeenIncoming();
+  const dedupKey = 'bot:' + bot.id + ':' + m.chatId + ':' + m.messageId;
+  if (seenIncoming.has(dedupKey)) return;
+  seenIncoming.add(dedupKey);
+  if (seenIncoming.size > 5000) {
+    const first = seenIncoming.values().next().value;
+    if (first !== undefined) seenIncoming.delete(first);
+  }
+  saveSeenIncomingSoon();
+  const ev: TgIncomingEvent = {
+    seq: ++inboxSeq,
+    accountId: 'bot:' + bot.id,
+    accountLabel: '@' + (bot.username || bot.name || bot.id),
+    chatId: m.chatId,
+    chatTitle: m.chatType === 'group' ? m.chatTitle || m.from : m.from || m.chatId,
+    chatType: m.chatType === 'group' ? 'group' : 'user',
+    ...(m.username ? { chatUsername: m.username } : {}),
+    messageId: m.messageId,
+    from: m.from || 'собеседник',
+    text: m.text,
+    ...(m.media ? { media: m.media } : {}),
+    date: m.date,
+    receivedAt: Date.now(),
+    botId: bot.id,
+    botUsername: bot.username,
+    botName: bot.name
   };
   inbox.push(ev);
   while (inbox.length > INBOX_MAX) inbox.shift();
@@ -706,6 +748,26 @@ async function syncWatch(): Promise<void> {
   }
 }
 
+/** Опросить ботов: их сообщения попадают в ту же очередь входящих. */
+async function pollBots(): Promise<void> {
+  if (botPolling) return;
+  botPolling = true;
+  try {
+    if (!watchEnabled(loadConfig())) return;
+    await pollAllBots((bot, m) => pushBotIncoming(bot, m));
+  } catch {
+    /* опрос ботов не должен ронять наблюдение */
+  } finally {
+    botPolling = false;
+  }
+}
+
+/** Опросить ботов прямо сейчас (тесты и ручная сверка). */
+export async function pollTelegramBotsNow(): Promise<number> {
+  await pollBots();
+  return inboxSeq;
+}
+
 /** Запустить фоновое наблюдение за входящими (вызывается при старте сервера). */
 export function startTelegramWatch(): void {
   if (watchTimer) return;
@@ -713,6 +775,13 @@ export function startTelegramWatch(): void {
   watchTimer = setInterval(() => void syncWatch(), 8000);
   try {
     watchTimer.unref?.();
+  } catch {
+    /* не Node-таймер */
+  }
+  void pollBots();
+  botTimer = setInterval(() => void pollBots(), 3000);
+  try {
+    botTimer.unref?.();
   } catch {
     /* не Node-таймер */
   }
@@ -1178,7 +1247,8 @@ export function normalizeTelegramAction(a: string): string {
     bot_commands: 'bot_commands', bot_set_commands: 'bot_commands', set_commands: 'bot_commands', bot_get_commands: 'bot_commands',
     bot_webhook: 'bot_webhook', bot_set_webhook: 'bot_webhook', set_webhook: 'bot_webhook', bot_get_webhook: 'bot_webhook',
     bot_send: 'bot_send', send_bot_message: 'bot_send', bot_message: 'bot_send',
-    bot_updates: 'bot_updates', bot_get_updates: 'bot_updates', get_bot_updates: 'bot_updates'
+    bot_updates: 'bot_updates', bot_get_updates: 'bot_updates', get_bot_updates: 'bot_updates',
+    test_bot_incoming: 'test_bot_incoming', bot_test_incoming: 'test_bot_incoming'
   };
   return map[s] ?? s;
 }
@@ -1260,8 +1330,20 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
     };
   }
   if (action === 'test') return await testTelegram(requestedAccount(input));
+  if (action === 'test_bot_incoming') {
+    return simulateBotIncoming(input.bot, {
+      chatId: input.chat ?? input.chatId ?? '1',
+      chatType: input.chatType ?? 'private',
+      chatTitle: input.chatTitle ?? input.title,
+      from: input.from ?? 'Иван',
+      username: input.username ?? 'owner',
+      text: input.text ?? 'Привет, бот!',
+      messageId: input.messageId ?? input.id,
+      media: input.media
+    });
+  }
   if (!action) {
-    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | send_voice | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' };
+    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | send_voice | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove | test_bot_incoming' };
   }
   // Действия с ботами (кроме создания через @BotFather) не требуют аккаунта Telegram.
   if (action !== 'bot_create') {
@@ -1468,7 +1550,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const r = await be.downloadMedia(chat, id);
       return { ok: true, account: tag, chat, messageId: id, ...r };
     }
-    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, accounts, inbox, chats, chat_info, members, read, search, send, send_voice, forward, delete, mark_read, download)' };
+    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, accounts, inbox, chats, chat_info, members, read, search, send, send_voice, forward, delete, mark_read, download, bots, bot_create, bot_add, bot_info, bot_set, bot_commands, bot_webhook, bot_send, bot_updates, bot_remove)' };
   } catch (e) {
     if (String((e as Error)?.message) === 'TELEGRAM_NEEDS_LOGIN') {
       return { ok: false, error: 'Аккаунт «' + (acct.label || acct.id) + '» не подключён: войди в него в Интеграции → Телеграм' };

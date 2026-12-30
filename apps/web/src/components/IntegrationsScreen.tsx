@@ -20,6 +20,7 @@ import {
   telegramLoginStart,
   telegramRename,
   telegramReset,
+  telegramRun,
   telegramSetDefault,
   telegramSetWatch,
   telegramStatus,
@@ -135,6 +136,9 @@ export default function IntegrationsScreen({
   const [tgPending, setTgPending] = useState('');
   const [tgRenaming, setTgRenaming] = useState('');
   const [tgLabelDraft, setTgLabelDraft] = useState('');
+  const [tgBots, setTgBots] = useState<Record<string, unknown>[]>([]);
+  const [tgBotToken, setTgBotToken] = useState('');
+  const [tgBotNote, setTgBotNote] = useState<{ ok: boolean; text: string } | null>(null);
   // Облако Project Tor: сервер, вход в аккаунт и синхронизация файлов хранилища.
   const cloud = useCloud();
   const filesSync = useFilesSync();
@@ -662,6 +666,55 @@ export default function IntegrationsScreen({
     }
   }
 
+  async function loadTgBots() {
+    try {
+      const r = await telegramRun('bots', {});
+      setTgBots(Array.isArray(r.bots) ? (r.bots as Record<string, unknown>[]) : []);
+    } catch {
+      /* сервер недоступен — блок ботов просто пуст */
+    }
+  }
+
+  async function tgBotAdd() {
+    const token = tgBotToken.trim();
+    if (!token || tgBusy) return;
+    setTgBusy(true);
+    setTgBotNote(null);
+    try {
+      const r = await telegramRun('bot_add', { token });
+      if (!r.ok) {
+        setTgBotNote({ ok: false, text: String(r.error ?? 'Не удалось подключить бота') });
+        return;
+      }
+      setTgBotToken('');
+      setTgBotNote({ ok: true, text: 'Бот подключён: его сообщения приходят в мини-чат, агент отвечает от его имени' });
+      await loadTgBots();
+    } catch (err) {
+      setTgBotNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось подключить бота' });
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
+  async function tgBotRemove(bot: string) {
+    if (tgBusy) return;
+    setTgBusy(true);
+    setTgBotNote(null);
+    try {
+      const r = await telegramRun('bot_remove', { bot });
+      if (!r.ok) {
+        setTgBotNote({ ok: false, text: String(r.error ?? 'Не удалось отключить бота') });
+        return;
+      }
+      setTgBotNote({ ok: true, text: 'Бот отключён от мини-чата' });
+      await loadTgBots();
+    } catch (err) {
+      setTgBotNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось отключить бота' });
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
   // Подпись карточки Threads в списке интеграций: статус грузим при открытии экрана.
   async function loadThreadsSummary() {
     try {
@@ -692,6 +745,7 @@ export default function IntegrationsScreen({
 
   useEffect(() => {
     void loadTelegram();
+    void loadTgBots();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
@@ -1685,6 +1739,76 @@ export default function IntegrationsScreen({
                     ) : null}
                   </section>
                 ) : null}
+
+                <section className="st-card" data-telegram="bots">
+                  <div className="gh-login">Телеграм-боты</div>
+                  <p className="st-note" style={{ marginTop: 6 }}>
+                    Мини-чат умеет создавать ботов (через @BotFather) и пользоваться ими: сообщения, которые пишут боту,
+                    приходят в ленту мини-чата, а агент отвечает от имени бота. Готового бота можно подключить по токену
+                    от @BotFather → /mybots → API Token; токен хранится на личном сервере.
+                  </p>
+                  {tgBots.length ? (
+                    <div style={{ marginTop: 10 }}>
+                      {tgBots.map((b) => {
+                        const uname = String(b.username ?? '');
+                        const id = String(b.id ?? uname);
+                        return (
+                          <div key={id} className="tg-acc" data-telegram="bot" data-bot={id}>
+                            <div className="gh-login" data-telegram="bot-name">
+                              {uname ? '@' + uname : id}
+                              {b.name ? ' — ' + String(b.name) : ''}
+                            </div>
+                            <p className="st-note" style={{ marginTop: 4 }}>
+                              id {id}
+                              {b.tokenHint ? ' · токен ' + String(b.tokenHint) : ''} · сообщения боту приходят в мини-чат
+                            </p>
+                            <div className="st-row" style={{ marginTop: 8 }}>
+                              <button
+                                className="st-btn ghost st-btn-danger"
+                                data-telegram="bot-remove"
+                                disabled={tgBusy}
+                                onClick={() => void tgBotRemove(id)}
+                              >
+                                Отключить
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="st-note" style={{ marginTop: 8 }} data-telegram="bots-empty">
+                      Ботов пока нет. Попроси мини-чат «создай бота» или подключи готового по токену ниже.
+                    </p>
+                  )}
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <input
+                      className="st-input"
+                      data-telegram="bot-token"
+                      type="password"
+                      autoComplete="off"
+                      placeholder="Токен бота: 123456789:AAH…"
+                      value={tgBotToken}
+                      onChange={(e) => setTgBotToken(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void tgBotAdd();
+                      }}
+                    />
+                    <button
+                      className="st-btn"
+                      data-telegram="bot-add"
+                      disabled={tgBusy || !tgBotToken.trim()}
+                      onClick={() => void tgBotAdd()}
+                    >
+                      {tgBusy ? 'Проверяем…' : 'Подключить бота'}
+                    </button>
+                  </div>
+                  {tgBotNote ? (
+                    <p className={'st-note ' + (tgBotNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="bot-note">
+                      {tgBotNote.text}
+                    </p>
+                  ) : null}
+                </section>
 
                 {!tgAccounts().length || tgAdd ? (
                   <section className="st-card" data-telegram="setup">

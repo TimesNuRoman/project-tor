@@ -19,6 +19,8 @@ interface BotRecord {
   username: string;
   name: string;
   addedAt: number;
+  /** Следующий update_id для getUpdates (фоновый опрос бота). */
+  offset?: number;
 }
 
 interface BotsFile {
@@ -45,7 +47,8 @@ function loadBots(): BotsFile {
           token: String(b.token),
           username: String(b.username ?? ''),
           name: String(b.name ?? ''),
-          addedAt: Number(b.addedAt) || 0
+          addedAt: Number(b.addedAt) || 0,
+          ...(Number.isFinite(Number(b.offset)) ? { offset: Number(b.offset) } : {})
         };
       }
       return { bots };
@@ -102,6 +105,8 @@ interface FakeBotState {
   webhookPending: number;
   sent: { message_id: number; chat: { id: string }; text: string; date: number }[];
   nextMessageId: number;
+  incoming: { update_id: number; message: Record<string, unknown> }[];
+  nextUpdateId: number;
 }
 const fakeBots = new Map<string, FakeBotState>();
 
@@ -124,7 +129,9 @@ function fakeState(token: string): FakeBotState {
       webhook: '',
       webhookPending: 0,
       sent: [],
-      nextMessageId: 1
+      nextMessageId: 1,
+      incoming: [],
+      nextUpdateId: 1
     };
     fakeBots.set(token, st);
   }
@@ -179,11 +186,44 @@ function fakeBotApi(token: string, method: string, params: Record<string, unknow
       st.sent.push(msg);
       return { ...msg, from: st.me };
     }
-    case 'getUpdates':
-      return [];
+    case 'getUpdates': {
+      const offset = Number(params.offset) || 0;
+      return st.incoming.filter((u) => u.update_id >= offset);
+    }
     default:
       throw new Error('Тестовый Bot API не умеет метод ' + method);
   }
+}
+
+/** Тестовый режим: положить боту входящее сообщение, будто от пользователя. */
+export function simulateBotIncoming(ref: unknown, msg: Record<string, unknown>): BotOut {
+  if (process.env.PANEL_TELEGRAM_FAKE !== '1') return { ok: false, error: 'Только для тестов' };
+  const bot = findBot(ref);
+  if (!bot) return { ok: false, error: 'Бот не найден' };
+  if (!isFakeToken(bot.token)) return { ok: false, error: 'Бот не тестовый (нужен токен 123456789:AAFake…)' };
+  const st = fakeState(bot.token);
+  const update_id = st.nextUpdateId++;
+  st.incoming.push({
+    update_id,
+    message: {
+      message_id: Number(msg.messageId) || update_id,
+      date: Number(msg.date) || Math.floor(Date.now() / 1000),
+      chat: {
+        id: String(msg.chatId ?? '1'),
+        type: String(msg.chatType ?? 'private'),
+        ...(msg.chatTitle ? { title: String(msg.chatTitle) } : {})
+      },
+      from: {
+        id: Number(msg.fromId) || 42,
+        is_bot: false,
+        first_name: String(msg.from ?? 'Иван'),
+        ...(msg.username ? { username: String(msg.username) } : {})
+      },
+      text: String(msg.text ?? ''),
+      ...(msg.media ? { photo: [{ file_id: 'fake' }] } : {})
+    }
+  });
+  return { ok: true, bot: publicBot(bot), updateId: update_id };
 }
 
 /* ---------------- вызовы Bot API ---------------- */
@@ -221,6 +261,115 @@ export function botErrorText(e: unknown): string {
   if (/Not Found/i.test(msg)) return 'Бот или метод не найден — проверь токен и username';
   if (/Conflict|terminated by other getUpdates/i.test(msg)) return 'У бота уже запущен другой getUpdates или установлен webhook — сначала сними webhook';
   return msg || 'Ошибка Bot API Telegram';
+}
+
+/* ---------------- входящие сообщения боту ---------------- */
+
+export interface BotRef {
+  id: string;
+  username: string;
+  name: string;
+}
+
+export interface BotIncomingMessage {
+  updateId: number;
+  messageId: number;
+  chatId: string;
+  chatTitle: string;
+  chatType: string;
+  from: string;
+  username: string;
+  text: string;
+  media?: string;
+  date: number;
+}
+
+const BOT_INBOX_MAX = 50;
+const botInbox = new Map<string, (BotIncomingMessage & { receivedAt: number })[]>();
+
+function mediaOfMessage(m: any): string | undefined {
+  if (Array.isArray(m?.photo) && m.photo.length) return 'photo';
+  if (m?.voice) return 'voice';
+  if (m?.video_note) return 'video_note';
+  if (m?.video) return 'video';
+  if (m?.audio) return 'audio';
+  if (m?.document) return 'document';
+  if (m?.sticker) return 'sticker';
+  if (m?.animation) return 'gif';
+  if (m?.location) return 'geo';
+  if (m?.contact) return 'contact';
+  if (m?.poll) return 'poll';
+  return undefined;
+}
+
+/** Забрать новые сообщения бота через getUpdates: сдвигаем offset и пишем в журнал. */
+async function pollBotRecord(bot: BotRecord): Promise<BotIncomingMessage[]> {
+  const offset = Number(bot.offset) || 0;
+  const updates = await botApi(bot.token, 'getUpdates', { limit: 100, offset, timeout: 0, allowed_updates: ['message'] });
+  const list = Array.isArray(updates) ? updates : [];
+  const out: BotIncomingMessage[] = [];
+  const store = botInbox.get(bot.id) ?? [];
+  let maxUpdate = offset;
+  for (const u of list) {
+    const updateId = Number(u?.update_id ?? 0);
+    if (updateId >= maxUpdate) maxUpdate = updateId + 1;
+    const m = (u as any)?.message;
+    if (!m) continue;
+    if (m.from?.is_bot) continue;
+    if (store.some((x) => x.updateId === updateId)) continue;
+    const nameFrom = [m.from?.first_name, m.from?.last_name].filter(Boolean).join(' ').trim();
+    const chatType = m.chat?.type === 'group' || m.chat?.type === 'supergroup' ? 'group' : 'user';
+    const media = mediaOfMessage(m);
+    const msg: BotIncomingMessage = {
+      updateId,
+      messageId: Number(m.message_id) || 0,
+      chatId: String(m.chat?.id ?? ''),
+      chatTitle: String(m.chat?.title ?? nameFrom ?? m.chat?.id ?? ''),
+      chatType,
+      from: nameFrom || String(m.chat?.title ?? 'собеседник'),
+      username: String(m.from?.username ?? ''),
+      text: String(m.text ?? m.caption ?? '').trim(),
+      ...(media ? { media } : {}),
+      date: Number(m.date) || 0
+    };
+    if (!msg.chatId) continue;
+    out.push(msg);
+    store.push({ ...msg, receivedAt: Date.now() });
+  }
+  if (store.length > BOT_INBOX_MAX) store.splice(0, store.length - BOT_INBOX_MAX);
+  botInbox.set(bot.id, store);
+  if (maxUpdate !== offset) {
+    const file = loadBots();
+    if (file.bots[bot.id]) {
+      file.bots[bot.id].offset = maxUpdate;
+      saveBots(file);
+    }
+  }
+  return out;
+}
+
+export interface BotPollResult {
+  bots: number;
+  messages: number;
+  errors: { bot: string; error: string }[];
+}
+
+/** Опросить всех подключённых ботов (фоновое наблюдение на сервере). */
+export async function pollAllBots(emit: (bot: BotRef, msg: BotIncomingMessage) => void): Promise<BotPollResult> {
+  const records = Object.values(loadBots().bots);
+  const res: BotPollResult = { bots: records.length, messages: 0, errors: [] };
+  for (const bot of records) {
+    try {
+      const list = await pollBotRecord(bot);
+      for (const m of list) {
+        emit({ id: bot.id, username: bot.username, name: bot.name }, m);
+        res.messages++;
+      }
+    } catch (e) {
+      res.errors.push({ bot: bot.username || bot.id, error: botErrorText(e) });
+    }
+  }
+  return res;
 }
 
 /* ---------------- операции ---------------- */
@@ -330,6 +479,7 @@ export async function runBotAction(action: string, input: Record<string, unknown
       const removed = file.bots[bot.id];
       delete file.bots[bot.id];
       saveBots(file);
+      botInbox.delete(bot.id);
       return { ok: true, removed: removed ? publicBot(removed) : publicBot(bot) };
     }
     if (action === 'bot_info') {
@@ -432,37 +582,44 @@ export async function runBotAction(action: string, input: Record<string, unknown
       const text = String(input.text ?? input.message ?? '').trim();
       if (!text) return { ok: false, error: 'Укажи текст сообщения: text' };
       if (text.length > 4096) return { ok: false, error: 'Сообщение бота — до 4096 символов' };
-      const msg = await botApi(bot.token, 'sendMessage', { chat_id: chat, text });
+      const replyTo = Number(input.replyTo ?? input.reply_to ?? 0);
+      const params: Record<string, unknown> = { chat_id: chat, text };
+      if (Number.isFinite(replyTo) && replyTo > 0) params.reply_parameters = { message_id: replyTo, allow_sending_without_reply: true };
+      const msg = await botApi(bot.token, 'sendMessage', params);
       return {
         ok: true,
         bot: publicBot(bot),
         chat: String(chat),
-        message: { id: Number(msg?.message_id ?? 0), text: String(msg?.text ?? text) }
+        message: { id: Number(msg?.message_id ?? 0), text: String(msg?.text ?? text), ...(replyTo > 0 ? { replyTo } : {}) }
       };
     }
     if (action === 'bot_updates') {
-      const limit = Math.min(100, Math.max(1, Number(input.limit) || 10));
-      const offset = Number(input.offset) || 0;
-      const updates = await botApi(bot.token, 'getUpdates', { limit, offset, timeout: 0 });
-      const list = Array.isArray(updates) ? updates : [];
+      const limit = Math.min(100, Math.max(1, Number(input.limit) || 20));
+      try {
+        await pollBotRecord(bot);
+      } catch {
+        /* журнал мог уже наполниться фоновым опросом — покажем, что есть */
+      }
+      const log = botInbox.get(bot.id) ?? [];
+      const since = Number(input.offset ?? input.since) || 0;
+      const list = (since > 0 ? log.filter((m) => m.updateId >= since) : log).slice(-limit);
       return {
         ok: true,
         bot: publicBot(bot),
-        updates: list.map((u: any) => ({
-          updateId: Number(u?.update_id ?? 0),
-          ...(u?.message
-            ? {
-                message: {
-                  id: Number(u.message.message_id ?? 0),
-                  from: [u.message.from?.first_name, u.message.from?.last_name].filter(Boolean).join(' '),
-                  username: u.message.from?.username ?? '',
-                  chatId: String(u.message.chat?.id ?? ''),
-                  chatType: u.message.chat?.type ?? '',
-                  text: String(u.message.text ?? ''),
-                  date: Number(u.message.date) || 0
-                }
-              }
-            : {})
+        updates: list.map((m) => ({
+          updateId: m.updateId,
+          receivedAt: m.receivedAt,
+          message: {
+            id: m.messageId,
+            from: m.from,
+            username: m.username,
+            chatId: m.chatId,
+            chatTitle: m.chatTitle,
+            chatType: m.chatType,
+            text: m.text,
+            ...(m.media ? { media: m.media } : {}),
+            date: m.date
+          }
         }))
       };
     }
