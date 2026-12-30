@@ -1,0 +1,709 @@
+/**
+ * vMemory — виртуальная память Project Tor для агента.
+ *
+ * Агент по своему запросу находит контекст, который уже был в приложении:
+ *   • chat    — переписка основного чата (по всем проектам, из памяти и IndexedDB);
+ *   • mini    — история мини-чата;
+ *   • memory  — записи хранилища знаний;
+ *   • notes   — заметки проектов;
+ *   • projects — проекты и их краткие описания;
+ *   • facts   — собственные записи vMemory (remember/forget), хранятся в localStorage.
+ *
+ * Поиск локальный, без сети: нормализация слов, совпадение по корням (первые 5 букв),
+ * учёт заголовка, свежести и явных записей; в ответе — фрагмент, дата, источник и id,
+ * полный текст берётся действием get.
+ */
+import { projectBrief, type Document, type ProjectRef, type ToolSchema } from '@panel/core';
+import { dbGet, dbKeys, STORE_CHATS } from './db';
+import { currentChatScope, useChats, type Chat, type ChatMessage } from './chat';
+import { useEditor } from '../state';
+import { localActiveId, localProjects } from './persist';
+import { collectProjectRefs } from './projectTool';
+import { knowledgeNow, loadKnowledge } from './knowledge';
+
+export type VmScope = 'chat' | 'mini' | 'memory' | 'notes' | 'projects' | 'facts';
+const SCOPES: VmScope[] = ['chat', 'mini', 'memory', 'notes', 'projects', 'facts'];
+const SCOPE_LABEL: Record<VmScope, string> = {
+  chat: 'основной чат',
+  mini: 'мини-чат',
+  memory: 'знания',
+  notes: 'заметки',
+  projects: 'проекты',
+  facts: 'vMemory'
+};
+
+export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
+  name: 'vmemory',
+  description:
+    'Виртуальная память приложения: найди контекст, который уже был в Project Tor — прошлые переписки основного чата и мини-чата, ' +
+    'знания, заметки проектов, сами проекты и сохранённые факты. ' +
+    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts, limit, since) — поиск по словам; ' +
+    'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
+    'remember (text, title, tags, kind) — сохранить факт, договорённость или предпочтение в vMemory; ' +
+    'forget (id) — удалить свою запись; stats — сколько чего в памяти. ' +
+    'Зови, когда пользователь ссылается на прошлый разговор, просит вспомнить/найти что обсуждали или нужно решение из истории.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', description: 'search | recent | get | remember | forget | stats' },
+      query: { type: 'string', description: 'Что найти: слова темы или вопроса' },
+      scope: {
+        type: 'string',
+        description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | notes (заметки) | projects (проекты) | facts (записи vMemory)'
+      },
+      limit: { type: 'number', description: 'Сколько результатов вернуть (по умолчанию 12)' },
+      since: { type: 'string', description: 'Только свежее: 7d, 12h, 30d или дата' },
+      id: { type: 'string', description: 'id записи из search/recent (для get и forget)' },
+      text: { type: 'string', description: 'Что запомнить (remember)' },
+      title: { type: 'string', description: 'Короткий заголовок записи (remember)' },
+      tags: { type: 'array', items: { type: 'string' }, description: 'Теги записи (remember)' },
+      kind: { type: 'string', description: 'Тип записи: fact | decision | preference | episode | link | task' }
+    },
+    required: ['action']
+  }
+};
+
+/* ---------------- утилиты ---------------- */
+
+function str(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+  return '';
+}
+
+function oneLine(s: string): string {
+  return String(s ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function clip(s: string, n: number): string {
+  const t = String(s ?? '').trim();
+  return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t;
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, Math.round(n)));
+}
+
+function fmtDate(ms: number): string {
+  if (!ms) return '—';
+  try {
+    return new Date(ms).toLocaleString('ru-RU', {
+      day: '2-digit',
+      month: '2-digit',
+      year: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+  } catch {
+    return new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
+  }
+}
+
+function parseScope(v: unknown): VmScope | undefined {
+  const s = str(v).trim().toLowerCase();
+  if (!s || s === 'all' || s === 'все' || s === 'всё') return undefined;
+  const map: Record<string, VmScope> = {
+    chat: 'chat', chats: 'chat', 'чат': 'chat', 'чаты': 'chat', main: 'chat', 'основной': 'chat',
+    mini: 'mini', 'мини-чат': 'mini', minichat: 'mini', 'мини': 'mini',
+    memory: 'memory', knowledge: 'memory', 'знания': 'memory', 'знание': 'memory',
+    notes: 'notes', note: 'notes', 'заметки': 'notes', 'заметка': 'notes',
+    projects: 'projects', project: 'projects', 'проекты': 'projects', 'проект': 'projects',
+    facts: 'facts', fact: 'facts', vmemory: 'facts', memories: 'facts', 'память': 'facts'
+  };
+  return map[s];
+}
+
+function parseSince(v: unknown): number {
+  const n0 = typeof v === 'number' ? v : Number(str(v));
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v > 1e12 ? v : Date.now() - v * 86400000;
+  const s = str(v).trim().toLowerCase();
+  if (!s) return 0;
+  const m = s.match(/^(\d+)\s*(d|д|дн|дня|дней|h|ч|час|часа|часов|w|н|нед|неделю|недели|m|мес|месяц|месяца|месяцев)?$/);
+  if (m && s === String(n0 || s)) {
+    const n = Number(m[1]);
+    const u = m[2] || 'd';
+    const days = /^(h|ч)/.test(u) ? n / 24 : /^(w|н)/.test(u) ? n * 7 : /^(m|мес)/.test(u) ? n * 30 : n;
+    return Date.now() - days * 86400000;
+  }
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? t : 0;
+}
+
+/* ---------------- словари и поиск ---------------- */
+
+const STOP = new Set([
+  'что', 'чтобы', 'как', 'когда', 'где', 'куда', 'зачем', 'почему', 'кто', 'кого', 'кому', 'чем', 'про', 'обо', 'об',
+  'о', 'и', 'а', 'но', 'или', 'да', 'нет', 'не', 'ни', 'же', 'ли', 'бы', 'ты', 'мы', 'вы', 'я', 'он', 'она', 'они',
+  'оно', 'мне', 'меня', 'мной', 'нам', 'нас', 'нами', 'вам', 'вас', 'тебе', 'тебя', 'тобой', 'его', 'ее', 'её', 'их',
+  'это', 'этот', 'эта', 'эти', 'тот', 'та', 'то', 'те', 'все', 'всё', 'весь', 'вся', 'уже', 'еще', 'ещё', 'было',
+  'был', 'была', 'были', 'будет', 'есть', 'быть', 'может', 'можно', 'надо', 'нужно', 'просто', 'тоже', 'также',
+  'там', 'тут', 'здесь', 'сейчас', 'раньше', 'потом', 'давай', 'скажи', 'расскажи', 'напомни', 'вспомни',
+  'помнишь', 'помню', 'помнить', 'найди', 'ищи', 'поиск', 'искать', 'покажи', 'дай', 'хочу', 'хотел', 'хотела',
+  'просил', 'просила', 'просили', 'говорил', 'говорила', 'говорили', 'обсуждали', 'обсуждал', 'обсуждала',
+  'делали', 'сделал', 'сделали', 'что-то', 'чтото', 'вроде', 'мой', 'моя', 'моё', 'мое', 'мои', 'наш', 'наша',
+  'наше', 'наши', 'твой', 'твоя', 'твоё', 'твое', 'твои', 'прошлый', 'прошлом', 'прошлая', 'прошлое', 'раз',
+  'ранее', 'этом', 'какой', 'какая', 'какое', 'какие', 'вчера', 'сегодня', 'немного', 'чуть', 'кажется', 'ну',
+  'вот', 'именно', 'так', 'такой', 'такая', 'такое', 'такие', 'всю', 'что-нибудь', 'чтонибудь', 'пожалуйста',
+  'привет', 'здравствуй', 'спасибо'
+]);
+
+function norm(s: string): string {
+  return String(s ?? '').toLowerCase().replace(/ё/g, 'е');
+}
+
+function wordsOf(s: string): string[] {
+  return norm(s)
+    .split(/[^a-zа-я0-9]+/i)
+    .filter((w) => w.length >= 2);
+}
+
+function tokens(s: string): string[] {
+  const out: string[] = [];
+  for (const w of wordsOf(s)) {
+    if (w.length < 2 || STOP.has(w)) continue;
+    if (!out.includes(w)) out.push(w);
+  }
+  return out;
+}
+
+/** Совпадение слов по корню: первые 3–5 букв (падежи, окончания). */
+function matchWord(q: string, w: string): boolean {
+  if (q === w) return true;
+  const n = Math.min(q.length, w.length, 5);
+  return n >= 3 && q.slice(0, n) === w.slice(0, n);
+}
+
+interface VmDoc {
+  id: string;
+  scope: VmScope;
+  title: string;
+  text: string;
+  at: number;
+  where: string;
+  role?: string;
+  tags?: string[];
+  /** Предыдущий вопрос пользователя — для ответов агента. */
+  context?: string;
+}
+
+interface Scored {
+  doc: VmDoc;
+  score: number;
+  matched: number;
+}
+
+function scoreDoc(qTokens: string[], qNorm: string, doc: VmDoc): Scored {
+  const titleWords = wordsOf(doc.title);
+  const textWords = wordsOf(doc.text + ' ' + (doc.tags?.join(' ') ?? '') + ' ' + doc.where + ' ' + (doc.context ?? ''));
+  let matched = 0;
+  let titleHits = 0;
+  for (const t of qTokens) {
+    const inTitle = titleWords.some((w) => matchWord(t, w));
+    const inText = textWords.some((w) => matchWord(t, w));
+    if (!inTitle && !inText) continue;
+    matched++;
+    if (inTitle) titleHits++;
+  }
+  if (!matched) return { doc, score: 0, matched: 0 };
+  const coverage = matched / qTokens.length;
+  let score = coverage * 10 + titleHits * 2.5;
+  if (qNorm.length >= 4 && norm(doc.title + ' ' + doc.text).includes(qNorm)) score += 6;
+  // Свежесть: лёгкий бонус за последние недели, но старый контекст тоже находится.
+  const ageDays = doc.at ? (Date.now() - doc.at) / 86400000 : 365;
+  score += Math.max(0, 3 - Math.min(3, ageDays / 15));
+  if (doc.scope === 'facts') score += 1.5;
+  return { doc, score, matched };
+}
+
+function snippet(text: string, qTokens: string[], maxLen = 230): string {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  const low = norm(clean);
+  let pos = -1;
+  for (const t of qTokens) {
+    const stem = t.slice(0, Math.min(t.length, 5));
+    const i = low.indexOf(stem);
+    if (i >= 0 && (pos < 0 || i < pos)) pos = i;
+  }
+  if (pos < 0) return clean.slice(0, maxLen - 1).trimEnd() + '…';
+  const start = Math.max(0, pos - Math.floor(maxLen * 0.35));
+  const end = Math.min(clean.length, start + maxLen);
+  return (start > 0 ? '…' : '') + clean.slice(start, end).trim() + (end < clean.length ? '…' : '');
+}
+
+/* ---------------- собственные записи vMemory ---------------- */
+
+const LS_FACTS = 'panel.vmemory.v1';
+const MAX_FACTS = 500;
+
+interface VmFact {
+  id: string;
+  title: string;
+  text: string;
+  tags: string[];
+  kind: string;
+  at: number;
+  updatedAt: number;
+  projectId?: string;
+  source?: string;
+}
+
+function loadFacts(): VmFact[] {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_FACTS) || '[]') as unknown;
+    if (!Array.isArray(raw)) return [];
+    return raw.filter(
+      (x): x is VmFact =>
+        !!x && typeof x === 'object' && typeof (x as VmFact).id === 'string' && typeof (x as VmFact).text === 'string'
+    );
+  } catch {
+    return [];
+  }
+}
+
+function saveFacts(list: VmFact[]): void {
+  try {
+    localStorage.setItem(LS_FACTS, JSON.stringify(list.slice(-MAX_FACTS)));
+  } catch {
+    /* хранилище недоступно — запись останется только в памяти до перезагрузки */
+  }
+}
+
+function factDocs(): VmDoc[] {
+  return loadFacts().map((f) => ({
+    id: f.id,
+    scope: 'facts' as const,
+    title: f.title || 'Запись vMemory',
+    text: f.text,
+    at: Number(f.updatedAt || f.at) || 0,
+    where: 'vMemory · ' + (f.kind || 'факт'),
+    tags: f.tags ?? [],
+    ...(f.source ? { context: f.source } : {})
+  }));
+}
+
+/* ---------------- сбор контекста приложения ---------------- */
+
+interface ScopeState {
+  chats?: Chat[];
+  activeId?: string;
+}
+
+const MAX_CHAT_DOCS = 5000;
+
+async function collectChatDocs(): Promise<VmDoc[]> {
+  const docs: VmDoc[] = [];
+  const scopes = new Map<string, Chat[]>();
+  // Текущая область из памяти — она свежее копии в базе.
+  try {
+    const cur = currentChatScope();
+    const st = useChats.getState();
+    if (st.chats?.length) scopes.set(cur, st.chats);
+  } catch {
+    /* стора чатов ещё нет */
+  }
+  try {
+    const keys = (await dbKeys(STORE_CHATS)).filter((k) => k.startsWith('panel.chats.'));
+    for (const k of keys) {
+      const sc = k.slice('panel.chats.'.length);
+      if (scopes.has(sc)) continue;
+      let data: ScopeState | undefined;
+      try {
+        data = await dbGet<ScopeState>(STORE_CHATS, k);
+      } catch {
+        data = undefined;
+      }
+      if (data && Array.isArray(data.chats) && data.chats.length) scopes.set(sc, data.chats);
+    }
+  } catch {
+    /* IndexedDB недоступен — работаем с тем, что в памяти */
+  }
+  const localMap = new Map(localProjects().map((p) => [p.id, p.title]));
+  let total = 0;
+  for (const [sc, chats] of scopes) {
+    const project = sc.startsWith('lp:')
+      ? localMap.get(sc.slice(3)) || 'локальный проект'
+      : sc.startsWith('cl:')
+        ? 'облачный проект'
+        : 'черновик';
+    for (const chat of chats) {
+      const msgs: ChatMessage[] = Array.isArray(chat.messages) ? chat.messages : [];
+      let prevUser = '';
+      msgs.forEach((m, idx) => {
+        const txt = String(m?.text ?? '').trim();
+        if (!txt || total >= MAX_CHAT_DOCS) return;
+        total++;
+        const isUser = m.role === 'user';
+        const role = isUser ? 'Пользователь' : 'Агент';
+        const id = 'chat:' + sc + ':' + (chat.id || 'c') + ':' + (m.id || idx);
+        if (isUser) prevUser = txt;
+        docs.push({
+          id,
+          scope: 'chat',
+          title: (chat.title || 'Чат') + ' · ' + project,
+          text: txt.slice(0, 4000),
+          at: Number(m.at) || 0,
+          where: 'Основной чат «' + (chat.title || 'Чат') + '» · ' + project,
+          role,
+          ...(!isUser && prevUser ? { context: prevUser.slice(0, 300) } : {})
+        });
+      });
+    }
+  }
+  return docs;
+}
+
+function collectMiniDocs(): VmDoc[] {
+  try {
+    const arr = JSON.parse(localStorage.getItem('panel.miniChat.v1') || '[]') as unknown;
+    if (!Array.isArray(arr)) return [];
+    const out: VmDoc[] = [];
+    let prevUser = '';
+    arr.forEach((raw, idx) => {
+      const m = raw as { role?: string; text?: string; at?: number } | null;
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) return;
+      const txt = String(m.text ?? '').trim();
+      if (!txt) return;
+      const isUser = m.role === 'user';
+      if (isUser) prevUser = txt;
+      out.push({
+        id: 'mini:' + idx + ':' + (Number(m.at) || 0),
+        scope: 'mini',
+        title: 'Мини-чат',
+        text: txt.slice(0, 4000),
+        at: Number(m.at) || 0,
+        where: 'Мини-чат',
+        role: isUser ? 'Пользователь' : 'Агент',
+        ...(!isUser && prevUser ? { context: prevUser.slice(0, 300) } : {})
+      });
+    });
+    return out.slice(-600);
+  } catch {
+    return [];
+  }
+}
+
+async function collectMemoryDocs(): Promise<VmDoc[]> {
+  try {
+    await loadKnowledge();
+  } catch {
+    /* работаем с кэшем */
+  }
+  const st = knowledgeNow();
+  return (st.memory ?? []).map((m) => ({
+    id: 'memory:' + m.id,
+    scope: 'memory' as const,
+    title: m.title || 'Знание',
+    text: [m.body, (m.tags ?? []).length ? 'Теги: ' + (m.tags ?? []).join(', ') : ''].filter(Boolean).join('\n'),
+    at: Number(m.updatedAt || m.createdAt) || 0,
+    where: 'Хранилище знаний · ' + m.kind,
+    role: m.author === 'user' ? 'Пользователь' : 'Агент',
+    tags: m.tags,
+    ...(m.source ? { context: m.source } : {})
+  }));
+}
+
+async function collectProjectContext(): Promise<{ notes: VmDoc[]; projects: VmDoc[] }> {
+  const notesOut: VmDoc[] = [];
+  const projOut: VmDoc[] = [];
+  let refs: ProjectRef[] = [];
+  try {
+    const doc = useEditor.getState().doc;
+    refs = await collectProjectRefs(doc, { withCloudDocs: false });
+    const aid = localActiveId();
+    if (doc && !refs.some((r) => r.current || (aid && r.id === aid))) {
+      refs = [
+        ...refs,
+        { id: aid || 'current', title: 'Текущий проект', kind: 'local', updatedAt: Date.now(), current: true, doc } as ProjectRef
+      ];
+    }
+  } catch {
+    refs = [];
+  }
+  for (const ref of refs) {
+    let brief = '';
+    try {
+      brief = projectBrief(ref);
+    } catch {
+      brief = '';
+    }
+    const tags = (ref.tags ?? []).filter(Boolean);
+    projOut.push({
+      id: 'project:' + ref.id,
+      scope: 'projects',
+      title: ref.title || 'Проект',
+      text: clip(brief || 'Проект «' + (ref.title || '') + '»' + (tags.length ? ' · теги: ' + tags.join(', ') : ''), 4000),
+      at: Number(ref.updatedAt) || 0,
+      where: 'Проекты · ' + (ref.kind === 'cloud' ? 'облачный' : 'локальный'),
+      tags
+    });
+    const doc = ref.doc as Document | undefined;
+    for (const n of doc?.notes ?? []) {
+      if (!n || !n.text) continue;
+      notesOut.push({
+        id: 'note:' + ref.id + ':' + n.id,
+        scope: 'notes',
+        title: 'Заметка · ' + (ref.title || 'проект') + (n.done ? ' (закрыта)' : n.pinned ? ' (закреплена)' : ''),
+        text: n.text,
+        at: Number(n.updatedAt || n.at) || 0,
+        where: 'Заметки · ' + (ref.title || 'проект'),
+        role: n.agent || 'Заметка',
+        tags: n.tags
+      });
+    }
+  }
+  return { notes: notesOut, projects: projOut };
+}
+
+async function collectDocs(scope?: VmScope): Promise<VmDoc[]> {
+  const want = (s: VmScope) => !scope || scope === s;
+  const out: VmDoc[] = [];
+  if (want('facts')) out.push(...factDocs());
+  if (want('chat')) out.push(...(await collectChatDocs()));
+  if (want('mini')) out.push(...collectMiniDocs());
+  if (want('memory')) out.push(...(await collectMemoryDocs()));
+  if (want('notes') || want('projects')) {
+    const pc = await collectProjectContext();
+    if (want('notes')) out.push(...pc.notes);
+    if (want('projects')) out.push(...pc.projects);
+  }
+  return out;
+}
+
+/* ---------------- действия инструмента ---------------- */
+
+function docLine(d: VmDoc, qTokens: string[]): string {
+  const head =
+    '[' +
+    SCOPE_LABEL[d.scope] +
+    ' · ' +
+    d.where +
+    (d.role ? ' · ' + d.role : '') +
+    (d.at ? ' · ' + fmtDate(d.at) : '') +
+    ']';
+  const ctx = d.context ? '\n   Контекст (вопрос): «' + clip(oneLine(d.context), 180) + '»' : '';
+  return (
+    d.title +
+    ' — ' +
+    head +
+    '\n   «' +
+    snippet(d.text, qTokens) +
+    '»' +
+    ctx +
+    '\n   id: ' +
+    d.id
+  );
+}
+
+async function searchMemory(input: Record<string, unknown>): Promise<string> {
+  const query = str(input.query ?? input.q ?? input.text).trim();
+  if (!query) return 'Напиши query — что вспомнить из памяти приложения (слова темы или вопроса).';
+  const scope = parseScope(input.scope);
+  const limit = clamp(Number(input.limit) || 12, 1, 30);
+  const qTokens = tokens(query);
+  const qNorm = oneLine(norm(query));
+  if (!qTokens.length) return await recentMemory({ ...input, limit });
+  const since = parseSince(input.since);
+  const docs = await collectDocs(scope);
+  const hits: Scored[] = [];
+  for (const d of docs) {
+    if (since && d.at && d.at < since) continue;
+    const sc = scoreDoc(qTokens, qNorm, d);
+    if (!sc.matched) continue;
+    const coverage = sc.matched / qTokens.length;
+    const phraseHit = qNorm.length >= 4 && norm(d.title + ' ' + d.text).includes(qNorm);
+    if (qTokens.length > 2 && coverage < 0.34 && !phraseHit) continue;
+    hits.push(sc);
+  }
+  hits.sort((a, b) => b.score - a.score);
+  const top = hits.slice(0, limit);
+  if (!top.length) {
+    return (
+      'В памяти приложения по запросу «' + clip(oneLine(query), 80) + '» ничего не нашлось' +
+      (scope ? ' (область: ' + scope + ')' : '') +
+      '. Попробуй другие слова или scope: all | chat | mini | memory | notes | projects | facts.'
+    );
+  }
+  const lines = top.map((h, i) => i + 1 + '. ' + docLine(h.doc, qTokens));
+  return clip(
+    'Виртуальная память: найдено ' + hits.length + ' (показано ' + top.length + '):\n' +
+    lines.join('\n') +
+    '\nПолный текст: vmemory action=get id="…". Фильтр по источнику: scope=chat|mini|memory|notes|projects|facts.',
+    7000
+  );
+}
+
+async function recentMemory(input: Record<string, unknown>): Promise<string> {
+  const scope = parseScope(input.scope);
+  const limit = clamp(Number(input.limit) || 15, 1, 40);
+  const since = parseSince(input.since);
+  const docs = await collectDocs(scope);
+  const list = docs
+    .filter((d) => d.at && (!since || d.at >= since))
+    .sort((a, b) => b.at - a.at)
+    .slice(0, limit);
+  if (!list.length) return 'В виртуальной памяти пока нет записей' + (scope ? ' по области ' + scope : '') + '.';
+  const lines = list.map(
+    (d, i) =>
+      i +
+      1 +
+      '. ' +
+      fmtDate(d.at) +
+      ' · ' +
+      SCOPE_LABEL[d.scope] +
+      ' · ' +
+      (d.role || d.where) +
+      ' — ' +
+      d.title +
+      '\n   «' +
+      snippet(d.text, [], 160) +
+      '»\n   id: ' +
+      d.id
+  );
+  return clip('Последнее в памяти приложения (' + list.length + '):\n' + lines.join('\n') + '\nПолный текст: vmemory action=get id="…".', 7000);
+}
+
+async function getMemoryItem(input: Record<string, unknown>): Promise<string> {
+  const id = str(input.id).trim();
+  if (!id) return 'Укажи id записи из результата search или recent.';
+  if (id.startsWith('chat:') || id.startsWith('mini:')) {
+    const docs = id.startsWith('chat:') ? await collectChatDocs() : collectMiniDocs();
+    // Соседей берём из той же переписки (по where), а не из всей области проекта.
+    const target = docs.find((x) => x.id === id);
+    const same = target ? docs.filter((x) => x.where === target.where) : [];
+    const pos = same.findIndex((x) => x.id === id);
+    if (pos < 0) return 'Запись ' + id + ' не найдена (возможно, чат удалён или изменился). Поищи заново: vmemory action=search.';
+    const part = same.slice(Math.max(0, pos - 2), pos + 3);
+    const text = part
+      .map((x, j) => (x.id === id ? '▶ ' : '  ') + fmtDate(x.at) + ' · ' + (x.role || '') + (j === 0 ? ' — ' + x.where : '') + ':\n' + clip(x.text, 2500))
+      .join('\n\n');
+    return clip('Фрагмент переписки (' + same[pos].where + '):\n' + text + '\n\nid записи: ' + id, 8000);
+  }
+  const docs = await collectDocs();
+  const d = docs.find((x) => x.id === id);
+  if (!d) return 'Запись ' + id + ' не найдена. Поищи заново: vmemory action=search.';
+  const head =
+    SCOPE_LABEL[d.scope] + ' · ' + d.where + (d.role ? ' · ' + d.role : '') + (d.at ? ' · ' + fmtDate(d.at) : '');
+  return clip(
+    d.title +
+    '\n' +
+    head +
+    (d.context ? '\nКонтекст: ' + d.context : '') +
+    '\n\n' +
+    clip(d.text, 5000) +
+    '\n\nid: ' +
+    d.id,
+    8000
+  );
+}
+
+function parseTags(v: unknown): string[] {
+  const raw = Array.isArray(v) ? v.map((x) => String(x)) : str(v).split(/[,;]/);
+  return [...new Set(raw.map((x) => oneLine(norm(x)).replace(/^#/, '')).filter(Boolean))].slice(0, 12);
+}
+
+function parseKind(v: unknown): string {
+  const s = str(v).trim().toLowerCase();
+  const known = ['fact', 'decision', 'preference', 'episode', 'link', 'task'];
+  return known.includes(s) ? s : 'fact';
+}
+
+function similarText(a: string, b: string): number {
+  const A = tokens(a);
+  const B = tokens(b);
+  if (!A.length || !B.length) return 0;
+  let hit = 0;
+  for (const x of A) if (B.some((y) => matchWord(x, y))) hit++;
+  return hit / Math.max(A.length, B.length);
+}
+
+function rememberFact(input: Record<string, unknown>): string {
+  const text = str(input.text ?? input.note ?? input.content ?? input.details).trim();
+  if (!text) return 'Напиши text — что запомнить (факт, договорённость, предпочтение).';
+  if (text.length < 4) return 'Слишком коротко — опиши, что именно запомнить.';
+  const title = clip(oneLine(str(input.title)) || oneLine(text), 90);
+  const tags = parseTags(input.tags);
+  const kind = parseKind(input.kind);
+  const facts = loadFacts();
+  const now = Date.now();
+  const dup = facts.find((f) => norm(oneLine(f.text)) === norm(oneLine(text)) || similarText(f.text, text) >= 0.8);
+  if (dup) {
+    const next: VmFact = {
+      ...dup,
+      title: title || dup.title,
+      text: clip(text, 8000),
+      tags: [...new Set([...(dup.tags ?? []), ...tags])].slice(0, 12),
+      kind,
+      updatedAt: now
+    };
+    saveFacts(facts.map((f) => (f.id === dup.id ? next : f)));
+    return 'Обновил запись в vMemory (id: ' + dup.id + '): «' + next.title + '»' + (next.tags.length ? ' · теги: ' + next.tags.join(', ') : '') + '.';
+  }
+  if (facts.length >= MAX_FACTS) {
+    facts.sort((a, b) => Number(a.updatedAt || a.at) - Number(b.updatedAt || b.at));
+    facts.splice(0, facts.length - MAX_FACTS + 1);
+  }
+  const id = 'vm_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  const fact: VmFact = {
+    id,
+    title,
+    text: clip(text, 8000),
+    tags,
+    kind,
+    at: now,
+    updatedAt: now,
+    ...(str(input.projectId) ? { projectId: str(input.projectId) } : {}),
+    ...(str(input.source) ? { source: str(input.source).slice(0, 300) } : {})
+  };
+  facts.push(fact);
+  saveFacts(facts);
+  return (
+    'Запомнил в vMemory (id: ' + id + '): «' + title + '»' +
+    (tags.length ? ' · теги: ' + tags.join(', ') : '') +
+    '. Найдёшь потом: vmemory action=search query="…" (scope=facts).'
+  );
+}
+
+function forgetFact(input: Record<string, unknown>): string {
+  const id = str(input.id).trim();
+  if (!id) return 'Укажи id записи vMemory (начинается на vm_…).';
+  const facts = loadFacts();
+  const hit = facts.find((f) => f.id === id);
+  if (!hit) {
+    return (
+      'Записи ' + id + ' в vMemory нет. Удалять можно только собственные записи (id vm_…) — чаты, заметки и знания не трогаем. ' +
+      'Список записей: vmemory action=search query="…" scope=facts или action=recent scope=facts.'
+    );
+  }
+  saveFacts(facts.filter((f) => f.id !== hit.id));
+  return 'Удалил из vMemory: «' + hit.title + '» (' + hit.id + ').';
+}
+
+async function memoryStats(): Promise<string> {
+  const docs = await collectDocs();
+  const counts: Record<string, number> = {};
+  for (const d of docs) counts[d.scope] = (counts[d.scope] || 0) + 1;
+  const lines = SCOPES.map((s) => '- ' + SCOPE_LABEL[s] + ' (' + s + '): ' + (counts[s] || 0));
+  return (
+    'Виртуальная память приложения:\n' +
+    lines.join('\n') +
+    '\nОбласти для search/recent: all, ' + SCOPES.join(', ') +
+    '. Свои записи: action=remember (text, title, tags, kind); удалить: action=forget id.'
+  );
+}
+
+/** Выполняет действие инструмента vmemory и возвращает текст для агента. */
+export async function runVmAction(action: string, input: Record<string, unknown>): Promise<string> {
+  const act = (action || 'search').trim().toLowerCase();
+  try {
+    if (act === 'search' || act === 'find' || act === 'recall') return await searchMemory(input);
+    if (act === 'recent' || act === 'latest' || act === 'list') return await recentMemory(input);
+    if (act === 'get' || act === 'open' || act === 'read') return await getMemoryItem(input);
+    if (act === 'remember' || act === 'save' || act === 'add') return rememberFact(input);
+    if (act === 'forget' || act === 'delete' || act === 'remove') return forgetFact(input);
+    if (act === 'stats' || act === 'status') return await memoryStats();
+    return 'Неизвестное действие vmemory: ' + act + ' (можно: search | recent | get | remember | forget | stats).';
+  } catch (e) {
+    return 'Виртуальная память не ответила: ' + String((e as Error)?.message || e);
+  }
+}

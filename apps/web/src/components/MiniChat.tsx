@@ -8,8 +8,6 @@ import { hideMiniChat, onMiniOpen, showMiniChat } from '../lib/desktopApp';
 import { openShownInWindow } from '../lib/liveWin';
 import { WAKE_WORD, useWakeWord, type WakeMode } from '../lib/wakeWord';
 import { VoiceCall, useVoiceCall } from './VoiceCall';
-import SiteBrowser from './SiteBrowser';
-import { closeSite, showSiteBar, useSiteBrowser } from '../lib/siteBrowser';
 import { VoiceSheet } from './VoiceHex';
 import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
 import type { BranchEvent } from '../lib/fork';
@@ -233,7 +231,6 @@ function Mark() {
 }
 
 export default function MiniChat() {
-  const siteOpen = useSiteBrowser((s) => s.open);
   const model = useCloud((s) => s.chatModel);
   const modelsRaw = useCloud((s) => s.models);
   const setModel = useCloud((s) => s.setModel);
@@ -605,12 +602,6 @@ export default function MiniChat() {
   return (
     <div className={'mc' + (inCall ? ' is-call' : '')} data-mini-chat="1" data-mini-chat-style="board">
       <header className="mc-head" data-tauri-drag-region="deep">
-        <Mark />
-        <span className="mc-dot" />
-        <div className="mc-title" data-tauri-drag-region="deep">
-          <span className="mc-name">Project Tor</span>
-          <span className="mc-sub">мини-чат</span>
-        </div>
         <select
           className="mc-model"
           value={model}
@@ -624,17 +615,6 @@ export default function MiniChat() {
             </option>
           ))}
         </select>
-        <button
-          type="button"
-          className={'mc-icon' + (siteOpen ? ' is-on' : '')}
-          data-mini="browser"
-          title={siteOpen ? 'Скрыть браузер' : 'Браузер: открыть сайт в мини-чате'}
-          aria-label="Браузер в мини-чате"
-          aria-pressed={siteOpen}
-          onClick={() => (siteOpen ? closeSite() : showSiteBar())}
-        >
-          <Icon name="window" size={15} />
-        </button>
         <button
           type="button"
           className="mc-icon"
@@ -903,7 +883,6 @@ export default function MiniChat() {
         )}
       </div>
 
-      <SiteBrowser />
 
       <div className="mc-compose">
         <textarea

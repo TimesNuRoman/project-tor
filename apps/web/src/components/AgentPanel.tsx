@@ -37,8 +37,6 @@ import { openShownInWindow } from '../lib/liveWin';
 import { readFileAsDataURL, shrinkImage } from '../lib/imageSize';
 import type { StylePreset } from '../lib/presets';
 import { captureLiveFromAnswer } from '../lib/liveProjects';
-import SiteBrowser from './SiteBrowser';
-import { closeSite, showSiteBar, useSiteBrowser } from '../lib/siteBrowser';
 import { closeOpenLiveFence } from '../lib/liveBlocks';
 import { openCurrentPreview } from '../lib/mockPreview';
 import { openKitSheet } from '../lib/kitUi';
@@ -317,13 +315,6 @@ export default function AgentPanel({
   const select = useEditor((s) => s.select);
   const user = useCloud((s) => s.user);
   const chatModel = useCloud((s) => s.chatModel);
-  const siteOpen = useSiteBrowser((s) => s.open);
-  const siteWasOpen = useRef(false);
-  // Окно сайта появилось (агент открыл ссылку) — раскрываем чат, чтобы оно было видно.
-  useEffect(() => {
-    if (siteOpen && !siteWasOpen.current && mode === 'compact') onExpand();
-    siteWasOpen.current = siteOpen;
-  }, [siteOpen, mode, onExpand]);
   const cloudModels = useCloud((s) => s.models);
   const models =
     (isLocalModel(chatModel) || isBridgeModel(chatModel)) && !cloudModels.includes(chatModel)
@@ -2063,21 +2054,6 @@ export default function AgentPanel({
         + New
       </button>
       <button
-        className={'icon-btn site-toggle' + (siteOpen ? ' active' : '')}
-        title={siteOpen ? 'Закрыть окно сайта в чате' : 'Открыть чужой сайт в чате по ссылке'}
-        onClick={(e) => {
-          e.stopPropagation();
-          if (siteOpen) {
-            closeSite();
-            return;
-          }
-          showSiteBar();
-          if (mode === 'compact') onExpand();
-        }}
-      >
-        <Icon name="monitor" size={17} />
-      </button>
-      <button
         className="icon-btn notes-open-full"
         title="Заметки агентов"
         aria-label="Заметки — открыть на весь экран"
@@ -2654,7 +2630,6 @@ export default function AgentPanel({
         )}
           </div>
         </div>
-        <SiteBrowser />
       </div>
       {!inCall ? composer(mode === 'compact') : null}
       <VoiceCall
