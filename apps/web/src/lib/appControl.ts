@@ -5,7 +5,7 @@
  * настоящим кнопкам приложения, проекты открываются и создаются теми же путями,
  * что и из окна «Проекты».
  */
-import { findProjectRef, type Document } from '@panel/core';
+import { findProjectRef, isBridgeModel, isLocalModel, type Document } from '@panel/core';
 import { emptyDoc, useEditor } from '../state';
 import { useCloud } from './cloud';
 import { api } from './api';
@@ -20,7 +20,10 @@ import {
 } from './persist';
 import { collectProjectRefs, runProjectAction } from './projectTool';
 import { dropChatScope, syncChatScope } from './chat';
-import { runToolOnDoc } from './agent';
+import { runAgent, runToolOnDoc } from './agent';
+import { PERSONAS } from './agents';
+import { captureSheet } from './canvasCapture';
+import { hasKeyForModel } from './providers';
 
 const SCREENS: Record<string, { label: string; hash: string }> = {
   home: { label: 'Главная', hash: '#/' },
@@ -497,6 +500,76 @@ async function editorCommand(cmd: Record<string, unknown>): Promise<AppCommandRe
   };
 }
 
+
+// ── Агент проекта по команде из мини-чата: одна задача → итоговый ответ ──────
+
+let projectAgentBusy = false;
+
+/**
+ * Поручить задачу агенту проекта в основном окне. Агент работает выбранной
+ * моделью с полным набором инструментов проекта (доска, листы, код, заметки,
+ * файлы), правки коммитятся в открытый проект, а наружу возвращается его итог.
+ */
+async function projectAgentCommand(cmd: Record<string, unknown>): Promise<AppCommandResult> {
+  if (projectAgentBusy) {
+    return { ok: false, summary: 'Агент проекта уже выполняет задачу — дождись её окончания.' };
+  }
+  const task = String(cmd.task ?? cmd.prompt ?? cmd.text ?? '').trim();
+  if (!task) return { ok: false, summary: 'Укажи task — задачу для агента проекта.' };
+  const projectKey = String(cmd.project ?? cmd.projectId ?? cmd.id ?? '').trim();
+  if (projectKey) {
+    const opened = await projectsCommand({ action: 'projects', op: 'open', id: projectKey });
+    if (!opened.ok) return opened;
+    await sleep(240);
+  }
+  const cloud = useCloud.getState();
+  const model = String(cmd.model ?? '').trim() || cloud.chatModel || 'MiniMax-M3.1-Flash';
+  const free = model.startsWith('pollinations/') || isLocalModel(model) || isBridgeModel(model);
+  if (!free && !hasKeyForModel(model)) {
+    return { ok: false, summary: 'Для модели ' + model + ' нужен ключ — он в настройках → ИИ-агент.' };
+  }
+  projectAgentBusy = true;
+  try {
+    const doc0 = useEditor.getState().doc;
+    const result = await runAgent({
+      messages: [{ role: 'user', content: task.slice(0, 12000) }],
+      model,
+      doc: doc0,
+      personas: [PERSONAS[0]],
+      multitask: cloud.multitask,
+      branching: cloud.branching,
+      reasoning: cloud.reasoning,
+      noChitChat: true,
+      getDoc: () => useEditor.getState().doc,
+      onTool: (_agent, _step, nextDoc) => {
+        useEditor.getState().commit(nextDoc, 'агент проекта');
+      },
+      captureShot: async (region) => {
+        const d = useEditor.getState().doc;
+        return d.nodes && d.nodes.length ? await captureSheet(d.size, 1100, region) : null;
+      }
+    });
+    const text = result.agents
+      .map((a) => (a.text || '').trim())
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+    const steps = result.agents.reduce((n, a) => n + a.steps.length, 0);
+    const fallback = result.fallback ? ' · ответила бесплатная модель Pollinations' : '';
+    return {
+      ok: true,
+      summary:
+        'Агент проекта · ' + model + ' · шагов: ' + steps + fallback + '\n' +
+        (text || 'Задача выполнена, текстовый итог пуст.'),
+      data: { text, steps, model }
+    };
+  } catch (err) {
+    return { ok: false, summary: 'Агент проекта не справился: ' + String((err as Error)?.message ?? err ?? 'ошибка') };
+  } finally {
+    projectAgentBusy = false;
+  }
+}
+
 // ── Разбор команды ──────────────────────────────────────────────────────────
 
 export async function runAppCommand(cmd: Record<string, unknown>): Promise<AppCommandResult> {
@@ -543,9 +616,12 @@ export async function runAppCommand(cmd: Record<string, unknown>): Promise<AppCo
     if (action === 'editor' || action === 'canvas' || action === 'doc') {
       return await editorCommand(cmd);
     }
+    if (action === 'project_agent' || action === 'agent' || action === 'agent_task') {
+      return await projectAgentCommand(cmd);
+    }
     return {
       ok: false,
-      summary: 'Не знаю действие «' + action + '». Доступно: screen, click, fill, nav, projects, editor.'
+      summary: 'Не знаю действие «' + action + '». Доступно: screen, click, fill, nav, projects, editor, project_agent.'
     };
   } catch (err) {
     return { ok: false, summary: 'Ошибка в приложении: ' + String((err as Error)?.message ?? err ?? 'неизвестно') };

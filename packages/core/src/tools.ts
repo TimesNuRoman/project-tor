@@ -4241,6 +4241,7 @@ export const TOOL_LABELS: Record<string, string> = {
   schedule: 'Отложенные задания',
   tasks: 'ТаскМенеджер',
   subagent: 'Сабагент',
+  project_agent: 'Агент проекта',
   tool_def: 'Пишу инструмент',
   import_page: 'Беру код страницы',
   read_page: 'Читаю страницу',

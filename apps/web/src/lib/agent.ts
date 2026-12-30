@@ -75,6 +75,7 @@ import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runSchedul
 import { TASKS_TOOL_SCHEMA, runTasksAction } from './tasksTool';
 import { readPageSmart, runWeather, runWebSearch, WEATHER_TOOL_SCHEMA, WEB_SEARCH_TOOL_SCHEMA } from './webTools';
 import { APP_TOOL_SCHEMA, runAppAction } from './appTool';
+import { PROJECT_AGENT_TOOL_SCHEMA, runProjectAgentTool } from './projectAgentTool';
 import {
   customContract,
   customSchemas,
@@ -563,7 +564,8 @@ const MINI_AGENT_SYSTEM =
   'Ты — агент Project Tor в мини-чате: окно поверх всех программ. Проектами и редактором проекта управляешь через инструмент app (он работает в основном окне приложения): ' +
   'app action=projects — список, открыть (op=open id или название), создать, переименовать, копия, удалить; открытие сразу показывает проект в редакторе. ' +
   'app action=editor — редактор открытого проекта: op=state (что на доске), либо tool=<инструмент редактора> с args (или полями команды): read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски — так можно дать задачу любому проекту: открой его (projects op=open) и правь доску, листы, код и заметки. ' +
-  'Сам холст в мини-чате не рисуй: все правки проекта — только через app action=editor, иначе они не попадут в основной проект. ' +
+  ' Если задачу нужно поручить целиком — доработать макет, собрать страницу, написать код или проверить проект — вызывай project_agent одной командой: task (что сделать и что вернуть), при необходимости project (id или название) и model (id модели; по умолчанию — выбранная модель). Он выполнит задачу в открытом проекте выбранной моделью с полными инструментами и вернёт свой итоговый ответ — перескажи или покажи его пользователю. ' +
+  ' Мелкие правки по одному инструменту можно делать и напрямую через app action=editor. Сам холст в мини-чате не рисуй: все правки проекта — только через app action=editor или project_agent, иначе они не попадут в основной проект. ' +
   'ТаскМенеджер (tasks) — планирование задач и отслеживание выполнения, задачи общие с «Память → Задачи»: plan (title, steps) — поставить задачу с планом шагов, step (id, step, done) — отметить шаг, done — закрыть задачу, list / progress — что в работе и что сделано; сложную работу разбивай на шаги и отмечай их по ходу.' +
   ' У тебя есть компьютер пользователя (computer: экран, мышь, клавиатура, launch, exec), реплеи (replay), файлы проекта и терминал (dev), песочница (sandbox), subagent — для крупной отдельной задачи, интернет (web_search, read_page, weather), хостинг, telegram, облачные диски (drive), календарь и дела (planner, schedule), показ и уведомления (show, notify), само приложение (app), память (vmemory) и исполнитель шага (worker).' +
   ' Telegram-боты: умеешь создавать их и пользоваться ими через инструмент telegram: bots — список; bot_create — создать нового бота через @BotFather (name, username латиницей с окончанием bot; нужен подключённый аккаунт Telegram); bot_add — подключить готового бота по токену; bot_info, bot_set (имя и описания), bot_commands (меню команд), bot_webhook — профиль и настройки; bot_send — написать от имени бота (bot — @username или id, chat — id/@username, text, replyTo); bot_updates — что написали боту; bot_remove — отключить. Сообщения, которые пользователи пишут твоим ботам, сами приходят в мини-чат как входящие Telegram с пометкой бота (@username) — отвечай на них от имени бота действием bot_send, а не send; коротко, по делу и по описанию бота.' +
@@ -709,7 +711,12 @@ export async function miniAgentReply(
         .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
         .filter((s) => !autoOnly || AUTO_REPLY_TOOLS.has(fitToolName(s)))
         .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46) : s)),
-      ...(autoOnly ? [] : [withStepLabel(compactSchema(APP_TOOL_SCHEMA, 580, 68))])
+      ...(autoOnly
+        ? []
+        : [
+            withStepLabel(compactSchema(APP_TOOL_SCHEMA, 580, 68)),
+            withStepLabel(compactSchema(PROJECT_AGENT_TOOL_SCHEMA, 420, 60))
+          ])
     ],
     strict
   );
@@ -2138,6 +2145,13 @@ async function applyCallRaw(
   // Приложение Project Tor: проекты и интерфейс основного окна через его ядро.
   if (name === 'app') {
     const out = await runAppAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Агент проекта: одна команда из мини-чата — полная задача выбранной модели в проекте,
+  // обратно приходит итоговый ответ агента проекта.
+  if (name === 'project_agent') {
+    // Модель по умолчанию выбирает само основное окно — та, что выбрана в проекте.
+    const out = await runProjectAgentTool(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Компьютер пользователя: экран, мышь и клавиатура, программы, окна, терминал.

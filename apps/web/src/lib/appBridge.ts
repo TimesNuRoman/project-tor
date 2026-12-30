@@ -161,7 +161,8 @@ export async function sendAppCommand(
       return { ok: false, summary: String((err as Error)?.message ?? err ?? 'ошибка в приложении') };
     }
   }
-  const timeoutMs = Math.max(800, Math.min(30000, opts.timeoutMs ?? 9000));
+  // Агент проекта может работать долго (инструменты, код, файлы) — до 30 минут.
+  const timeoutMs = Math.max(800, Math.min(30 * 60 * 1000, opts.timeoutMs ?? 9000));
   const id = 'app_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
   return new Promise<AppCommandResult>((resolve) => {
     let done = false;
