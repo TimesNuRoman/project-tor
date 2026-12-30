@@ -14,7 +14,8 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   name: 'telegram',
   description:
     'Telegram пользователя (его аккаунт, вход Интеграции → Телеграм): чаты и сообщения от его имени. ' +
-    'action: status|accounts|test|chats|chat_info|members|read|search|send|forward|delete|mark_read|download. ' +
+    'О новых входящих приложение показывает уведомление; action inbox — недавние входящие, send — ответить (replyTo). ' +
+    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|forward|delete|mark_read|download. ' +
     'Аккаунтов может быть несколько: без account — основной, с account — указанный (подпись, id, @username, телефон), ' +
     'accounts — список всех подключённых. ' +
     'chat — имя, @username, id, t.me/…; chats — filter all|unread|archive, query; read — offsetId, topic; ' +
@@ -23,7 +24,7 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | accounts | test | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' },
+      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' },
       account: { type: 'string', description: 'Аккаунт: подпись, id, @username или телефон. Пусто — основной' },
       chat: { type: 'string', description: 'Чат: имя, @username, id или ссылка t.me/…' },
       to: { type: 'string', description: 'Чат-получатель для forward' },
@@ -160,7 +161,7 @@ function fmtStatus(st: TelegramStatus): string {
       : '\nМожно подключить ещё один аккаунт в Интеграции → Телеграм; тогда аккаунт выбирается полем account.';
   return (
     'Телеграм подключён: ' + who + '.' + multi + '\n' +
-    'Доступно: chats, chat_info, members — чаты и участники; read, search — сообщения и поиск; send, forward, delete, mark_read — отправка и порядок; download — вложения.'
+    'Доступно: inbox — недавние входящие (на новые приходит уведомление); chats, chat_info, members — чаты и участники; read, search — сообщения и поиск; send, forward, delete, mark_read — отправка и порядок; download — вложения.'
   );
 }
 
@@ -168,6 +169,22 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
   if (!r.ok) return failOf(r);
   if (action === 'accounts') {
     return { summary: fmtAccounts(Array.isArray(r.accounts) ? (r.accounts as TgAccountView[]) : []) };
+  }
+  if (action === 'inbox') {
+    const list = Array.isArray(r.events) ? (r.events as Record<string, unknown>[]) : [];
+    const auto = r.autoReply === true ? ' Автоответ агента включён.' : '';
+    if (!list.length) return { summary: 'Новых входящих сообщений в Telegram нет.' + auto };
+    const lines = list.map((e) => {
+      const media = e.media ? '[' + (MEDIA_LABEL[String(e.media)] ?? String(e.media)) + '] ' : '';
+      const type = String(e.chatType ?? '');
+      const typeLabel = TYPE_LABEL[type] ?? type;
+      return (
+        '- ' + String(e.chatTitle ?? '?') + (typeLabel ? ' · ' + typeLabel : '') +
+        ' · от ' + String(e.from ?? '?') + ': ' + media + tr(e.text || '(без текста)', 400) +
+        ' · chat id ' + String(e.chatId ?? '?') + ' · id ' + String(e.messageId ?? '?')
+      );
+    });
+    return { summary: cap('Входящие сообщения Телеграм (' + list.length + '):\n' + lines.join('\n') + (auto ? '\n' + auto.trim() : '')) };
   }
   if (action === 'test') return { summary: 'Телеграм на связи: ' + String(r.summary ?? 'вход работает') + '.' };
   if (action === 'chats') {
@@ -282,6 +299,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       if (input.query !== undefined) params.query = str(input.query);
       if (input.limit !== undefined) params.limit = num(input.limit);
       if (input.offsetId !== undefined) params.offsetId = num(input.offsetId);
+      if (input.since !== undefined) params.since = num(input.since);
       if (input.topic !== undefined) params.topic = num(input.topic);
       if (input.id !== undefined) params.id = num(input.id);
       if (input.messageId !== undefined) params.id = num(input.messageId);

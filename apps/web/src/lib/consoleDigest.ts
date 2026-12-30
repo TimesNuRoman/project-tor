@@ -7,12 +7,12 @@
  */
 
 /** Вывод длиннее этого числа знаков уже не отдаём в модель целиком. */
-export const CONSOLE_DIGEST_THRESHOLD = 4000;
+export const CONSOLE_DIGEST_THRESHOLD = 1200;
 /** Длина одной строки выжимки. */
-export const CONSOLE_DIGEST_LINE_MAX = 180;
-export const CONSOLE_DIGEST_HEAD_LINES = 6;
-export const CONSOLE_DIGEST_TAIL_LINES = 6;
-export const CONSOLE_DIGEST_ERROR_LINES = 10;
+export const CONSOLE_DIGEST_LINE_MAX = 140;
+export const CONSOLE_DIGEST_HEAD_LINES = 4;
+export const CONSOLE_DIGEST_TAIL_LINES = 4;
+export const CONSOLE_DIGEST_ERROR_LINES = 5;
 
 /** Строка похожа на ошибку (JS/TS, питон, Go, тесты, русские сообщения). */
 const ERROR_RE =

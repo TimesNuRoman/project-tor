@@ -1,0 +1,106 @@
+name: Release
+
+# Подготовка и публикация релиза Project Tor: сборка веба, Windows-установщика,
+# файла обновлений update.json и релиза на GitHub.
+# Запуск: Actions → Release → Run workflow.
+# Настройки: GITHUB_TOKEN воркфлоу выдаёт сам (permissions ниже);
+# необязательные секреты CLOUDFLARE_API_TOKEN и CLOUDFLARE_ACCOUNT_ID — для деплоя лендинга.
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: 'Что нового: каждый пункт с новой строки (пойдёт в описание релиза и update.json)'
+        required: false
+        default: ''
+        type: string
+      mode:
+        description: 'Режим: draft — черновик релиза, release — опубликовать сразу, build — только собрать'
+        required: true
+        default: draft
+        type: choice
+        options:
+          - draft
+          - release
+          - build
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # Точная версия, а не 22: sidecar в установщике — это тот же node.exe
+          # (stage-sidecar копирует его), и смена версии молча меняла рантайм сервера.
+          node-version: 22.19.0
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Зависимости
+        run: |
+          npm ci --no-audit --no-fund
+          npm ci --no-audit --no-fund --prefix server
+
+      - name: Проверка типов
+        run: |
+          npx tsc --noEmit -p packages/core/tsconfig.json
+          npx tsc --noEmit -p server/tsconfig.json
+          npx tsc --noEmit -p apps/web/tsconfig.json
+
+      - name: Сборка веб-приложения
+        run: npm run build -w @panel/web
+
+      - name: Сервер и sidecar для Windows
+        working-directory: apps/desktop
+        run: |
+          npm run server -- --ort win32-x64
+          npm run sidecar -- --target x86_64-pc-windows-msvc
+
+      - name: Установщик NSIS
+        working-directory: apps/desktop
+        run: npx tauri build --bundles nsis
+
+      - name: Установщик в корень
+        id: exe
+        run: node scripts/collect-installer.mjs
+
+      - name: update.json и релиз GitHub
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPO: ${{ github.repository }}
+          RELEASE_MODE: ${{ inputs.mode }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: node scripts/publish-update.mjs apps/web/dist "${{ steps.exe.outputs.exe }}" - https://panel-editor.space.mcode.io
+
+      - name: Артефакты запуска
+        uses: actions/upload-artifact@v4
+        with:
+          name: panel-release-${{ github.run_number }}
+          path: |
+            apps/web/dist
+            project-tor-setup-*.exe
+          retention-days: 30
+
+      - name: Лендинг на Cloudflare Pages
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && inputs.mode != 'build' }}
+        run: npx --yes wrangler pages deploy landing --project-name=projecttor --branch=main

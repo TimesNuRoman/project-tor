@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Canvas from './components/Canvas';
 import SheetBar from './components/SheetBar';
-import BrowserPanel from './components/BrowserPanel';
 import PreviewOverlay from './components/PreviewOverlay';
 import KitSheet from './components/KitSheet';
 import Rail from './components/Rail';
@@ -20,6 +19,7 @@ import SettingsScreen from './components/SettingsScreen';
 import IntegrationsScreen from './components/IntegrationsScreen';
 import LibraryScreen from './components/LibraryScreen';
 import StorageScreen from './components/StorageScreen';
+import VMemoryScreen from './components/VMemoryScreen';
 import UpdateBanner from './components/UpdateBanner';
 import HelpOverlay from './components/HelpOverlay';
 import AnimSheet from './components/AnimSheet';
@@ -68,7 +68,7 @@ const TOOL_KEYS: Record<string, Tool> = {
   b: 'brush'
 };
 
-type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
+type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'vmemory' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
 
 function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/preview')) return 'preview';
@@ -77,6 +77,7 @@ function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/settings')) return 'settings';
   if (hash.startsWith('#/app/library')) return 'library';
   if (hash.startsWith('#/app/storage')) return 'storage';
+  if (hash.startsWith('#/app/vmemory')) return 'vmemory';
   if (hash.startsWith('#/app/forum')) return 'forum';
   if (hash.startsWith('#/app/notes')) return 'notes';
   if (hash.startsWith('#/app/brand')) return 'brand';
@@ -144,7 +145,6 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [agentOpen, setAgentOpen] = useState(true);
-  const [browserOpen, setBrowserOpen] = useState(false);
   
   const [agentMode, setAgentMode] = useState<'compact' | 'full'>('compact');
   const [agentHeight, setAgentHeight] = useState(300);
@@ -523,7 +523,8 @@ export default function App() {
       integrations: '#/app/integrations',
       settings: '#/app/settings',
       library: '#/app/library',
-      storage: '#/app/storage'
+      storage: '#/app/storage',
+      vmemory: '#/app/vmemory'
     };
     location.hash = hashes[r] ?? '#/app/editor';
     setRoute(r);
@@ -697,6 +698,24 @@ export default function App() {
     );
   }
 
+  if (route === 'vmemory') {
+    return (
+      <div className="app">
+        <VMemoryScreen
+          onBack={() => go('landing')}
+          onOpenEditor={() => go('editor')}
+          onOpenProjects={() => go('projects')}
+          onOpenSettings={() => go('settings')}
+          onOpenLibrary={() => go('library')}
+          onOpenForum={() => go('forum')}
+          onOpenStorage={() => go('storage')}
+          onOpenIntegrations={() => go('integrations')}
+        />
+        {updateBanner}
+      </div>
+    );
+  }
+
   if (route === 'preview') {
     return (
       <div className="app">
@@ -734,7 +753,6 @@ export default function App() {
           onHome={() => go('landing')}
           panel={sheet}
           onTogglePanel={(p) => setSheet((cur) => (cur === p ? 'none' : p))}
-          onOpenBrowser={() => setBrowserOpen(true)}
         />
         <Layers open={sheet === 'layers'} />
         <Canvas />
@@ -777,7 +795,6 @@ export default function App() {
           </div>
         </div>
         <SidePanel tab={tab} onTab={setTab} open={sheet === 'side'} />
-        {browserOpen ? <BrowserPanel onClose={() => setBrowserOpen(false)} /> : null}
 
         <section
           ref={panelRef}

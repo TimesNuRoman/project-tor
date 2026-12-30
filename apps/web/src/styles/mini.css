@@ -44,40 +44,6 @@ html.tor-mini #root {
   color: var(--ink, var(--text));
 }
 
-.mc-dot {
-  width: 8px;
-  height: 8px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--accent, #ff4d2e);
-}
-
-.mc-title {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-  flex: none;
-}
-
-.mc-name {
-  font-family: 'Manrope', 'Golos Text', system-ui, Arial, sans-serif;
-  font-size: 10.5px;
-  font-weight: 800;
-  line-height: 1;
-  letter-spacing: 0.15em;
-  text-transform: uppercase;
-  white-space: nowrap;
-  color: var(--ink, var(--text));
-}
-
-.mc-sub {
-  font-size: 11.5px;
-  line-height: 1;
-  color: var(--muted, var(--muted));
-  white-space: nowrap;
-}
-
 .mc-model {
   margin-left: auto;
   min-width: 0;
@@ -482,6 +448,22 @@ html.tor-mini #root {
   cursor: default;
 }
 
+.mc-call-start {
+  position: relative;
+}
+
+.mc-call-start.is-wake::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent, #ff4d2e);
+  border: 1.5px solid var(--panel, #fff);
+}
+
 .mc-send {
   width: 36px;
   height: 36px;
@@ -511,16 +493,6 @@ html.tor-mini #root {
 
 .mc-send.is-stop:hover {
   background: #2a3038;
-}
-
-.mc-foot {
-  flex: none;
-  padding: 0 10px 8px;
-  text-align: center;
-  font-size: calc(11.5px * var(--ui-fs, 1));
-  line-height: 1.25;
-  color: var(--muted, var(--muted));
-  background: var(--panel);
 }
 
 /* ── Голосовой звонок агенту ── */
@@ -1232,54 +1204,78 @@ html.tor-mini #root {
 .mc-call-voice + .mc-call-time { margin-left: 0; }
 
 
-/* Шаги инструментов и показанные файлы в ответе мини-чата */
-.mc-steps {
-  margin: 0 0 8px;
+/* Пошаговая лента ответа мини-чата: думал → выполнил → написал → … */
+.mc-steps.mc-timeline {
+  margin: 0 0 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: calc(12px * var(--ui-fs, 1));
+  line-height: 1.45;
+  overflow: visible;
+}
+.mc-tl { animation: mc-tl-in 0.18s ease-out; }
+@keyframes mc-tl-in {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+.mc-tl-label {
+  font-size: calc(10.5px * var(--ui-fs, 1));
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--muted, var(--muted));
+  margin-bottom: 2px;
+}
+.mc-tl-think {
+  padding-left: 10px;
+  border-left: 2px solid var(--line, var(--line));
+}
+.mc-tl-think.is-live { border-left-color: var(--accent, #ff4d2e); }
+.mc-tl-think.is-live .mc-tl-label { color: var(--accent, #ff4d2e); }
+.mc-tl-think-text {
+  color: var(--muted, var(--muted));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mc-tl-step {
+  padding: 8px 10px;
   border: 1px solid var(--line, var(--line));
   border-radius: 10px;
   background: var(--panel-2, var(--panel-2));
-  font-size: 11.5px;
-  line-height: 1.35;
-  overflow: hidden;
-}
-.mc-steps > summary {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  cursor: pointer;
-  list-style: none;
-  color: var(--muted, var(--muted));
-}
-.mc-steps > summary::-webkit-details-marker { display: none; }
-.mc-steps > summary::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--accent, #ff4d2e);
-}
-.mc-steps-count { font-weight: 700; color: var(--ink, var(--text)); white-space: nowrap; }
-.mc-steps-last {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mc-steps-list {
-  margin: 0;
-  padding: 0 10px 8px 24px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  list-style: decimal;
-  max-height: 180px;
-  overflow-y: auto;
+  gap: 3px;
 }
-.mc-step { color: var(--ink, var(--text)); }
-.mc-step b { font-weight: 700; margin-right: 6px; }
-.mc-step span { color: var(--muted, var(--muted)); word-break: break-word; }
+.mc-tl-step b {
+  font-weight: 700;
+  margin: 0;
+  color: var(--ink, var(--text));
+}
+.mc-tl-step-label { margin-bottom: 1px; }
+.mc-tl-step-text {
+  color: var(--muted, var(--muted));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mc-tl-text {
+  padding-left: 10px;
+  border-left: 2px solid var(--line, var(--line));
+}
+.mc-tl-text-body {
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  color: var(--ink, var(--text));
+}
+.mc-tl-note-text {
+  color: var(--muted, var(--muted));
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.mc-tl-answer { margin-top: 2px; }
 
 /* Карточки веток контекста в ответе мини-чата */
 .mc-branches {

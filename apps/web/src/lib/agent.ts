@@ -58,20 +58,20 @@ import type { ReasoningLevel } from './reasoning';
 import { runForumAction } from './forumTool';
 import { trackToolUse } from './usageStats';
 import { LIVE_TOOL_SCHEMA, runLiveAction } from './liveProjects';
-import { BROWSER_TOOL_SCHEMA, runBrowserAction } from './liveDev';
 import { KIT_TOOL_SCHEMA, runKitAction } from './kitTool';
 import { DEV_TOOL_SCHEMA, ensureDevServer, runDevAction } from './devTool';
 import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
 import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
+import { BUG_TOOL_SCHEMA, runBugAction } from './bugTool';
+import { VMEMORY_TOOL_SCHEMA, recordVmStep, runVmAction } from './vmemory';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
 import { readPageSmart, runWeather, runWebSearch, WEATHER_TOOL_SCHEMA, WEB_SEARCH_TOOL_SCHEMA } from './webTools';
 import { APP_TOOL_SCHEMA, runAppAction } from './appTool';
-import { openSite } from './siteBrowser';
 import {
   customContract,
   customSchemas,
@@ -253,6 +253,8 @@ export interface AgentRunOptions {
   forkState?: BranchState;
   /** Запуск ветки контекста (инструмент branch): бриф → итог, без копии переписки. */
   runBranch?: (input: Record<string, unknown>) => Promise<{ summary: string; doc?: Document }>;
+  /** Запуск исполнителя шага (инструмент worker): задача и инструменты → краткий итог. */
+  runWorker?: (input: Record<string, unknown>) => Promise<{ summary: string; doc?: Document }>;
   /** Ветвление контекста: выкл | линейно | линейно + веер research (по умолчанию веер). */
   branching?: BranchingMode;
   /** События веток для карточки в чате: старт (с остановкой) и финиш (итог, токены, лог). */
@@ -493,55 +495,30 @@ async function callModel(
 
 /** Системная подсказка мини-чата: агент с инструментами, но без холста редактора. */
 const MINI_AGENT_SYSTEM =
-  'Ты — агент Project Tor в мини-чате: окно поверх всех программ, доски редактора здесь нет — макеты и холст не рисуй,' +
-  ' не вызывай инструменты листа и кода (code, html, css, part, add_frame и подобные).' +
-  ' Зато у тебя есть компьютер пользователя и рабочие инструменты: computer — снимок экрана, мышь, клавиатура,' +
-  ' быстрый запуск программ (launch: «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само),' +
-  ' поиск установленных программ (apps), список окон и терминал (exec); batch — несколько действий подряд одним вызовом (steps: launch, wait, click, type, key, exec, screenshot — выполнит по порядку и вернёт сводку и последний снимок); replay — реплеи, сохранённые сценарии типовых' +
-  ' задач компьютера (список шагов; выполняются быстро без тебя, а итог сверяется по снимку экрана с целью реплея);' +
-  ' GitHub — отдельного инструмента нет: работай через консоль (computer exec, dev exec или sandbox exec): токен GitHub владельца уже в переменных окружения GH_TOKEN и GITHUB_TOKEN,' +
-  ' запросы к api.github.com — curl с заголовком Authorization: Bearer (в PowerShell $env:GH_TOKEN, в cmd %GH_TOKEN%), git clone/push по https://github.com/… авторизуются сами (заголовок уже настроен через GIT_CONFIG_*), установленный gh использует GH_TOKEN сам;' +
-  ' если токена в окружении нет — скажи открыть раздел Интеграции → GitHub и подключить аккаунт;' +
-  ' hosting — хостинг пользователя (SSH/SFTP: команды на сервере, файлы и выкладка папки сайта; ISPmanager: сайты и базы данных;' +
-  ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Интеграции → Хостинг, выбрать платформу и авторизоваться;' +
-  ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Интеграции → Телеграм и войти по api_id и api_hash с my.telegram.org;' +
-  ' drive — облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV): список файлов и папок, скачивание и чтение, загрузка, создание папок, удаление, перемещение; если диск не подключён — скажи открыть Интеграции → Облачный диск и выбрать сервис;' +
-  ' sandbox — изолированная песочница агента: отдельная пустая рабочая папка на сервере и команды только внутри неё, без доступа к системе (файлы, поиск, скрипты, тесты; токен GitHub для консоли — в GH_TOKEN); это НЕ папка проекта — сам пиши туда код и запускай, если нужно что-то проверить, посчитать или собрать на стороне без файлов проекта;' +
-  ' Три места, где выполняются команды, не путай: computer exec — компьютер пользователя (по умолчанию домашняя папка, другую укажи в cwd), dev — папка проекта на сервере (cwd команд — она; где именно — действие where), sandbox — своя изолированная папка; в ответе каждого видно, в какой папке выполнилась команда;' +
-  ' planner — календарь и список дел пользователя (Настройки → Календарь и дела): сам записывай события и задачи, отмечай сделанное и смотри повестку;' +
-  ' schedule — отложенные задания агента: по расписанию Project Tor запускает тебя с заданием (один раз, каждый день или с интервалом) и присылает итог пользователю;' +
-  ' dev — файлы, поиск по коду, терминал и команды, тесты, git (включая clone репозитория в папку проекта), сборка; если в папке проекта на сервере уже есть файлы (клон, код), dev читает и пишет прямо по диску — это и есть проект, а не «Макет»;' +
-  ' browser — свой браузер в мини-чате: open откроет сайт в окне под перепиской, read (url) сразу вернёт текст страницы и ссылки, чтобы подтянуть информацию в контекст; ещё есть snapshot (кнопки и ссылки), eval (JS в странице), click, type, key, text, html, logs (консоль и ошибки), reload, pages; live — живые страницы;' +
-  ' search — поиск по памяти, библиотеке, навыкам и проектам; web_search — быстрый поиск в интернете (факты, новости, сайты, статьи);' +
-  ' read_page — прочитать найденную страницу целиком; weather — погода в городе на дни вперёд; notify — позвать пользователя звонком или уведомлением;' +
-  ' show — показать пользователю отчёт, страницу, картинку или файл: действие page (html в content) открывает страницу, а window:true — снимок, картинку или файл в отдельном окне рядом с мини-чатом, его видно даже во время звонка; отчёты и собранные html-страницы показывай так, а не просто текстом;' +
-  ' subagent — запустить сабагента для крупной отдельной задачи; forum и заметки — форум и память;' +
-  ' app — само приложение Project Tor через его ядро: экран и кнопки (screen), нажатия (click), ввод в поля (fill),' +
-  ' переходы по разделам (nav) и проекты (projects: list, current, get, open, create, rename, duplicate, delete).' +
-  ' Если просят посмотреть на экран, сделать скриншот, нажать, напечатать, открыть программу, выполнить команду в терминале' +
-  ' или запустить сабагента — сразу делай это инструментом, не переспрашивай, а потом коротко скажи, что сделал.' +
-  ' Повторяющиеся задачи на компьютере («каждое утро открыть почту и проверить…», «включи музыку и рабочий чат») сохраняй' +
-  ' реплеем (replay save: name, goal, steps) и в следующий раз запускай его (replay run), а не делай шаги заново; после run' +
-  ' внимательно сверь приложенный снимок экрана с целью реплея, честно скажи, получилось ли, и если нет — поправь шаги и сохрани.' +
-  ' А если просят открыть, создать или переименовать проект, перейти в раздел приложения или нажать кнопку в самом' +
-  ' Project Tor (настройки, проекты, библиотека, хранилище, форум) — делай это инструментом app, а не компьютером.' +
-  ' Когда спрашивают о свежих событиях, ценах, курсах, погоде или фактах, которых не знаешь наверняка, — сначала ищи' +
-  ' (web_search / weather / read_page), а не отвечай по памяти. В ответе коротко ссылайся на источник: название и ссылка.' +
-  ' Если поиск не дал результатов — честно скажи это и предложи другой запрос, не выдумывай ссылки и факты.' +
-  ' Несколько независимых вызовов (поиски, чтение страниц и файлов, проверки) делай одним вызовом batch: в calls перечисли инструменты с их args — ответы придут разом за один шаг.' +
-  ' После каждого вызова инструмента проверяй его результат: если инструмент вернул ошибку или пустой ответ,' +
-  ' не говори «готово», а честно скажи, что не вышло, и попробуй другой способ.';
+  'Ты — агент Project Tor в мини-чате: окно поверх всех программ, доски редактора здесь нет — макеты и холст не рисуй, инструменты листа и кода (code, html, css, part, add_frame и подобные) не вызывай.' +
+  ' У тебя есть компьютер пользователя (computer: экран, мышь, клавиатура, launch, exec), реплеи (replay), файлы проекта и терминал (dev), песочница (sandbox), subagent — для крупной отдельной задачи, интернет (web_search, read_page, weather), хостинг, telegram, облачные диски (drive), календарь и дела (planner, schedule), показ и уведомления (show, notify), само приложение (app), память (vmemory) и исполнитель шага (worker).' +
+  ' Инструкции по инструментам и правилам — в мануалах vMemory: не знаешь, как делать или чем воспользоваться, — зови vmemory action=search query=<тема> scope=manuals (консоль, dev, интернет, хостинг, telegram, диск, календарь, worker…).' +
+  ' GitHub — отдельного инструмента нет: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN.' +
+  ' Тяжёлые и объёмные шаги (консоль, экран и клики, файлы и тесты, загрузка страниц) отдавай worker: короткая задача и нужные инструменты — он вернёт краткий итог.' +
+  ' vmemory — память приложения (прошлые переписки, знания, заметки, проекты, журнал твоих шагов scope=steps и мануалы): зови, когда пользователь ссылается на прошлое или просит вспомнить.' +
+  ' Каждый вызов помечай полем label (3–8 слов) и проверяй результат: ошибка или пусто — не «готово», а честно сказать и попробовать иначе.' +
+  ' Несколько независимых вызовов (поиски, чтение страниц и файлов, проверки) делай одним batch.' +
+  ' Повторяющиеся задачи на компьютере («каждое утро открыть почту…») сохраняй реплеем (replay save) и запускай replay run, сверяя снимок экрана с целью.' +
+  ' О свежих событиях, ценах, курсах, погоде и фактах, которых не знаешь наверняка, сначала ищи (web_search, read_page, weather), в ответе ссылайся на источник, не выдумывай ссылки и факты.' +
+  ' Если просят открыть, создать или переименовать проект, перейти в раздел приложения или нажать кнопку в самом Project Tor — делай это инструментом app, а не компьютером.' +
+  ' Если во время работы нашёл воспроизводимый баг самого Project Tor — заведи issue через bugreport (без секретов и личных данных; GitHub не подключён — скажи пользователю).';
 
 /** Что доступно мини-чату: всё, что не требует доски и редактора. */
 const MINI_AGENT_TOOLS = new Set([
   'computer',
   'dev',
-  'browser',
   'live',
   'search',
   'replay',
   'hosting',
   'telegram',
+  'bugreport',
+  'vmemory',
   'drive',
   'sandbox',
   'planner',
@@ -554,6 +531,7 @@ const MINI_AGENT_TOOLS = new Set([
   'branch',
   'subagent',
   'batch',
+  'worker',
   'forum',
   'write_note',
   'list_notes'
@@ -561,6 +539,8 @@ const MINI_AGENT_TOOLS = new Set([
 
 export interface MiniAgentHooks {
   onDelta?: (text: string) => void;
+  /** Поток размышлений модели (thinking) до/во время ответа. */
+  onReasoning?: (text: string) => void;
   onStep?: (step: AgentStep) => void;
   /** Короткая фраза агента перед вызовом инструмента — озвучиваем её между шагами. */
   onTurnText?: (text: string) => void;
@@ -648,7 +628,7 @@ export async function miniAgentReply(
       ...agentToolSchemas(multitask, branching !== 'off')
         .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
         .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46) : s)),
-      compactSchema(APP_TOOL_SCHEMA, 580, 68)
+      withStepLabel(compactSchema(APP_TOOL_SCHEMA, 580, 68))
     ],
     strict
   );
@@ -671,6 +651,7 @@ export async function miniAgentReply(
     systemOverride: systemText,
     schemasOverride: schemas,
     onDelta: (_agent, text) => hooks.onDelta?.(text),
+    onReasoning: (_agent, text) => hooks.onReasoning?.(text),
     onTool: (_agent, step) => hooks.onStep?.(step),
     onTurnText: (_agent, text) => hooks.onTurnText?.(text),
     onNotice: (_agent, text) => hooks.onNotice?.(text),
@@ -707,7 +688,7 @@ async function runToolStep(
   persona: Persona,
   name: string,
   args: Record<string, unknown>,
-  opts: Pick<AgentRunOptions, 'model' | 'branching' | 'forkDepth' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent' | 'runBranch'>,
+  opts: Pick<AgentRunOptions, 'model' | 'branching' | 'forkDepth' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent' | 'runBranch' | 'runWorker'>,
   steps: AgentStep[],
   autoLayout: boolean,
   stepArgs: Record<string, unknown> = args,
@@ -721,6 +702,7 @@ async function runToolStep(
       onNotify: opts.onNotify ? (payload) => opts.onNotify!(persona.name, payload) : undefined,
       subagent: opts.runSubagent,
       branch: opts.runBranch,
+      worker: opts.runWorker,
       noDirectResearch: strictBranching(opts.branching, opts.model, opts.forkDepth ?? 0)
     });
     const nextDoc = autoLayout ? applyAutoLayout(applied.doc) : applied.doc;
@@ -926,6 +908,77 @@ function makeBranchRunner(
   };
 }
 
+/**
+ * Инструмент worker: исполнитель одной короткой задачи в отдельном окне.
+ * Получает только задачу и нужные схемы инструментов (без истории и системных
+ * инструкций), работает своим коротким окном и возвращает краткий итог;
+ * контекст родителя не растёт, а шаги с метками остаются в журнале vMemory.
+ */
+function makeWorkerRunner(
+  persona: Persona,
+  opts: AgentRunOptions,
+  getDoc: () => Document,
+  board?: SwarmBoard
+): (input: Record<string, unknown>) => Promise<{ summary: string; doc?: Document }> {
+  return async (input) => {
+    const task = String(input?.task ?? '').trim();
+    if (!task) return { summary: 'Исполнителю нужна задача: укажи task — что сделать и что вернуть.' };
+    if (opts.isSubagent) return { summary: 'Исполнитель уже внутри отдельной задачи: сделай этот шаг сам.' };
+    const rawTools = input?.tools;
+    const names = (Array.isArray(rawTools) ? rawTools : String(rawTools ?? '').split(/[,\s]+/))
+      .map((x) => String(x ?? '').trim())
+      .filter(Boolean);
+    const all = agentToolSchemas(false, false).filter((sc) => !WORKER_DENY_TOOLS.has(fitToolName(sc)));
+    const wanted = names.length ? names : WORKER_DEFAULT_TOOLS;
+    let picked = all.filter((sc) => wanted.includes(fitToolName(sc)));
+    if (!picked.length) picked = all.filter((sc) => WORKER_DEFAULT_TOOLS.includes(fitToolName(sc)));
+    if (!picked.length) return { summary: 'Исполнителю нечего дать: неизвестные инструменты ' + names.join(', ') + '.' };
+    const label = String(input?.label ?? '').trim() || 'исполнитель: ' + task.replace(/\s+/g, ' ').slice(0, 60);
+    const workerPersona: Persona = { name: 'Исполнитель', brief: '' };
+    const doc0 = board ? board.read() : getDoc();
+    const workerOpts: AgentRunOptions = {
+      ...opts,
+      messages: [{ role: 'user', content: 'Задача: ' + task.slice(0, 4000) }] as AgentMessage[],
+      personas: [workerPersona],
+      doc: doc0,
+      isSubagent: true,
+      multitask: false,
+      forkDepth: (opts.forkDepth ?? 0) + 1,
+      windowTokens: WORKER_CONTEXT_TOKENS,
+      systemOverride: WORKER_SYSTEM,
+      schemasOverride: picked,
+      onDelta: undefined,
+      onReasoning: undefined,
+      onTurnText: undefined,
+      onAgentDone: undefined,
+      onNotice: undefined,
+      onBranch: undefined,
+      runSubagent: undefined,
+      runBranch: undefined,
+      runWorker: undefined,
+      onTool: opts.onTool ? (_agent, step, nextDoc) => opts.onTool!(persona.name, step, nextDoc) : undefined
+    };
+    opts.onNotice?.(persona.name, label + ' — исполнитель взял задачу');
+    let res: AgentRun | null = null;
+    let errText = '';
+    try {
+      res = await withBranchWriteLock(() =>
+        runPersonaLadder(workerPersona, workerOpts, doc0, WORKER_MAX_STEPS, [], board)
+      );
+    } catch (err) {
+      errText = (err as Error)?.message ?? 'ошибка';
+    }
+    const nextDoc = board ? board.read() : res?.doc ?? doc0;
+    if (errText) return { doc: nextDoc, summary: 'Исполнитель не справился: ' + errText };
+    const report = (res?.text ?? '').replace(/\s+/g, ' ').trim();
+    const steps = res?.steps.length ?? 0;
+    const head = 'Исполнитель (' + steps + ' шаг(ов)): ';
+    const body = report || 'без текста — смотри журнал шагов (vmemory scope=steps)';
+    const summary = (head + body).slice(0, WORKER_RESULT_CHARS) + (head.length + body.length > WORKER_RESULT_CHARS ? ' … (сокращено)' : '');
+    return { doc: nextDoc, summary };
+  };
+}
+
 /** Сжатие старой части контекста в контрольную точку: та же модель без инструментов. */
 function checkpointSummarizer(opts: AgentRunOptions): (prompt: string, system: string) => Promise<string> {
   const key = getLocalKey();
@@ -1090,12 +1143,13 @@ export function canBatchCalls(
 
 /** Роль агента. */
 const AGENT_ROLE =
-  'Ты агент-дизайнер в редакторе Project Tor.' +
-  ' GitHub — без отдельного инструмента: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN, git по https://github.com/… авторизуется сам. Для проекта используй dev (папка проекта на сервере, dev git op=clone — взять репозиторий), для проверок вне проекта — sandbox, для команд на компьютере пользователя — computer exec (другую папку укажи в cwd).' +
-  ' Облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV) — инструмент drive: список, скачивание, загрузка, папки, удаление, перемещение.' +
-  ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
-  ' а повод сказать, что не вышло, и попробовать иначе.' +
-  ' Несколько независимых вызовов (поиски, чтение страниц и файлов, заметки) делай одним вызовом batch: в calls перечисли инструменты с их args — все ответы придут разом за один шаг.';
+  'Ты агент-дизайнер в редакторе Project Tor: макеты и живые страницы, файлы проекта и консоль, интернет и интеграции пользователя.' +
+  ' Инструкции по инструментам и правилам — в мануалах vMemory: не знаешь, как делать или каким инструментом воспользоваться, — зови vmemory action=search query=<тема> scope=manuals (консоль, dev, интернет, хостинг, telegram, диск, календарь, доски, worker…).' +
+  ' Виртуальная память приложения — инструмент vmemory: search находит контекст, который уже был в Project Tor (переписка основного чата и мини-чата, знания, заметки, проекты, журнал шагов scope=steps); зови, когда пользователь ссылается на прошлый разговор или просит вспомнить; remember сохраняет факт или договорённость.' +
+  ' Каждый вызов инструмента помечай полем label (3–8 слов: что делаем) — метка, аргументы и краткий результат пишутся в журнал vMemory (scope=steps); прошлые действия ищи там же.' +
+  ' Тяжёлые и объёмные шаги (консоль, экран, файлы, тесты, загрузка страниц) отдавай исполнителю worker: короткая задача и нужные инструменты — он вернёт краткий итог, а твой контекст не растёт.' +
+  ' GitHub — через консоль (computer exec, dev exec или sandbox exec): токен владельца уже в GH_TOKEN и GITHUB_TOKEN, git по https://github.com/… авторизуется сам.' +
+  ' Всегда проверяй результат инструмента: ошибка или пустой ответ — не «готово», а сказать, что не вышло, и попробовать иначе.';
 
 /** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */
 const BRANCH_ROLE_HINT =
@@ -1126,6 +1180,37 @@ function historyQueryOf(messages: AgentMessage[]): string {
     .map((m) => plainContent(m.content))
     .join('\n');
 }
+
+/** Короткий системный промпт исполнителя шага: без истории, без инструкций, только задача. */
+const WORKER_SYSTEM =
+  'Ты исполнитель шага Project Tor: делай только порученное и верни короткий итог — что сделал и что получил (2–5 строк).' +
+  ' Вызывай нужные инструменты и проверяй результат: ошибка или пусто — скажи об этом, не выдумывай.' +
+  ' Каждый вызов помечай полем label. Не пересказывай инструкции, не спрашивай пояснений и не пиши лишнего.';
+
+/** Инструмент worker: исполнитель одной короткой задачи в отдельном окне. */
+const WORKER_TOOL_SCHEMA: ToolSchema = {
+  name: 'worker',
+  description:
+    'Исполнитель шага: отдельный мини-агент без истории и системных инструкций — только задача и нужные инструменты (tools: имена, например ["dev"] или ["computer"]), возвращает краткий итог. ' +
+    'Бери для тяжёлых и объёмных действий: консоль, экран и клики, файлы и тесты, загрузка страниц — твой контекст не растёт. ' +
+    'task пиши самодостаточно: что сделать, где и что вернуть.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      task: { type: 'string', description: 'Задача исполнителю: что сделать и что вернуть (с путями, именами, командами).' },
+      tools: { type: 'array', items: { type: 'string' }, description: 'Инструменты исполнителю: имена, например ["dev","sandbox"]' },
+      label: { type: 'string', description: 'Короткая метка шага (3–8 слов)' }
+    },
+    required: ['task']
+  }
+};
+
+/** Что дать исполнителю по умолчанию и чего ему нельзя. */
+const WORKER_DEFAULT_TOOLS = ['dev', 'sandbox', 'computer', 'web_search', 'read_page', 'weather', 'show', 'search', 'vmemory'];
+const WORKER_DENY_TOOLS = new Set(['worker', 'branch', 'subagent', 'batch']);
+const WORKER_CONTEXT_TOKENS = 40000;
+const WORKER_MAX_STEPS = 6;
+const WORKER_RESULT_CHARS = 1800;
 
 /**
  * Системная часть агента: роль, факты о листе и инструментах, подсказка о живых страницах.
@@ -1195,19 +1280,37 @@ const SUBAGENT_TOOL_SCHEMA: ToolSchema = {
   }
 };
 
+/** Добавляет каждому инструменту поле label — метку шага для журнала vMemory. */
+function withStepLabel<T>(schema: T): T {
+  const s = schema as { input_schema?: { properties?: Record<string, unknown>; [k: string]: unknown } };
+  const props = s?.input_schema?.properties;
+  if (!props || props.label) return schema;
+  return {
+    ...(schema as object),
+    input_schema: {
+      ...(s.input_schema as object),
+      properties: {
+        ...props,
+        label: { type: 'string', description: 'Метка действия для памяти: 3–8 слов, что делаем этим вызовом' }
+      }
+    }
+  } as T;
+}
+
 /** Все схемы инструментов агента (до отбора под задачу). */
 function agentToolSchemas(includeSubagent = true, includeBranch = true) {
-  return [
+  const all = [
     ...toolSchemasCompact(160, 36),
     ...customSchemas().map((s) => compactSchema(s, 160, 36)),
     compactSchema(LIVE_TOOL_SCHEMA, 160, 36),
-    compactSchema(BROWSER_TOOL_SCHEMA, 300, 36),
     compactSchema(KIT_TOOL_SCHEMA, 200, 26),
     compactSchema(DEV_TOOL_SCHEMA, 160, 36),
     compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46),
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
+    compactSchema(BUG_TOOL_SCHEMA, 460, 40),
+    compactSchema(VMEMORY_TOOL_SCHEMA, 460, 46),
     compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
@@ -1216,9 +1319,11 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(WEB_SEARCH_TOOL_SCHEMA, 300, 44),
     compactSchema(WEATHER_TOOL_SCHEMA, 200, 36),
     ...(includeBranch ? [compactSchema(BRANCH_TOOL_SCHEMA, 460, 46)] : []),
+    compactSchema(WORKER_TOOL_SCHEMA, 300, 44),
     compactSchema(BATCH_TOOL_SCHEMA, 420, 40),
     ...(includeSubagent ? [compactSchema(SUBAGENT_TOOL_SCHEMA, 200, 56)] : [])
   ];
+  return all.map((s) => withStepLabel(s));
 }
 
 /**
@@ -1226,8 +1331,8 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  * полный список из 80+ инструментов занимает ~14 тыс. токенов на каждом шаге.
  */
 const AGENT_CORE_TOOLS = [
-  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify',
-  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'batch'
+  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport', 'vmemory',
+  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'worker', 'batch'
 ];
 
 /**
@@ -1248,8 +1353,7 @@ const AGENT_TOOLS_BUDGET = 3400;
  */
 const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/блок|кит|kit|компонент|фрейм|секци|лендинг|подвал|баннер|карточк|галере|отзыв|тариф|меню|навбар|форм|график|таблиц|видео|3d|ar\b|шейдер|прокрутк|hero|navbar|footer|шапк|хедер|кнопк|попап|модал|слайдер|карусел|аккордеон|щит/i, ['kit', 'add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
-  [/жив(ая|ую|ый|ое|ые|ой)|страниц|сайт|демо|прототип|мини-?прилож|калькулятор|игр|html/i, ['live', 'browser']],
-  [/браузер|консол|логи|devtools|ошибк|ссылк|сайт/i, ['browser']],
+  [/жив(ая|ую|ый|ое|ые|ой)|страниц|сайт|демо|прототип|мини-?прилож|калькулятор|игр|html/i, ['live']],
   [/\bdev\b|файл|репозитор|сервер|тест|git|сборк|запуст|деплой|npm|терминал|разработк/i, ['dev']],
   [/скриншот|снимок экрана|экран|клик|мышк|мышь|блокнот|калькулятор|проводник|рабочий стол|курсор/i, ['computer']],
   [/открой|открыть|запусти|запустить|включи|приложени|программу|ярлык|exe\b|браузер|ютуб|youtube|телеграм/i, ['computer']],
@@ -1266,7 +1370,8 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/найди|поиск|истори|проект|открой/i, ['search', 'project', 'list_sheets', 'switch_sheet']],
   [/интернет|новост|погод|курс|валют|что такое|кто такой|кто такая|сколько стоит|стать[яи]|википед|справк|событ|факт|поищи|загугл/i, ['web_search', 'read_page', 'weather']],
   [/лист|страниц/i, ['list_sheets', 'switch_sheet']],
-  [/заметк|запомни/i, ['write_note', 'list_notes']],
+  [/заметк|запомни/i, ['write_note', 'list_notes', 'vmemory']],
+  [/vmemory|виртуальн\w* памят|вспомни|напомни|что (мы|я|ты) (обсуждал|говорил|просил|делал|запускал)|прошл\w* (разговор|чат|переписк|сесси)|раньше (говорил|обсуждал|просил)|из истории|в истории|по памяти|что было в приложении|журнал|шаги|история действий/i, ['vmemory']],
   [/слой|узел|элемент|доск|дерев/i, ['read_canvas', 'list_nodes', 'get_node', 'view_canvas', 'update_node', 'delete_node', 'apply_ops']],
   [/удал|измен|подвин|передвин|раскладк|леяут|[фигур]|прямоугольник|стрелк|связ/i, ['add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
   [/картинк|изображен|нарисуй|нарисовать|сгенерир|иллюстрац|обложк|flux/i, ['add_image', 'replace_image']],
@@ -1384,7 +1489,8 @@ async function runOne(
     ...opts.messages.map((m) => ({ role: m.role, content: plainContent(m.content) }))
   ];
   const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => doc, pickedSchemas, maxSteps, board);
-  const loopOpts: AgentRunOptions = { ...opts, runBranch };
+  const runWorker = opts.runWorker ?? makeWorkerRunner(persona, opts, () => doc, board);
+  const loopOpts: AgentRunOptions = { ...opts, runBranch, runWorker };
 
   for (let step = 0; step < maxSteps; step++) {
     if (opts.shouldStop?.()) break;
@@ -1572,6 +1678,7 @@ interface ShowHooks {
   onNotify?: (payload: AgentNotifyPayload) => void;
   subagent?: AgentRunOptions['runSubagent'];
   branch?: AgentRunOptions['runBranch'];
+  worker?: AgentRunOptions['runWorker'];
   /** Строгий режим ветки: поиск и чтение страниц основному агенту недоступны. */
   noDirectResearch?: boolean;
 }
@@ -1780,8 +1887,23 @@ async function runBatchCalls(
   };
 }
 
-/** Применяет вызов инструмента: обычные операции, картинки и код. */
+/** Применяет вызов инструмента и записывает шаг с меткой в журнал vMemory. */
 async function applyCall(
+  doc: Document,
+  name: string,
+  input: Record<string, unknown>,
+  persona: Persona,
+  model: string,
+  getDoc?: () => Document,
+  hooks?: ShowHooks
+): Promise<{ doc: Document; summary: string; target?: { x: number; y: number }; nodeId?: string; image?: string }> {
+  const res = await applyCallRaw(doc, name, input, persona, model, getDoc, hooks);
+  recordVmStep(name, input ?? {}, res.summary);
+  return res;
+}
+
+/** Применяет вызов инструмента: обычные операции, картинки и код. */
+async function applyCallRaw(
   doc: Document,
   name: string,
   input: Record<string, unknown>,
@@ -1817,6 +1939,14 @@ async function applyCall(
     const out = await hooks.subagent(task.slice(0, 6000), String(input?.role ?? '').slice(0, 80));
     return { doc: out.doc ?? base, summary: out.summary };
   }
+  // Исполнитель шага: отдельный мини-агент без истории — задача и нужные инструменты.
+  if (name === 'worker') {
+    const task = String(input?.task ?? '').trim();
+    if (!task) return { doc: base, summary: 'Исполнителю нужна задача: укажи task — что сделать и что вернуть.' };
+    if (!hooks?.worker) return { doc: base, summary: 'Исполнитель недоступен в этом режиме: сделай шаг сам.' };
+    const out = await hooks.worker(input ?? {});
+    return { doc: out.doc ?? base, summary: out.summary };
+  }
   // Пакет вызовов: несколько инструментов за один шаг, ответы — одним сообщением.
   if (name === 'batch') {
     return runBatchCalls(base, input ?? {}, persona, model, hooks);
@@ -1845,38 +1975,6 @@ async function applyCall(
   // Живые проекты (страницы из чата) — хранилище, оценки, форум.
   if (name === 'live') {
     const summary = await runLiveAction(String(input?.action ?? 'list'), input ?? {}, persona.name);
-    return { doc: base, summary };
-  }
-  // Дев-инструменты живой страницы: консоль, ошибки JS, DOM, клики, eval.
-  if (name === 'browser') {
-    const act = String(input?.action ?? 'logs').toLowerCase();
-    if (act === 'open') {
-      const res = await openSite(String(input?.url ?? ''), {
-        mode: input?.mode === 'direct' ? 'direct' : 'proxy'
-      });
-      return { doc: base, summary: res.summary };
-    }
-    if (act === 'read') {
-      // Открыть сайт (если дан url) и сразу вернуть текст страницы и ссылки: агент
-      // забирает информацию в контекст одним вызовом, без отдельных text/eval.
-      const url = String(input?.url ?? '').trim();
-      let opened = '';
-      if (url) {
-        const res = await openSite(url, { mode: input?.mode === 'direct' ? 'direct' : 'proxy' });
-        opened = res.summary.split(' Дальше по нему:')[0] + '\n';
-      }
-      const sel = input?.selector ? String(input.selector) : '';
-      const txt = await runBrowserAction('text', { ...(input ?? {}), action: 'text', selector: sel });
-      const links = await runBrowserAction('eval', {
-        ...(input ?? {}),
-        action: 'eval',
-        code: "Array.from(document.querySelectorAll('a[href]')).slice(0,40).map(a => ((a.innerText||'').trim().replace(/\\s+/g,' ').slice(0,80) || 'ссылка') + ' — ' + a.href).join('\\n')"
-      });
-      const linkBlock = links.startsWith('Результат: ') ? links.slice('Результат: '.length) : links;
-      const out = opened + txt + (linkBlock && !/^undefined$/i.test(linkBlock.trim()) ? '\nСсылки на странице:\n' + linkBlock.slice(0, 1800) : '');
-      return { doc: base, summary: out.slice(0, Math.max(1500, Math.min(9000, Number(input?.limit) * 10 || 7000))) };
-    }
-    const summary = await runBrowserAction(act, input ?? {});
     return { doc: base, summary };
   }
   // Среда разработки: файлы проекта, история шагов, терминал, тесты, git.
@@ -1908,6 +2006,16 @@ async function applyCall(
   if (name === 'telegram') {
     const out = await runTelegramAction(input ?? {});
     return { doc: base, summary: out.summary };
+  }
+  // Баг-репорт самого Project Tor в GitHub issues (Интеграции → GitHub).
+  if (name === 'bugreport') {
+    const summary = await runBugAction(String(input?.action ?? 'report'), input ?? {});
+    return { doc: base, summary };
+  }
+  // Виртуальная память приложения: поиск по прошлым перепискам, знаниям, заметкам и проектам.
+  if (name === 'vmemory') {
+    const summary = await runVmAction(String(input?.action ?? 'search'), input ?? {});
+    return { doc: base, summary };
   }
   // Instagram владельца: профиль, последние публикации, публикация поста.
   if (name === 'instagram') {
@@ -2379,7 +2487,8 @@ async function runOneNative(
         };
       };
   const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), pickedSchemas, maxSteps, board);
-  const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch };
+  const runWorker = opts.runWorker ?? makeWorkerRunner(persona, opts, () => (board ? board.read() : doc), board);
+  const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch, runWorker };
   const checkpointSummarize = checkpointSummarizer(opts);
 
   let finished = false;
@@ -2691,7 +2800,8 @@ async function runOneNativeOpenAI(
         };
       };
   const runBranch = opts.branching === 'off' ? undefined : makeBranchRunner(persona, opts, startDoc, () => (board ? board.read() : doc), pickedSchemasA, maxSteps, board);
-  const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch };
+  const runWorker = opts.runWorker ?? makeWorkerRunner(persona, opts, () => (board ? board.read() : doc), board);
+  const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch, runWorker };
   const checkpointSummarize = checkpointSummarizer(opts);
 
   for (let step = 0; step < maxSteps; step++) {

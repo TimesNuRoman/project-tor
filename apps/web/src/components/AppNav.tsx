@@ -1,12 +1,21 @@
 import Icon from './Icon';
 
-export type NavKey = 'home' | 'projects' | 'storage' | 'forum' | 'integrations' | 'settings' | 'library';
+export type NavKey =
+  | 'home'
+  | 'projects'
+  | 'storage'
+  | 'vmemory'
+  | 'forum'
+  | 'integrations'
+  | 'settings'
+  | 'library';
 
 interface Props {
   current: NavKey;
   onHome: () => void;
   onProjects: () => void;
   onStorage: () => void;
+  onVmemory?: () => void;
   onForum: () => void;
   onIntegrations: () => void;
   onSettings: () => void;
@@ -17,6 +26,7 @@ const ITEMS: { key: NavKey; label: string; icon: string }[] = [
   { key: 'home', label: 'Главная', icon: 'grid' },
   { key: 'projects', label: 'Проекты', icon: 'layers' },
   { key: 'storage', label: 'Хранилище', icon: 'folder' },
+  { key: 'vmemory', label: 'vMemory', icon: 'sparkles' },
   { key: 'forum', label: 'Форум', icon: 'chat' },
   { key: 'integrations', label: 'Интеграции', icon: 'link' },
   { key: 'settings', label: 'Настройки', icon: 'settings' },
@@ -24,7 +34,7 @@ const ITEMS: { key: NavKey; label: string; icon: string }[] = [
 ];
 
 /**
- * Навигация: на телефоне — обычная нижняя панель вкладок (семь равных колонок,
+ * Навигация: на телефоне — обычная нижняя панель вкладок (восемь равных колонок,
  * иконка над подписью, активная — тёмным жирным), на ПК — стеклянный рельс
  * с раскрытыми разделами (стили в desktop.css).
  */
@@ -33,6 +43,7 @@ export default function AppNav({
   onHome,
   onProjects,
   onStorage,
+  onVmemory,
   onForum,
   onIntegrations,
   onSettings,
@@ -42,6 +53,8 @@ export default function AppNav({
     home: onHome,
     projects: onProjects,
     storage: onStorage,
+    // если экран не передал свой обработчик, переходим по хешу — App слушает hashchange
+    vmemory: onVmemory ?? (() => { location.hash = '#/app/vmemory'; }),
     forum: onForum,
     integrations: onIntegrations,
     settings: onSettings,
@@ -69,11 +82,11 @@ export default function AppNav({
   return (
     <nav className="pm-nav" aria-label="Разделы">
       <div className="pm-nav-group">
-        {ITEMS.slice(0, 4).map(renderItem)}
+        {ITEMS.slice(0, 5).map(renderItem)}
       </div>
       <div className="pm-nav-sep" aria-hidden="true" />
       <div className="pm-nav-group">
-        {ITEMS.slice(4).map(renderItem)}
+        {ITEMS.slice(5).map(renderItem)}
       </div>
     </nav>
   );
