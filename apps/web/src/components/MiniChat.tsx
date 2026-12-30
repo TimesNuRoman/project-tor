@@ -9,7 +9,8 @@ import { openShownInWindow } from '../lib/liveWin';
 import { WAKE_WORD, useWakeWord, type WakeMode } from '../lib/wakeWord';
 import { VoiceCall, useVoiceCall } from './VoiceCall';
 import { VoiceSheet } from './VoiceHex';
-import { isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
+import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
+import type { BranchEvent } from '../lib/fork';
 import { peekTurnUsage, resetTurnUsage, startTurnUsage, takeTurnUsage, type TurnUsage } from '../lib/aiUsage';
 
 /**
@@ -24,12 +25,24 @@ interface MiniStep {
   summary: string;
 }
 
+/** Карточка ветки контекста в ответе мини-чата: имя, шаги и токены, кнопка остановки, лог. */
+interface MiniBranch {
+  id: string;
+  label: string;
+  detail: string;
+  status: 'run' | 'done';
+  log?: string;
+}
+
 interface MiniMsg {
   role: 'user' | 'assistant';
   text: string;
   error?: boolean;
   at: number;
+  /** Сколько секунд модель и инструменты работали над этим ответом. */
+  durationMs?: number;
   steps?: MiniStep[];
+  branches?: MiniBranch[];
   show?: ShownFile[];
   /** Расход токенов на этот ответ: вход → выход и доля входа из кэша провайдера. */
   usage?: TurnUsage;
@@ -49,6 +62,7 @@ function cleanUsage(raw: unknown): TurnUsage | undefined {
   const completionTokens = n(u.completionTokens);
   if (!promptTokens && !completionTokens) return undefined;
   const cacheReadTokens = n(u.cacheReadTokens);
+  const costUsd = typeof u.costUsd === 'number' && Number.isFinite(u.costUsd) && u.costUsd > 0 ? u.costUsd : 0;
   return {
     requests: Math.max(1, n(u.requests)),
     promptTokens,
@@ -57,7 +71,8 @@ function cleanUsage(raw: unknown): TurnUsage | undefined {
     cacheReadTokens,
     cacheWriteTokens: n(u.cacheWriteTokens),
     cacheHitRate: promptTokens > 0 ? Math.min(1, cacheReadTokens / promptTokens) : 0,
-    estimated: n(u.estimated)
+    estimated: n(u.estimated),
+    costUsd
   };
 }
 
@@ -67,17 +82,31 @@ function usageSummary(u: TurnUsage): string {
   return (
     'вход ' + approx + formatTokens(u.promptTokens) +
     ' → выход ' + formatTokens(u.completionTokens) +
-    ' · кэш-хит ' + Math.round(u.cacheHitRate * 100) + '%'
+    ' · кэш-хит ' + Math.round(u.cacheHitRate * 100) + '%' +
+    (u.costUsd > 0 ? ' · ≈ ' + formatCostUsd(u.costUsd) : '')
   );
 }
 
 /** Подробности расхода для подсказки при наведении. */
-function usageDetails(u: TurnUsage): string {
+function usageDetails(u: TurnUsage, durationMs?: number): string {
   const parts = ['запросов ' + u.requests];
   parts.push(u.cacheReadTokens ? 'из кэша ' + formatTokens(u.cacheReadTokens) + ' ток.' : 'кэш не использован');
   if (u.cacheWriteTokens) parts.push('записано в кэш ' + formatTokens(u.cacheWriteTokens) + ' ток.');
   if (u.estimated) parts.push('оценка по тексту: ' + u.estimated + ' из ' + u.requests);
+  if (u.costUsd > 0) parts.push('стоимость ≈ ' + formatCostUsd(u.costUsd) + ' по тарифу модели');
+  if (durationMs && durationMs > 0) {
+    parts.push('ответ ' + formatElapsed(durationMs));
+    if (u.requests > 1) parts.push('≈ ' + formatElapsed(Math.round(durationMs / u.requests)) + ' на запрос');
+  }
   return parts.join(' · ');
+}
+
+function pluralStep(n: number): string {
+  const m10 = n % 10;
+  const m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return 'шаг';
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return 'шага';
+  return 'шагов';
 }
 
 function pluralSteps(n: number): string {
@@ -118,13 +147,27 @@ function loadMsgs(): MiniMsg[] {
                 summary: String(s.summary ?? '').slice(0, 300)
               }))
           : [];
+        const branches = Array.isArray((m as { branches?: unknown }).branches)
+          ? ((m as { branches: MiniBranch[] }).branches)
+              .filter((b) => !!b && typeof b === 'object')
+              .slice(-12)
+              .map((b) => ({
+                id: String(b.id ?? ''),
+                label: String(b.label ?? ''),
+                detail: String(b.detail ?? ''),
+                status: b.status === 'run' ? ('run' as const) : ('done' as const),
+                log: String(b.log ?? '').slice(0, 8000)
+              }))
+          : [];
         const usage = cleanUsage((m as { usage?: unknown }).usage);
         return {
           role: m.role,
           text: m.text,
           ...(m.error ? { error: true } : {}),
           at: Number(m.at) || Date.now(),
+          ...(Number(m.durationMs) > 0 ? { durationMs: Math.round(Number(m.durationMs)) } : {}),
           ...(steps.length ? { steps } : {}),
+          ...(branches.length ? { branches } : {}),
           ...(usage ? { usage } : {})
         };
       })
@@ -142,7 +185,11 @@ function saveMsgs(list: MiniMsg[]): void {
       text: m.text,
       ...(m.error ? { error: true } : {}),
       at: m.at,
+      ...(m.durationMs ? { durationMs: m.durationMs } : {}),
       ...(m.steps && m.steps.length ? { steps: m.steps.slice(-40) } : {}),
+      ...(m.branches && m.branches.length
+        ? { branches: m.branches.slice(-12).map((b) => ({ ...b, log: (b.log ?? '').slice(0, 8000) })) }
+        : {}),
       ...(m.usage ? { usage: m.usage } : {})
     }));
     localStorage.setItem(STORE, JSON.stringify(light));
@@ -168,6 +215,9 @@ export default function MiniChat() {
   const setModel = useCloud((s) => s.setModel);
   const loadModels = useCloud((s) => s.loadModels);
   const multitask = useCloud((s) => s.multitask);
+  const branching = useCloud((s) => s.branching);
+  /** Кнопки «остановить» у активных веток в карточках мини-чата. */
+  const branchStops = useRef<Record<string, () => void>>({});
 
   const [messages, setMessages] = useState<MiniMsg[]>(() => loadMsgs());
   const messagesRef = useRef(messages);
@@ -287,6 +337,7 @@ export default function MiniChat() {
   const runReply = async (text: string): Promise<string> => {
     if (!text || busyRef.current) return '';
     const now = Date.now();
+    const started = Date.now();
     const base = [...messagesRef.current, { role: 'user' as const, text, at: now }];
     const history = base.slice(-16).map((m) => ({ role: m.role, content: m.text }));
     applyMsgs([...base, { role: 'assistant', text: '', at: now + 1 }]);
@@ -318,7 +369,42 @@ export default function MiniChat() {
       const res = await miniAgentReply(history, model, {
         signal: ctrl.signal,
         multitask,
+        branching,
         call: call.activeRef.current.active,
+        // Ветка контекста: карточка с шагами, токенами, кнопкой остановки и логом.
+        onBranch: (ev: BranchEvent) => {
+          if (ev.phase === 'start') {
+            if (ev.stop) branchStops.current[ev.id] = ev.stop;
+          } else {
+            delete branchStops.current[ev.id];
+          }
+          const tokens = ev.tokens ?? 0;
+          const tokText = tokens >= 1000 ? Math.round(tokens / 1000) + ' тыс. ток.' : tokens + ' ток.';
+          const detail =
+            ev.phase === 'start'
+              ? (ev.mode === 'research' ? 'research' : 'ветка ' + ev.depth) + ' · работает…'
+              : ev.stopped
+                ? 'остановлена'
+                : (ev.steps ?? 0) + ' ' + pluralStep(ev.steps ?? 0) + ' · ' + tokText + (ev.ok ? '' : ' · не справилась');
+          patchLast((last) => {
+            const list = (last.branches ?? []).slice();
+            if (ev.phase === 'start') {
+              list.push({ id: ev.id, label: ev.label, detail, status: 'run' });
+            } else {
+              const done: MiniBranch = {
+                id: ev.id,
+                label: ev.label,
+                detail,
+                status: 'done',
+                log: ev.log || (ev.stopped ? 'Ветка остановлена пользователем.' : '')
+              };
+              const j = list.findIndex((b) => b.id === ev.id);
+              if (j >= 0) list[j] = done;
+              else list.push(done);
+            }
+            return { ...last, branches: list };
+          });
+        },
         // В звонке озвучиваем не инструменты, а короткие фразы агента между шагами.
         onTurnText: (text) => {
           if (call.activeRef.current.active) call.say(text);
@@ -367,8 +453,13 @@ export default function MiniChat() {
       });
       const turnUsage = takeTurnUsage();
       finalText = String(res.text ?? '').trim();
+      const elapsedMs = Date.now() - started;
       patchLast((last) => {
-        const withUsage: MiniMsg = turnUsage ? { ...last, usage: turnUsage } : last;
+        const withUsage: MiniMsg = {
+          ...last,
+          durationMs: elapsedMs,
+          ...(turnUsage ? { usage: turnUsage } : {})
+        };
         if (withUsage.text.trim()) return withUsage;
         if (res.text.trim()) return { ...withUsage, text: res.text };
         if (withUsage.steps && withUsage.steps.length) return { ...withUsage, text: 'Готово.' };
@@ -561,6 +652,37 @@ export default function MiniChat() {
                         ))}
                     </div>
                   ) : null}
+                  {m.branches && m.branches.length ? (
+                    <div className="mc-branches" data-mini-branches={m.branches.length}>
+                      {m.branches.map((b) => (
+                        <details key={b.id} className={'mc-branch ' + b.status}>
+                          <summary>
+                            <span className="mc-branch-name">Ветка «{b.label}»</span>
+                            <span className="mc-branch-detail">{b.detail}</span>
+                            {b.status === 'run' ? (
+                              <button
+                                type="button"
+                                className="mc-branch-stop"
+                                title="Остановить только эту ветку"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  try {
+                                    branchStops.current[b.id]?.();
+                                  } catch {
+                                    /* ветка уже закончилась */
+                                  }
+                                }}
+                              >
+                                остановить
+                              </button>
+                            ) : null}
+                          </summary>
+                          <pre className="mc-branch-log">{b.log || (b.status === 'run' ? 'Ветка ещё работает…' : 'Ветка завершилась без лога.')}</pre>
+                        </details>
+                      ))}
+                    </div>
+                  ) : null}
                   {m.steps && m.steps.length ? (
                     <details className="mc-steps" data-mini-steps={m.steps.length} open={busy && i === messages.length - 1}>
                       <summary>
@@ -598,8 +720,13 @@ export default function MiniChat() {
                         className={'mc-usage' + (done ? '' : ' is-live')}
                         data-mini-usage={done ? 'done' : 'live'}
                         data-mini-cache-hit={Math.round(u.cacheHitRate * 100)}
-                        title={usageDetails(u)}
+                        data-mini-cost={u.costUsd > 0 ? u.costUsd.toFixed(6) : '0'}
+                        data-mini-duration={done && m.durationMs !== undefined ? String(m.durationMs) : ''}
+                        title={usageDetails(u, done ? m.durationMs : undefined)}
                       >
+                        {done && m.durationMs !== undefined ? (
+                          <span className="mc-usage-time">{formatElapsed(m.durationMs)}</span>
+                        ) : null}
                         <span className="mc-usage-tokens">{usageSummary(u)}</span>
                         {u.requests > 1 ? <span className="mc-usage-req">{pluralRequests(u.requests)}</span> : null}
                       </div>

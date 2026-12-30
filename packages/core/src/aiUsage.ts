@@ -20,6 +20,10 @@ export interface AiUsageRecord {
   cacheWriteTokens?: number;
   /** Токены посчитаны по длине текста, а не получены от провайдера. */
   estimated?: boolean;
+  /** Время ответа модели на запрос, мс. */
+  durationMs?: number;
+  /** Оценка стоимости запроса, $ (по тарифу модели). */
+  costUsd?: number;
   ok?: boolean;
 }
 
@@ -36,6 +40,10 @@ export interface AiUsageBucket {
   cacheHitRate: number;
   /** Сколько запросов в бакете посчитано оценкой. */
   estimated: number;
+  /** Суммарная оценка стоимости запросов бакета, $. */
+  costUsd: number;
+  /** Суммарное время ответов модели, мс. */
+  durationMs: number;
 }
 
 export interface AiUsageDay extends AiUsageBucket {
@@ -85,6 +93,13 @@ function toCount(v: unknown): number {
   return Math.round(n);
 }
 
+/** Деньги: положительное число с точностью до миллионных долей. */
+function toCost(v: unknown): number {
+  const n = typeof v === 'number' ? v : Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.round(n * 1e6) / 1e6;
+}
+
 /** Приводит запись к целостному виду: числа неотрицательные, total = prompt + completion. */
 export function normalizeAiUsageRecord(
   input: Partial<AiUsageRecord> & { provider: string; model: string }
@@ -101,6 +116,12 @@ export function normalizeAiUsageRecord(
     ...(cacheReadTokens ? { cacheReadTokens } : {}),
     ...(cacheWriteTokens ? { cacheWriteTokens } : {})
   };
+  const durationMs = toCount(input.durationMs);
+  const costUsd = toCost(input.costUsd);
+  const extraFields = {
+    ...(durationMs ? { durationMs } : {}),
+    ...(costUsd ? { costUsd } : {})
+  };
   let totalTokens = promptTokens + completionTokens;
   const givenTotal = toCount(input.totalTokens);
   if (!totalTokens && givenTotal) totalTokens = givenTotal;
@@ -115,6 +136,7 @@ export function normalizeAiUsageRecord(
       completionTokens: totalTokens,
       totalTokens,
       ...cacheFields,
+      ...extraFields,
       ...(input.estimated ? { estimated: true } : {}),
       ...(input.ok === false ? { ok: false } : {})
     };
@@ -128,6 +150,7 @@ export function normalizeAiUsageRecord(
     completionTokens,
     totalTokens: promptTokens + completionTokens,
     ...cacheFields,
+    ...extraFields,
     ...(input.estimated ? { estimated: true } : {}),
     ...(input.ok === false ? { ok: false } : {})
   };
@@ -142,7 +165,9 @@ export function emptyUsageBucket(): AiUsageBucket {
     cacheReadTokens: 0,
     cacheWriteTokens: 0,
     cacheHitRate: 0,
-    estimated: 0
+    estimated: 0,
+    costUsd: 0,
+    durationMs: 0
   };
 }
 
@@ -153,6 +178,8 @@ function addToBucket(b: AiUsageBucket, r: AiUsageRecord): void {
   b.totalTokens += r.totalTokens;
   b.cacheReadTokens += r.cacheReadTokens ?? 0;
   b.cacheWriteTokens += r.cacheWriteTokens ?? 0;
+  b.costUsd += r.costUsd ?? 0;
+  b.durationMs += r.durationMs ?? 0;
   if (r.estimated) b.estimated += 1;
 }
 
@@ -230,6 +257,7 @@ export function summarizeAiUsage(records: AiUsageRecord[], now: number = Date.no
 
   for (const b of [all, today, week, month, ...days, ...byModel.values(), ...byAgent.values(), ...byProvider.values()]) {
     finalizeCacheRate(b);
+    b.costUsd = Math.round(b.costUsd * 1e6) / 1e6;
   }
 
   return {

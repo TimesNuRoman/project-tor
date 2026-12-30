@@ -878,6 +878,7 @@ body {
 .tool-calls li { margin-bottom: 3px; }
 .tool-calls b { color: var(--text); font-weight: 600; }
 .worked { margin-top: 8px; font-size: calc(12px * var(--ui-fs, 1)); color: var(--muted); }
+.worked-cost { margin-top: 2px; color: var(--muted); }
 .worked summary { cursor: pointer; list-style: none; }
 .worked summary::-webkit-details-marker { display: none; }
 .worked summary::before { content: '› '; }
