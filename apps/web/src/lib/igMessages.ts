@@ -201,3 +201,172 @@ export async function igSend(to: string, text: string): Promise<IgSendResult> {
     return { ok: false, sent: false, error: (e as Error)?.message ?? 'Не удалось отправить сообщение' };
   }
 }
+
+/* ---------------- комментарии к публикациям ---------------- */
+
+export interface IgCommentReply {
+  id: string;
+  username: string | null;
+  text: string;
+  at: string | null;
+}
+
+export interface IgComment {
+  id: string;
+  username: string | null;
+  text: string;
+  at: string | null;
+  likes?: number | null;
+  replies: IgCommentReply[];
+}
+
+export interface IgCommentsResult {
+  ok: boolean;
+  connected: boolean;
+  media?: { id: string; caption?: string | null; permalink?: string | null; timestamp?: string | null; comments_count?: number | null } | null;
+  comments: IgComment[];
+  need_permission?: string;
+  error?: string;
+}
+
+export interface IgCommentReplyResult {
+  ok: boolean;
+  sent?: boolean;
+  id?: string | null;
+  need_permission?: string;
+  error?: string;
+}
+
+export const IG_NEED_COMMENTS =
+  'Instagram не дал доступ к комментариям (нет права instagram_manage_comments). Пользователю нужно открыть Интеграции > Instagram, войти через Facebook заново и выдать доступ к комментариям.';
+
+/** Ссылка, где выдать право на ответы к комментариям. */
+export function igCommentsScopeUrl(): string {
+  return 'https://projecttor.sparkfly.org/api/meta/start?scope=instagram_manage_comments';
+}
+
+function toComment(c: any): IgComment {
+  return {
+    id: String(c?.id ?? ''),
+    username: c?.username ? String(c.username) : null,
+    text: String(c?.text ?? ''),
+    at: c?.at ? String(c.at) : null,
+    likes: c?.likes ?? null,
+    replies: Array.isArray(c?.replies)
+      ? c.replies.map((x: any) => ({
+          id: String(x?.id ?? ''),
+          username: x?.username ? String(x.username) : null,
+          text: String(x?.text ?? ''),
+          at: x?.at ? String(x.at) : null
+        }))
+      : []
+  };
+}
+
+export async function igComments(media = '', limit = 25): Promise<IgCommentsResult> {
+  const m = String(media ?? '').trim();
+  const q = '/api/ig/comments?limit=' + Math.min(50, Math.max(1, Number(limit) || 25)) + (m ? '&media=' + encodeURIComponent(m) : '');
+  try {
+    const r = await srv(q, { method: 'GET' }, 40000);
+    const md = r.media && typeof r.media === 'object' ? (r.media as any) : null;
+    return {
+      ok: r.ok !== false,
+      connected: r.connected !== false,
+      ...(md ? { media: { id: String(md.id ?? ''), caption: md.caption ? String(md.caption) : null, permalink: md.permalink ? String(md.permalink) : null, timestamp: md.timestamp ? String(md.timestamp) : null, comments_count: md.comments_count ?? null } } : {}),
+      comments: Array.isArray(r.comments) ? (r.comments as any[]).map(toComment) : [],
+      ...(r.need_permission ? { need_permission: String(r.need_permission) } : {}),
+      ...(r.error ? { error: String(r.error) } : {})
+    };
+  } catch (e) {
+    return { ok: false, connected: false, comments: [], error: (e as Error)?.message ?? 'Не удалось прочитать комментарии' };
+  }
+}
+
+export async function igCommentReply(comment: string, text: string): Promise<IgCommentReplyResult> {
+  try {
+    const r = await srv('/api/ig/comments/reply', { method: 'POST', body: JSON.stringify({ comment, text }) }, 45000);
+    return {
+      ok: r.ok !== false && r.sent !== false,
+      sent: Boolean(r.sent),
+      id: r.id ? String(r.id) : null,
+      ...(r.need_permission ? { need_permission: String(r.need_permission) } : {}),
+      ...(r.error ? { error: String(r.error) } : {})
+    };
+  } catch (e) {
+    return { ok: false, sent: false, error: (e as Error)?.message ?? 'Не удалось отправить ответ на комментарий' };
+  }
+}
+
+/* ---------------- входящие (long-poll, настройки, захват) ---------------- */
+
+export interface IgIncomingEvent {
+  seq: number;
+  chatId: string;
+  chat?: string;
+  account?: string | null;
+  userId: string | null;
+  username: string | null;
+  name: string | null;
+  messageId: string;
+  text: string;
+  at: string | null;
+  attachments?: { type: string; url: string | null }[];
+  receivedAt?: number;
+}
+
+export interface IgInboxResponse {
+  ok: boolean;
+  events: IgIncomingEvent[];
+  cursor: number;
+  notify: boolean;
+  autoReply: boolean;
+  watching: boolean;
+  lastError?: string;
+}
+
+export interface IgWatchState {
+  ok: boolean;
+  notify: boolean;
+  autoReply: boolean;
+  watching: boolean;
+  lastError?: string;
+}
+
+export async function igInbox(after: number | null, waitMs = 20000): Promise<IgInboxResponse> {
+  const q = new URLSearchParams();
+  if (after !== null && Number.isFinite(after)) q.set('after', String(after));
+  q.set('wait', String(Math.max(0, Math.min(25000, waitMs))));
+  const r = await srv('/api/ig/inbox?' + q.toString(), { method: 'GET' }, waitMs + 20000);
+  return r as unknown as IgInboxResponse;
+}
+
+export async function igWatchStatus(): Promise<IgWatchState> {
+  const r = await srv('/api/ig/watch', { method: 'GET' }, 20000);
+  return {
+    ok: r.ok !== false,
+    notify: r.notify !== false,
+    autoReply: r.autoReply !== false,
+    watching: Boolean(r.watching),
+    ...(r.lastError ? { lastError: String(r.lastError) } : {})
+  };
+}
+
+export async function igSetWatch(patch: { notify?: boolean; autoReply?: boolean }): Promise<IgWatchState> {
+  const r = await srv('/api/ig/watch', { method: 'POST', body: JSON.stringify(patch) }, 20000);
+  return {
+    ok: r.ok !== false,
+    notify: r.notify !== false,
+    autoReply: r.autoReply !== false,
+    watching: Boolean(r.watching),
+    ...(r.lastError ? { lastError: String(r.lastError) } : {})
+  };
+}
+
+export async function igClaim(chatId: string, messageId: string): Promise<boolean> {
+  try {
+    const r = await srv('/api/ig/claim', { method: 'POST', body: JSON.stringify({ chat: chatId, id: messageId }) }, 15000);
+    return r.claimed !== false;
+  } catch {
+    return false;
+  }
+}

@@ -11,6 +11,7 @@ import { startAppControl } from './lib/appControl';
 import { startCloudFilesAutoSync } from './lib/cloudFiles';
 import { startScheduleRunner } from './lib/scheduleRunner';
 import { startTelegramNotifier } from './lib/tgNotifier';
+import { startIgNotifier } from './lib/igNotifier';
 import { setServerUrl } from './lib/api';
 import { isDesktopShell } from './lib/desktopWin';
 import { installViewportSync } from './lib/viewportSync';
@@ -134,6 +135,7 @@ if (isLive) {
     startCloudFilesAutoSync();
     startScheduleRunner();
     startTelegramNotifier();
+    startIgNotifier();
     createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
         <App />

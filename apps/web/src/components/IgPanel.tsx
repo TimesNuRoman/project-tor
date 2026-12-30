@@ -13,6 +13,8 @@ import {
   type IgProfile
 } from '../lib/igMeta';
 import IgMessages from './IgMessages';
+import IgComments from './IgComments';
+import { igSetWatch, igWatchStatus, type IgWatchState } from '../lib/igMessages';
 
 type Note = { ok: boolean; text: string } | null;
 
@@ -38,6 +40,8 @@ export default function IgPanel({ onSummary }: { onSummary?: (text: string) => v
   const [pub, setPub] = useState<{ ok: boolean; text: string; permalink?: string } | null>(null);
   const [pendingPub, setPendingPub] = useState(false);
   const [pendingOff, setPendingOff] = useState(false);
+  const [watch, setWatch] = useState<IgWatchState | null>(null);
+  const [watchBusy, setWatchBusy] = useState(false);
 
   function applyAccounts(list: IgAccount[]) {
     setAccounts(list);
@@ -64,6 +68,19 @@ export default function IgPanel({ onSummary }: { onSummary?: (text: string) => v
       setLoadError((err as Error)?.message ?? 'не удалось проверить Instagram');
       setState('off');
       if (onSummary) onSummary('нужен сервер Project Tor');
+    }
+  }
+
+  async function toggleWatch(patch: { notify?: boolean; autoReply?: boolean }) {
+    if (watchBusy) return;
+    setWatchBusy(true);
+    try {
+      const w = await igSetWatch(patch);
+      setWatch(w);
+    } catch (err) {
+      setNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить настройку' });
+    } finally {
+      setWatchBusy(false);
     }
   }
 
@@ -154,6 +171,9 @@ export default function IgPanel({ onSummary }: { onSummary?: (text: string) => v
 
   useEffect(() => {
     void load();
+    void igWatchStatus()
+      .then((w) => setWatch(w))
+      .catch(() => setWatch({ ok: true, notify: true, autoReply: true, watching: false }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -260,8 +280,54 @@ export default function IgPanel({ onSummary }: { onSummary?: (text: string) => v
             </p>
             <p className="st-note" style={{ marginTop: 6 }}>
               Агент и мини-чат умеют: смотреть профиль и последние публикации, публиковать посты с картинкой или
-              каруселью по ссылке, читать переписку и отвечать в личные сообщения, продлевать доступ. Токен хранится на сервере сайта и не попадает в запросы к ИИ.
+              каруселью по ссылке, читать переписку и отвечать в личные сообщения, читать комментарии к постам и отвечать
+              на них, продлевать доступ. Токен хранится на сервере сайта и не попадает в запросы к ИИ.
             </p>
+            <div data-ig="watch" style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="st-toggle"
+                role="switch"
+                data-ig="watch-notify"
+                aria-checked={watch?.notify !== false}
+                disabled={watchBusy || !watch}
+                onClick={() => void toggleWatch({ notify: !(watch?.notify !== false) })}
+              >
+                <span className="st-toggle-text">
+                  <span className="st-toggle-title">Уведомления о новых сообщениях</span>
+                  <span className="st-toggle-sub">
+                    Когда в Instagram пишут в личные, приходит уведомление в окне и в браузере; кнопка «Ответить» в
+                    карточке подставит запрос агенту, и он ответит в переписке через инструмент instagram.
+                  </span>
+                </span>
+                <span className="st-toggle-knob" />
+              </button>
+              <button
+                type="button"
+                className="st-toggle"
+                role="switch"
+                data-ig="watch-auto-reply"
+                aria-checked={watch?.autoReply !== false}
+                disabled={watchBusy || !watch}
+                onClick={() => void toggleWatch({ autoReply: !(watch?.autoReply !== false) })}
+              >
+                <span className="st-toggle-text">
+                  <span className="st-toggle-title">Агент отвечает сам</span>
+                  <span className="st-toggle-sub">
+                    Входящие в личные сообщения агент видит сразу и сам отвечает от твоего имени — в твоей манере, по
+                    контексту переписки. Несколько сообщений подряд приходят одной пачкой: агент сам решает, на что
+                    отвечать. Включено по умолчанию. Instagram доставляет ответ только в течение 24 часов с сообщения
+                    человека.
+                  </span>
+                </span>
+                <span className="st-toggle-knob" />
+              </button>
+              <p className="st-note" data-ig="watch-hint">
+                Сервер следит за диалогами Instagram и отдаёт входящие, пока открыто окно Project Tor (в приложении — и
+                когда оно свёрнуто в трей); если открыто два окна, на сообщение ответит только одно. Агент также может
+                сам проверить диалоги действием chats инструмента instagram.
+              </p>
+            </div>
             <div className="st-row" style={{ marginTop: 12 }}>
               <button
                 className="st-btn ghost"
@@ -422,6 +488,13 @@ export default function IgPanel({ onSummary }: { onSummary?: (text: string) => v
                 ) : null}
               </p>
             ) : null}
+          </section>
+
+          <section className="st-card" data-ig="comments-card">
+            <div className="st-row-between">
+              <span className="st-label">Комментарии</span>
+            </div>
+            <IgComments recent={prof?.recent ?? []} />
           </section>
 
           <section className="st-card" data-ig="messages">

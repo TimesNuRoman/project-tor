@@ -45,6 +45,7 @@ export async function onRequestGet({ request, env }) {
       link: c.link || null,
       last: m
         ? {
+            id: m.id ? String(m.id) : null,
             from_me: String(m?.from?.id || '') === selfId || Boolean(r.ig.username && m?.from?.username === r.ig.username),
             text: m.message || '',
             has_attachment: Boolean(m.attachments && m.attachments.data && m.attachments.data.length),

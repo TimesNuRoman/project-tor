@@ -17,22 +17,36 @@ import {
   igStatus,
   igTokenLeft
 } from './igMeta';
-import { IG_NEED_MESSAGES, IG_SEND_WINDOW, igChats, igMessages, igMessagesScopeUrl, igSend } from './igMessages';
+import {
+  IG_NEED_COMMENTS,
+  IG_NEED_MESSAGES,
+  IG_SEND_WINDOW,
+  igChats,
+  igCommentReply,
+  igComments,
+  igMessages,
+  igMessagesScopeUrl,
+  igSend
+} from './igMessages';
 
 export const INSTAGRAM_TOOL_SCHEMA: ToolSchema = {
   name: 'instagram',
   description:
     'Instagram владельца (его аккаунт, вход Интеграции → Instagram): профиль, последние публикации, публикация поста. ' +
-    'action: status|profile|feed|publish|refresh|disconnect|chats|messages|send. ' +
+    'action: status|profile|feed|publish|refresh|disconnect|chats|messages|send|comments|reply_comment. ' +
     'profile — профиль и последние публикации; publish — caption + imageUrl (или carousel — список ссылок до 10); ' +
     'Instagram принимает только картинки по публичной ссылке (JPG/PNG), подпись до 2200 символов. ' +
     'chats — список диалогов (переписка); messages — переписка с одним человеком (chat или username); ' +
-    'send — ответ в переписку (to или username + text). ' +
+    'send — ответ в переписку (to или username + text); ' +
+    'comments — комментарии к публикации (media — id публикации из profile/feed; без media — к последней); ' +
+    'reply_comment — ответить на комментарий от имени аккаунта (comment — id комментария из comments, text — текст). ' +
     'Не подключён — сказать пользователю открыть Интеграции → Instagram и войти через Facebook.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | profile | feed | publish | chats | messages | send | refresh | disconnect' },
+      action: { type: 'string', description: 'status | profile | feed | publish | chats | messages | send | comments | reply_comment | refresh | disconnect' },
+      media: { type: 'string', description: 'Id публикации Instagram из profile/feed (comments; без него — последняя публикация)' },
+      comment: { type: 'string', description: 'Id комментария из action comments (reply_comment)' },
       chat: { type: 'string', description: 'Id диалога из chats (messages)' },
       username: { type: 'string', description: 'Ник собеседника без @ (messages, send)' },
       limit: { type: 'number', description: 'Сколько диалогов или сообщений вернуть (до 50)' },
@@ -137,6 +151,35 @@ function fmtMessages(r: Awaited<ReturnType<typeof igMessages>>): string {
   return lines.join(String.fromCharCode(10));
 }
 
+function fmtComments(r: Awaited<ReturnType<typeof igComments>>): string {
+  if (!r.connected) return IG_NEED_SETUP;
+  if (r.need_permission) return IG_NEED_COMMENTS;
+  if (!r.ok) return 'Instagram: ' + (r.error || 'не удалось прочитать комментарии');
+  const lines: string[] = [];
+  const m = r.media;
+  lines.push(
+    'Комментарии к публикации Instagram' +
+      (m && m.id ? ' (id ' + m.id + ')' : '') +
+      (m && m.caption ? ': «' + tr(m.caption, 120) + '»' : '') +
+      ' — ' + r.comments.length
+  );
+  for (const c of r.comments) {
+    const when = c.at ? new Date(c.at).toLocaleString('ru-RU') + ' · ' : '';
+    lines.push(
+      '- id ' + c.id + ' · ' + when + '@' + (c.username || '—') +
+        (c.likes ? ' · ♥ ' + c.likes : '') + ': ' + tr(c.text || '(без текста)', 300)
+    );
+    for (const rep of c.replies) {
+      lines.push(
+        '    ↳ ответ' + (rep.username ? ' @' + rep.username : '') +
+          (rep.at ? ' · ' + new Date(rep.at).toLocaleString('ru-RU') : '') + ': ' + tr(rep.text, 200)
+      );
+    }
+  }
+  if (!r.comments.length) lines.push('Комментариев нет.');
+  return lines.join(String.fromCharCode(10));
+}
+
 function findRecipient(list: Awaited<ReturnType<typeof igChats>>, input: Record<string, unknown>): { id: string; nick: string } | null {
   const wanted = String(input.username ?? input.user ?? input.to ?? '').replace(/^@/, '').trim().toLowerCase();
   const byId = String(input.to ?? input.user_id ?? '').trim();
@@ -214,6 +257,23 @@ export async function runInstagramAction(input: Record<string, unknown>): Promis
       }
       return { summary: 'Instagram: сообщение отправлено' + (nick ? ' — ' + nick : '') + (r.message_id ? ' (id ' + r.message_id + ')' : '') };
     }
+    if (action === 'comments' || action === 'post_comments' || action === 'read_comments') {
+      const media = String(input.media ?? input.post ?? input.mediaId ?? '').trim();
+      const limit = Number(input.limit ?? 25) || 25;
+      return { summary: cap(fmtComments(await igComments(media, limit))) };
+    }
+    if (action === 'reply_comment' || action === 'comment_reply' || action === 'answer_comment' || action === 'comment') {
+      const comment = String(input.comment ?? input.commentId ?? input.id ?? '').trim();
+      const text = String(input.text ?? input.message ?? '').trim();
+      if (!comment) return { summary: 'Instagram: укажи comment — id комментария из action comments.' };
+      if (!text) return { summary: 'Instagram: нужен text — что ответить на комментарий.' };
+      const r = await igCommentReply(comment, text);
+      if (!r.ok) {
+        if (r.need_permission) return { summary: IG_NEED_COMMENTS };
+        return { summary: 'Instagram: ' + (r.error || 'ответ на комментарий не отправлен') };
+      }
+      return { summary: 'Instagram: ответ на комментарий отправлен' + (r.id ? ' (id ' + r.id + ')' : '') };
+    }
     if (action === 'refresh') {
       const r = await igRefresh();
       if (!r.ok) return { summary: 'Instagram: ' + (r.error || 'не удалось продлить доступ') };
@@ -224,7 +284,7 @@ export async function runInstagramAction(input: Record<string, unknown>): Promis
       if (!r.ok) return { summary: 'Instagram: ' + (r.error || 'не удалось отключить') };
       return { summary: r.note || 'Instagram отключён — токен Meta удалён.' };
     }
-    return { summary: 'Instagram: неизвестное действие «' + action + '». Доступны: status, profile, feed, publish, chats, messages, send, refresh, disconnect.' };
+    return { summary: 'Instagram: неизвестное действие «' + action + '». Доступны: status, profile, feed, publish, chats, messages, send, comments, reply_comment, refresh, disconnect.' };
   } catch (e) {
     const msg = String((e as Error)?.message || e || '');
     if (/не отвечает|настраивается только на нём/i.test(msg)) {
