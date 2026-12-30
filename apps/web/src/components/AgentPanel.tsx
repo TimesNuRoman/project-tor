@@ -10,7 +10,6 @@ import {
   isBridgeModel,
   bridgeProvider,
   formatCostUsd,
-  type Note,
   type PanelOp,
   type SceneNode,
   type Document as PanelDocument
@@ -342,11 +341,8 @@ export default function AgentPanel({
 
   const chats = useChats((s) => s.chats);
   const activeId = useChats((s) => s.activeId);
-  const setActiveId = useChats((s) => s.setActive);
-  const newChatInStore = useChats((s) => s.newChat);
   const patchChat = useChats((s) => s.patchActive);
   const setChatsList = useChats((s) => s.setChatsList);
-  const removeChat = useChats((s) => s.removeChat);
   const setChats = (updater: (list: Chat[]) => Chat[]) => {
     const list = typeof updater === 'function' ? updater(useChats.getState().chats) : updater;
     setChatsList(list);
@@ -395,20 +391,27 @@ export default function AgentPanel({
   const [rosterMap, setRosterMap] = useState<Record<string, Record<string, 'wait' | 'work' | 'done'>>>({});
   const roster = rosterMap[activeId] ?? {};
   const [codeOpen, setCodeOpen] = useState(false);
-  const [chatsOpen, setChatsOpen] = useState(false);
-  const [chatsAnchor, setChatsAnchor] = useState<DOMRect | null>(null);
-  const chatsTriggerRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (!chatsOpen) return;
-    const close = (e: PointerEvent) => {
-      const el = e.target as HTMLElement | null;
-      if (el && el.closest('.sheet-menu')) return;
-      setChatsOpen(false);
-    };
-    window.addEventListener('pointerdown', close);
-    return () => window.removeEventListener('pointerdown', close);
-  }, [chatsOpen]);
+  // В чате проекта один агент: его роль выбирается кнопкой справа в шапке.
+  const [agentRole, setAgentRole] = useState<string>(() => {
+    try {
+      const v = localStorage.getItem('panel.agentRole');
+      return PERSONAS.some((p) => p.name === v) ? (v as string) : PERSONAS[0].name;
+    } catch {
+      return PERSONAS[0].name;
+    }
+  });
+  const [agentsAnchor, setAgentsAnchor] = useState<DOMRect | null>(null);
+  const pickAgent = (name: string) => {
+    setAgentRole(name);
+    setAgentsAnchor(null);
+    try {
+      localStorage.setItem('panel.agentRole', name);
+    } catch {
+      /* приватный режим */
+    }
+  };
+  // Жест за полоску посередине шапки: вверх — развернуть, вниз — свернуть.
+  const railRef = useRef<{ y: number; id: number } | null>(null);
   const [error, setError] = useState('');
   const lastPromptRef = useRef('');
   /** id сообщения агента для текущего хода — ключ: chatId + agent */
@@ -520,12 +523,11 @@ export default function AgentPanel({
 
   const patchActive = (fn: (c: Chat) => Chat) => patchChat(fn);
 
-  const newChat = () => {
-    newChatInStore();
-  };
-
-  // Один основной агент: в режиме мультитаска он сам запускает сабагентов.
-  const activePersonas = useMemo(() => [PERSONAS[0]], []);
+  // Один основной агент выбранной роли: в режиме мультитаска он сам запускает сабагентов.
+  const activePersonas = useMemo(
+    () => [PERSONAS.find((p) => p.name === agentRole) ?? PERSONAS[0]],
+    [agentRole]
+  );
 
   // очередь показывается для активного чата
   useEffect(() => {
@@ -1484,9 +1486,6 @@ export default function AgentPanel({
     }
   };
 
-  const notesAll: Note[] = doc.notes ?? [];
-  const openNotesCount = notesAll.filter((n) => !n.done).length;
-
   const composer = (compact = false) => (
     <div className={'composer' + (compact ? ' compact' : '')}>
       {activePersonas.length > 1 ? (
@@ -1909,12 +1908,16 @@ export default function AgentPanel({
       const el = e.target as HTMLElement | null;
       if (
         el &&
-        (el.closest('[data-pick]') || el.closest('.context-pop') || el.closest('.pick-menu'))
+        (el.closest('[data-pick]') ||
+          el.closest('.context-pop') ||
+          el.closest('.pick-menu') ||
+          el.closest('.agent-menu'))
       ) {
         return;
       }
       setMenu(null);
       setCtxAnchor(null);
+      setAgentsAnchor(null);
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -1923,6 +1926,7 @@ export default function AgentPanel({
         return;
       }
       setMenu(null);
+      setAgentsAnchor(null);
     };
     window.addEventListener('pointerdown', close);
     window.addEventListener('keydown', onKey);
@@ -1930,7 +1934,7 @@ export default function AgentPanel({
       window.removeEventListener('pointerdown', close);
       window.removeEventListener('keydown', onKey);
     };
-  }, [menu]);
+  }, [menu, agentsAnchor]);
 
   const pickMenu = menu
     ? createPortal(
@@ -2073,138 +2077,121 @@ export default function AgentPanel({
 
   const tabStrip = (
     <div className="chat-tabs" onPointerDown={onResizeStart}>
-      <span className="grip" />
-      <button
-        ref={chatsTriggerRef}
-        className={'chat-tab chat-tab-trigger' + (chatsOpen ? ' active' : '')}
-        onClick={(e) => {
+      <span className="chat-tabs-lead" aria-hidden="true" />
+      <div
+        className="chat-rail"
+        data-rail="chat"
+        role="button"
+        tabIndex={0}
+        aria-label={mode === 'compact' ? 'Развернуть чат' : 'Свернуть чат'}
+        title="Потяни вверх — развернуть, вниз — свернуть"
+        onPointerDown={(e) => {
           e.stopPropagation();
-          setChatsAnchor(chatsTriggerRef.current?.getBoundingClientRect() ?? null);
-          setChatsOpen((v) => !v);
+          e.preventDefault();
+          e.currentTarget.setPointerCapture(e.pointerId);
+          railRef.current = { y: e.clientY, id: e.pointerId };
         }}
-        title="Список чатов"
-      >
-        <Icon name="chat" size={14} />
-        {chats.length}
-        <Icon name="chevronDown" size={14} />
-      </button>
-      <button className="ghost-btn" onClick={newChat} title="Новый чат">
-        + New
-      </button>
-      <button
-        className="icon-btn notes-open-full"
-        title="Заметки агентов"
-        aria-label="Заметки — открыть на весь экран"
-        onClick={(e) => {
-          e.stopPropagation();
-          location.hash = '#/app/notes';
+        onPointerUp={(e) => {
+          const g = railRef.current;
+          railRef.current = null;
+          if (!g || g.id !== e.pointerId) return;
+          const dy = e.clientY - g.y;
+          if (dy <= -22) {
+            if (mode === 'compact') onExpand();
+          } else if (dy >= 22) {
+            if (mode === 'full') onToggleMode();
+            else onCollapse();
+          } else if (Math.abs(dy) < 10) {
+            if (mode === 'compact') onExpand();
+            else onToggleMode();
+          }
+        }}
+        onPointerCancel={() => {
+          railRef.current = null;
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          if (mode === 'compact') onExpand();
+          else onToggleMode();
         }}
       >
-        <Icon name="file" size={18} />
-        {(openNotesCount || notesAll.length) > 0 ? <span className="badge">{openNotesCount || notesAll.length}</span> : null}
-      </button>
-      {chatsOpen
+        <span className="chat-rail-bar" />
+      </div>
+      <div className="chat-tabs-right">
+        {busy ? (
+          <>
+            <button
+              className={'icon-btn' + (paused ? ' active' : '')}
+              title={paused ? 'Продолжить' : 'Пауза'}
+              onClick={(e) => {
+                e.stopPropagation();
+                pausedRef.current[activeId] = !pausedRef.current[activeId];
+                setPausedMap((m) => ({ ...m, [activeId]: !!pausedRef.current[activeId] }));
+              }}
+            >
+              <Icon name={paused ? 'play' : 'pause'} size={18} />
+            </button>
+            <button
+              className="icon-btn"
+              title="Остановить"
+              onClick={(e) => {
+                e.stopPropagation();
+                stopRef.current[activeId] = true;
+                pausedRef.current[activeId] = false;
+                setPausedMap((m) => ({ ...m, [activeId]: false }));
+                abortRun(activeId);
+                setNote('Останавливаю…');
+              }}
+            >
+              <Icon name="stop" size={18} />
+            </button>
+          </>
+        ) : null}
+        <button
+          className="icon-btn agent-pick-btn"
+          data-pick="agents"
+          title={'Агент: ' + agentRole + ' — выбрать другого'}
+          aria-label="Выбор агентов"
+          onClick={(e) => {
+            e.stopPropagation();
+            const r = e.currentTarget.getBoundingClientRect();
+            setAgentsAnchor(agentsAnchor ? null : r);
+          }}
+        >
+          <Icon name="agents" size={18} />
+          <span className="agent-pick-name">{agentRole}</span>
+          <Icon name="chevronDown" size={13} />
+        </button>
+      </div>
+      {agentsAnchor
         ? createPortal(
             <div
-              className="sheet-menu chat-menu"
+              className="sheet-menu agent-menu"
               style={{
                 position: 'fixed',
-                top: Math.min((chatsAnchor?.bottom ?? 12) + 6, window.innerHeight - 340),
-                left: Math.max(8, Math.min(chatsAnchor?.left ?? 12, window.innerWidth - 260))
+                top: Math.min(agentsAnchor.bottom + 6, window.innerHeight - 320),
+                left: Math.max(8, Math.min(agentsAnchor.left, window.innerWidth - 250))
               }}
               onPointerDown={(e) => e.stopPropagation()}
             >
-              <div className="sheet-menu-title">Чаты</div>
-              {chats.map((c) => (
+              <div className="sheet-menu-title">Агенты</div>
+              {PERSONAS.map((p) => (
                 <div
-                  key={c.id}
-                  className={'sheet-menu-item' + (c.id === activeId ? ' active' : '')}
-                  onClick={() => {
-                    setActiveId(c.id);
-                    setChatsOpen(false);
-                  }}
+                  key={p.name}
+                  className={'sheet-menu-item' + (p.name === agentRole ? ' active' : '')}
+                  title={p.brief}
+                  onClick={() => pickAgent(p.name)}
                 >
-                  <span className="tab-dot" style={{ background: c.color }} />
-                  <span className="sheet-menu-name">{c.title}</span>
-                  <span className="sheet-menu-count">{c.messages.length}</span>
-                  {chats.length > 1 ? (
-                    <button
-                      className="sheet-menu-btn"
-                      title="Удалить чат"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        removeChat(c.id);
-                        setChatsOpen(false);
-                      }}
-                    >
-                      <Icon name="trash" size={14} />
-                    </button>
-                  ) : null}
+                  <span className="tab-dot" style={{ background: personaColor(p.name) }} />
+                  <span className="sheet-menu-name">{p.name}</span>
+                  {p.name === agentRole ? <Icon name="check" size={14} /> : null}
                 </div>
               ))}
-              <button
-                className="sheet-menu-add"
-                onClick={() => {
-                  newChat();
-                  setChatsOpen(false);
-                }}
-              >
-                <Icon name="plus" size={15} />
-                Новый чат
-              </button>
             </div>,
             document.body
           )
         : null}
-      <button
-        className="icon-btn chat-collapse"
-        title="Свернуть чат"
-        onClick={(e) => {
-          e.stopPropagation();
-          onCollapse();
-        }}
-      >
-        <Icon name="chevronDown" size={18} />
-      </button>
-      {busy ? (
-        <>
-          <button
-            className={'icon-btn' + (paused ? ' active' : '')}
-            title={paused ? 'Продолжить' : 'Пауза'}
-            onClick={(e) => {
-              e.stopPropagation();
-              pausedRef.current[activeId] = !pausedRef.current[activeId];
-              setPausedMap((m) => ({ ...m, [activeId]: !!pausedRef.current[activeId] }));
-            }}
-          >
-            <Icon name={paused ? 'play' : 'pause'} size={18} />
-          </button>
-          <button
-            className="icon-btn"
-            title="Остановить"
-            onClick={(e) => {
-              e.stopPropagation();
-              stopRef.current[activeId] = true;
-              pausedRef.current[activeId] = false;
-              setPausedMap((m) => ({ ...m, [activeId]: false }));
-              abortRun(activeId);
-              setNote('Останавливаю…');
-            }}
-          >
-            <Icon name="stop" size={18} />
-          </button>
-        </>
-      ) : null}
-      <button
-        className={'icon-btn chat-toggle' + (mode === 'full' ? ' active' : '')}
-        title={mode === 'compact' ? 'Развернуть переписку' : 'Свернуть в короткий вид'}
-        onClick={(e) => {
-          e.stopPropagation();
-          onToggleMode();
-        }}
-      >
-        <Icon name={mode === 'compact' ? 'expandPanel' : 'collapsePanel'} size={18} />
-      </button>
     </div>
   );
 

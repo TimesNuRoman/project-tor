@@ -1598,6 +1598,69 @@ body {
   border-color: var(--accent);
   color: var(--accent);
 }
+/* Шапка чата: полоска-жест по центру, выбор агента справа — в свёрнутом и развёрнутом виде */
+.chat-tabs {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px 6px;
+  border-bottom: none;
+  overflow: visible;
+}
+.chat-tabs-lead { display: block; }
+.chat-rail {
+  justify-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 16px;
+  border-radius: 999px;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.chat-rail:active { cursor: grabbing; }
+.chat-rail-bar {
+  width: 44px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--line);
+  transition: background 0.12s ease, width 0.12s ease;
+}
+.chat-rail:hover .chat-rail-bar,
+.chat-rail:focus-visible .chat-rail-bar,
+.chat-rail:active .chat-rail-bar {
+  background: var(--muted);
+  width: 54px;
+}
+.chat-tabs-right {
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.chat-tabs .agent-pick-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  width: auto;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 999px;
+}
+.agent-pick-name {
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.chat.compact .chat-tabs { padding-top: 6px; }
+.chat.compact .agent-pick-name { max-width: 92px; }
 @media (max-width: 760px) {
   .agent-float { border-radius: 20px; }
   /* Если компактный чат выше экрана — прокручивается сам, строка ввода остаётся доступна */
@@ -1894,7 +1957,9 @@ body {
   .chat.compact .compact-row,
   .chat.compact .compact-live-text,
   .chat.compact .chat-hint { display: none; }
-  .chat.compact .chat-tabs { padding: 6px 8px 0; justify-content: flex-end; }
+  .chat.compact .chat-tabs { padding: 6px 8px 2px; }
+  .chat-tabs .agent-pick-btn { padding: 0 7px; }
+  .agent-pick-name { display: none; }
   .chat.compact .composer { padding: 8px 10px; }
   .composer.compact .float-handle .grip { display: none; }
   .composer.compact .pick-agents { display: none; }

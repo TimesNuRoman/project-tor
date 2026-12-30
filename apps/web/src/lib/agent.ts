@@ -346,6 +346,7 @@ const LIVE_PAGE_HINT =
 /** Простой ответ без инструментов — для болтовни. */
 async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
   const last = opts.messages[opts.messages.length - 1];
+  const who = opts.personas?.[0]?.name ?? PERSONAS[0].name;
   const system = 'Ты помощник дизайнера в редакторе Project Tor.' + callHint(false);
   // Только свежая переписка (для контекста реплики) — без инструментов, доски и инструкций.
   const hist = opts.messages
@@ -355,7 +356,7 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
   const errors: string[] = [];
   const aborted = () => !!opts.signal?.aborted;
   const partial = (): AgentRunResult => ({
-    agents: [{ name: 'Дизайнер', text: '', steps: [] }],
+    agents: [{ name: who, text: '', steps: [] }],
     doc: opts.doc,
     fallback: null
   });
@@ -367,12 +368,12 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
         [{ role: 'system', content: system }, ...hist],
         opts.model,
         [],
-        (d) => opts.onDelta?.('Дизайнер', d),
+        (d) => opts.onDelta?.(who, d),
         undefined,
-        { signal: opts.signal, agent: 'Дизайнер' }
+        { signal: opts.signal, agent: who }
       );
       return {
-        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply.text), steps: [] }],
+        agents: [{ name: who, text: stripToolBlocks(reply.text), steps: [] }],
         doc: opts.doc,
         fallback: null
       };
@@ -389,12 +390,12 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
         [{ role: 'system', content: system }, ...hist],
         opts.model,
         [],
-        (d) => opts.onDelta?.('Дизайнер', d),
+        (d) => opts.onDelta?.(who, d),
         undefined,
-        { signal: opts.signal, agent: 'Дизайнер' }
+        { signal: opts.signal, agent: who }
       );
       return {
-        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply.text), steps: [] }],
+        agents: [{ name: who, text: stripToolBlocks(reply.text), steps: [] }],
         doc: opts.doc,
         fallback: null
       };
@@ -418,12 +419,12 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
         opts.model,
         providerKey,
         [],
-        (d) => opts.onDelta?.('Дизайнер', d),
-        (r) => opts.onReasoning?.('Дизайнер', r),
-        { signal: opts.signal, agent: 'Дизайнер' }
+        (d) => opts.onDelta?.(who, d),
+        (r) => opts.onReasoning?.(who, r),
+        { signal: opts.signal, agent: who }
       );
       return {
-        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply.text), steps: [] }],
+        agents: [{ name: who, text: stripToolBlocks(reply.text), steps: [] }],
         doc: opts.doc,
         fallback: null
       };
@@ -441,12 +442,12 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
         [{ role: 'system', content: system }, ...hist],
         modelNativeName(opts.model),
         providerKey,
-        (d) => opts.onDelta?.('Дизайнер', d),
-        (r) => opts.onReasoning?.('Дизайнер', r),
-        { signal: opts.signal, agent: 'Дизайнер' }
+        (d) => opts.onDelta?.(who, d),
+        (r) => opts.onReasoning?.(who, r),
+        { signal: opts.signal, agent: who }
       );
       return {
-        agents: [{ name: 'Дизайнер', text: stripToolBlocks(text), steps: [] }],
+        agents: [{ name: who, text: stripToolBlocks(text), steps: [] }],
         doc: opts.doc,
         fallback: null
       };
@@ -463,12 +464,12 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
         [{ role: 'system', content: system }, ...hist],
         modelNativeName(opts.model),
         providerKey,
-        (d) => opts.onDelta?.('Дизайнер', d),
-        (r) => opts.onReasoning?.('Дизайнер', r),
-        { signal: opts.signal, agent: 'Дизайнер' }
+        (d) => opts.onDelta?.(who, d),
+        (r) => opts.onReasoning?.(who, r),
+        { signal: opts.signal, agent: who }
       );
       return {
-        agents: [{ name: 'Дизайнер', text: stripToolBlocks(reply), steps: [] }],
+        agents: [{ name: who, text: stripToolBlocks(reply), steps: [] }],
         doc: opts.doc,
         fallback: null
       };
@@ -483,11 +484,11 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
     const text = await api.directPollinationsChat(
       [{ role: 'system', content: system }, ...hist],
       'pollinations/openai-fast',
-      (d) => opts.onDelta?.('Дизайнер', d),
-      { signal: opts.signal, agent: 'Дизайнер' }
+      (d) => opts.onDelta?.(who, d),
+      { signal: opts.signal, agent: who }
     );
     return {
-      agents: [{ name: 'Дизайнер', text: stripToolBlocks(text), steps: [] }],
+      agents: [{ name: who, text: stripToolBlocks(text), steps: [] }],
       doc: opts.doc,
       fallback: null
     };
@@ -3475,9 +3476,9 @@ export async function runAgent(opts0: AgentRunOptions): Promise<AgentRunResult> 
     windowTokens: opts0.windowTokens ?? (multitask ? MAIN_CONTEXT_TOKENS : CONTEXT_WINDOW_TOKENS),
     forkDepth: opts0.forkDepth ?? 0,
     forkState: opts0.forkState ?? newBranchState(),
-    personas: [PERSONAS[0]]
+    personas: opts0.personas?.length ? opts0.personas : [PERSONAS[0]]
   };
-  const personas = [PERSONAS[0]];
+  const personas = opts.personas?.length ? opts.personas : [PERSONAS[0]];
   const agents: { name: string; text: string; steps: AgentStep[] }[] = [];
   let doc = opts.doc;
   let fallback: string | null = null;

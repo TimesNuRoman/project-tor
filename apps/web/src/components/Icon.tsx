@@ -157,6 +157,14 @@ const P: Record<string, ReactNode> = {
       <path d="M4.8 20.4a7.2 7.2 0 0 1 14.4 0" stroke={ACCENT} />
     </>
   ),
+  agents: (
+    <>
+      <circle cx="9.2" cy="8.6" r="3.4" />
+      <path d="M2.8 20.4a6.4 6.4 0 0 1 12.8 0" />
+      <path d="M16 5.5a3.4 3.4 0 0 1 0 6.4" stroke={ACCENT} />
+      <path d="M17.8 20.4a6.4 6.4 0 0 0-2.3-4.7" stroke={ACCENT} />
+    </>
+  ),
   bell: (
     <>
       <path d="M6.6 16.2c1.1-1.3 1.3-2.9 1.3-6.5a4.1 4.1 0 0 1 8.2 0c0 3.6.2 5.2 1.3 6.5z" />
