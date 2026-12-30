@@ -12,6 +12,7 @@ import {
   type IgAccount,
   type IgProfile
 } from '../lib/igMeta';
+import IgMessages from './IgMessages';
 
 type Note = { ok: boolean; text: string } | null;
 
@@ -259,7 +260,7 @@ export default function IgPanel({ onSummary }: { onSummary?: (text: string) => v
             </p>
             <p className="st-note" style={{ marginTop: 6 }}>
               Агент и мини-чат умеют: смотреть профиль и последние публикации, публиковать посты с картинкой или
-              каруселью по ссылке, продлевать доступ. Токен хранится на сервере сайта и не попадает в запросы к ИИ.
+              каруселью по ссылке, читать переписку и отвечать в личные сообщения, продлевать доступ. Токен хранится на сервере сайта и не попадает в запросы к ИИ.
             </p>
             <div className="st-row" style={{ marginTop: 12 }}>
               <button
@@ -421,6 +422,13 @@ export default function IgPanel({ onSummary }: { onSummary?: (text: string) => v
                 ) : null}
               </p>
             ) : null}
+          </section>
+
+          <section className="st-card" data-ig="messages">
+            <div className="st-row-between">
+              <span className="st-label">Сообщения</span>
+            </div>
+            <IgMessages />
           </section>
 
           <section className="st-card" data-ig="recent">

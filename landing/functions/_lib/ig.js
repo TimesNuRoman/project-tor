@@ -49,7 +49,7 @@ export async function resolveIg(env) {
   }
   const t = encodeURIComponent(rec.access_token);
   const pages = await g(
-    `${IG_GRAPH}/me/accounts?fields=id,name,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}&access_token=${t}`
+    `${IG_GRAPH}/me/accounts?fields=id,name,access_token,instagram_business_account{id,username,name,profile_picture_url,followers_count,media_count}&access_token=${t}`
   );
   if (pages.error) {
     return { connected: false, rec, error: pages.error.message || 'не удалось прочитать страницы' };
@@ -65,7 +65,7 @@ export async function resolveIg(env) {
       error: 'К Странице не привязан Instagram-аккаунт.',
     };
   }
-  return { connected: true, rec, page: { id: page.id, name: page.name }, ig: page.instagram_business_account };
+  return { connected: true, rec, page: { id: page.id, name: page.name }, pageToken: page.access_token || rec.access_token || null, ig: page.instagram_business_account };
 }
 
 // Публичное представление (без токена) — формат как у аккаунтов Threads.

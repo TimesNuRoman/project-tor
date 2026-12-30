@@ -81,6 +81,7 @@ import { registerPlanner } from './planner.js';
 import { registerDrive } from './drive.js';
 import { registerThreadsMeta } from './threadsMeta.js';
 import { registerIgMeta } from './igMeta.js';
+import { registerIgMessages } from './igMessages.js';
 
 const PORT = Number(process.env.PORT ?? 8787);
 const HOST = process.env.HOST ?? '0.0.0.0';
@@ -1704,6 +1705,7 @@ registerPlanner(app, requireLocal);
 registerDrive(app, requireLocal);
 registerThreadsMeta(app, requireLocal);
 registerIgMeta(app, requireLocal);
+  registerIgMessages(app, requireLocal);
 registerForum(app, db);
 registerWorkspace(app);
 app.addHook('onClose', async () => stopAllWorkspaceProcs());
