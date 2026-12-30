@@ -564,6 +564,8 @@ const MINI_AGENT_TOOLS = new Set([
 
 export interface MiniAgentHooks {
   onDelta?: (text: string) => void;
+  /** Поток размышлений модели (thinking) до/во время ответа. */
+  onReasoning?: (text: string) => void;
   onStep?: (step: AgentStep) => void;
   /** Короткая фраза агента перед вызовом инструмента — озвучиваем её между шагами. */
   onTurnText?: (text: string) => void;
@@ -674,6 +676,7 @@ export async function miniAgentReply(
     systemOverride: systemText,
     schemasOverride: schemas,
     onDelta: (_agent, text) => hooks.onDelta?.(text),
+    onReasoning: (_agent, text) => hooks.onReasoning?.(text),
     onTool: (_agent, step) => hooks.onStep?.(step),
     onTurnText: (_agent, text) => hooks.onTurnText?.(text),
     onNotice: (_agent, text) => hooks.onNotice?.(text),
