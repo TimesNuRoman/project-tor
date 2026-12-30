@@ -1,8 +1,8 @@
 // GET /api/ig/comments — комментарии к публикации Instagram (по умолчанию к последней).
 // ?media=<id публикации>  &limit=25 (1..50)
 // Чтение идёт с правом instagram_basic (+ pages_read_engagement), ответ — с instagram_manage_comments.
-import { json } from '../../_lib/meta.js';
-import { IG_GRAPH, g, resolveIg } from '../../_lib/ig.js';
+import { json } from '../../../_lib/meta.js';
+import { IG_GRAPH, g, resolveIg } from '../../../_lib/ig.js';
 
 const COMMENT_FIELDS =
   'id,text,timestamp,username,like_count,replies.limit(5){id,text,timestamp,username}';
