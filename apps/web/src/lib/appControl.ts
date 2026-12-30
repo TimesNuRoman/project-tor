@@ -20,6 +20,7 @@ import {
 } from './persist';
 import { collectProjectRefs, runProjectAction } from './projectTool';
 import { dropChatScope, syncChatScope } from './chat';
+import { runToolOnDoc } from './agent';
 
 const SCREENS: Record<string, { label: string; hash: string }> = {
   home: { label: 'Главная', hash: '#/' },
@@ -435,6 +436,67 @@ async function projectsCommand(cmd: Record<string, unknown>): Promise<AppCommand
   };
 }
 
+// ── Редактор открытого проекта: чтение и правки через инструменты ядра ─────
+
+/** Инструменты редактора/доски, которые можно вызывать из мини-чата через app action=editor. */
+const EDITOR_TOOLS = new Set([
+  'read_canvas', 'list_nodes', 'get_node', 'list_sheets', 'switch_sheet', 'add_sheet', 'list_layers',
+  'create_layer', 'assign_layer', 'set_layer', 'set_background',
+  'add_frame', 'add_text', 'add_rect', 'add_ellipse', 'add_line', 'add_path', 'add_polygon', 'add_star',
+  'add_nodes', 'add_slide', 'add_image', 'add_strokes', 'update_node', 'update_nodes', 'delete_node',
+  'delete_nodes', 'move_node', 'move_nodes', 'duplicate_nodes', 'duplicate', 'rename_node', 'group',
+  'ungroup', 'reorder', 'bring_to_front', 'send_to_back', 'align', 'distribute', 'arrange', 'apply_ops',
+  'set_layout', 'select_nodes', 'move_to_sheet', 'list_notes', 'write_note',
+  'code', 'html', 'css', 'part', 'canvas', 'zoom', 'fit', 'set_shadow', 'set_blur', 'set_gradient',
+  'set_blend', 'set_spacing'
+]);
+
+async function editorCommand(cmd: Record<string, unknown>): Promise<AppCommandResult> {
+  const toolName = norm(String(cmd.tool ?? ''));
+  const op = norm(String(cmd.op ?? cmd.operation ?? ''));
+  const st = useEditor.getState();
+  const doc = st.doc;
+  if (!toolName && (op === '' || op === 'state' || op === 'info' || op === 'look')) {
+    const res = await runToolOnDoc(doc, 'read_canvas', {});
+    return { ok: true, summary: res.summary };
+  }
+  if (!toolName) {
+    return {
+      ok: false,
+      summary:
+        'Укажи tool — инструмент редактора (read_canvas, list_nodes, list_sheets, add_text, add_rect, add_frame, update_node, delete_node, apply_ops, code и т. д.), либо op=state.'
+    };
+  }
+  if (!EDITOR_TOOLS.has(toolName)) {
+    return {
+      ok: false,
+      summary:
+        'Инструмент «' + toolName + '» через редактор недоступен. Доступно: read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски.'
+    };
+  }
+  let args: Record<string, unknown> = {};
+  if (cmd.args && typeof cmd.args === 'object' && !Array.isArray(cmd.args)) {
+    args = { ...(cmd.args as Record<string, unknown>) };
+  } else {
+    // Поля команды кроме служебных тоже считаем аргументами инструмента редактора.
+    for (const [k, v] of Object.entries(cmd)) {
+      if (k === 'action' || k === 'op' || k === 'operation' || k === 'tool' || k === 'args') continue;
+      args[k] = v;
+    }
+  }
+  const before = JSON.stringify(doc);
+  const res = await runToolOnDoc(doc, toolName, args);
+  const changed = JSON.stringify(res.doc) !== before;
+  if (changed) {
+    st.commit(res.doc, 'мини-чат: ' + toolName);
+    await sleep(140);
+  }
+  return {
+    ok: true,
+    summary: res.summary + (changed ? ' Правка внесена в открытый проект.' : '')
+  };
+}
+
 // ── Разбор команды ──────────────────────────────────────────────────────────
 
 export async function runAppCommand(cmd: Record<string, unknown>): Promise<AppCommandResult> {
@@ -478,9 +540,12 @@ export async function runAppCommand(cmd: Record<string, unknown>): Promise<AppCo
     if (action === 'projects' || action === 'project') {
       return await projectsCommand(cmd);
     }
+    if (action === 'editor' || action === 'canvas' || action === 'doc') {
+      return await editorCommand(cmd);
+    }
     return {
       ok: false,
-      summary: 'Не знаю действие «' + action + '». Доступно: screen, click, fill, nav, projects.'
+      summary: 'Не знаю действие «' + action + '». Доступно: screen, click, fill, nav, projects, editor.'
     };
   } catch (err) {
     return { ok: false, summary: 'Ошибка в приложении: ' + String((err as Error)?.message ?? err ?? 'неизвестно') };

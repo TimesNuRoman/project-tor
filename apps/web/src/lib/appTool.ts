@@ -18,12 +18,16 @@ export const APP_TOOL_SCHEMA: ToolSchema = {
     'action=fill — вписать value в поле: text (подпись или placeholder) или selector; ' +
     'action=nav — открыть раздел: target = home | projects | editor | settings | storage | forum | library | notes | brand | icons | dev; ' +
     'action=projects — проекты: op = list (query), current, get (id), open (id или название), create (title, copy), rename (id, title), duplicate (id), delete (id). ' +
+    'action=editor — редактор открытого проекта: op=state (что на доске) или tool=<инструмент редактора> с args (объект аргументов): read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски. ' +
+    'Чтобы дать задачу проекту: сначала projects op=open (id или название), затем editor tool=… с правками. ' +
     'Сначала при необходимости посмотри экран (screen), потом действуй.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'screen | click | fill | nav | projects' },
-      op: { type: 'string', description: 'projects: list|current|get|open|create|rename|duplicate|delete' },
+      action: { type: 'string', description: 'screen | click | fill | nav | projects | editor' },
+      op: { type: 'string', description: 'projects: list|current|get|open|create|rename|duplicate|delete; editor: state (по умолчанию)' },
+      tool: { type: 'string', description: 'editor: инструмент редактора (read_canvas, list_nodes, add_text, update_node, apply_ops, code…)' },
+      args: { type: 'object', description: 'editor: аргументы инструмента редактора (объект); можно передавать и отдельными полями' },
       text: { type: 'string', description: 'Подпись кнопки/ссылки (click) или поля (fill)' },
       selector: { type: 'string', description: 'CSS-селектор элемента вместо text' },
       index: { type: 'number', description: 'Какая по счёту из найденных (0 — первая)' },
@@ -42,6 +46,8 @@ export const APP_TOOL_SCHEMA: ToolSchema = {
 const FIELDS = [
   'action',
   'op',
+  'tool',
+  'args',
   'text',
   'selector',
   'index',
