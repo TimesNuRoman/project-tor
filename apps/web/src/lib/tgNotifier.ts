@@ -8,6 +8,7 @@
 import { telegramClaim, telegramInbox, type TgIncomingEvent } from './telegram';
 import { notifyUser } from './notify';
 import { miniAgentReply } from './agent';
+import { sendMiniBridge } from './miniBridge';
 import { useCloud } from './cloud';
 
 const CURSOR_KEY = 'panel.tg.cursor';
@@ -116,7 +117,14 @@ async function pumpAutoReplies(): Promise<void> {
   }
 }
 
+function incomingLabel(ev: TgIncomingEvent): string {
+  const who = ev.from || ev.chatTitle || 'Telegram';
+  const chat = ev.chatTitle && ev.chatTitle !== who ? ' (' + ev.chatTitle + ')' : '';
+  return 'Telegram · ' + who + chat + ': ' + messageText(ev);
+}
+
 function handleEvent(ev: TgIncomingEvent, notify: boolean, autoReply: boolean): void {
+  const auto = autoReply && ev.chatType === 'user' && !!ev.text && !!ev.text.trim();
   if (notify) {
     const body = (ev.from ? ev.from + ': ' : '') + messageText(ev);
     notifyUser({
@@ -126,10 +134,11 @@ function handleEvent(ev: TgIncomingEvent, notify: boolean, autoReply: boolean): 
       agent: 'Агент',
       tag: 'tg-' + ev.chatId,
       card: true,
-      replyPrompt: replyPromptFor(ev)
+      // При автоответе агент отвечает сам в мини-чате — кнопка «Ответить» не нужна.
+      ...(auto ? {} : { replyPrompt: replyPromptFor(ev) })
     });
   }
-  if (autoReply && ev.chatType === 'user' && ev.text && ev.text.trim()) {
+  if (auto) {
     // Два открытых окна (приложение в трее и браузер) получат одно входящее — отвечает
     // только то, которое первым застолбило сообщение на сервере.
     void (async () => {
@@ -140,7 +149,18 @@ function handleEvent(ev: TgIncomingEvent, notify: boolean, autoReply: boolean): 
         mine = false;
       }
       if (!mine) return;
-      autoQueue.push({ ev, prompt: autoPromptFor(ev) });
+      const prompt = autoPromptFor(ev);
+      // Сначала отдаём входящее в окно мини-чата: там оно появляется в ленте и агент
+      // сразу отвечает сам. Если мини-чат не открыт (браузер без вкладки #/mini) —
+      // отвечаем прямо из этого окна, чтобы сообщение не осталось без ответа.
+      let handed = false;
+      try {
+        handed = await sendMiniBridge({ kind: 'incoming', shown: incomingLabel(ev), prompt });
+      } catch {
+        handed = false;
+      }
+      if (handed) return;
+      autoQueue.push({ ev, prompt });
       void pumpAutoReplies();
     })();
   }

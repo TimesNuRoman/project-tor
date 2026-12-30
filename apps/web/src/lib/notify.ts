@@ -17,6 +17,8 @@ import {
   type VoiceShape
 } from './tts';
 import { DEFAULT_STT_MODEL, isSttModel, type SttModelId } from './stt';
+import { sendMiniBridge } from './miniBridge';
+import { showMiniChat } from './desktopApp';
 
 /**
  * Уведомления в вебе и «звонок» от агента: разрешение браузера, звук
@@ -418,7 +420,11 @@ export function answerNotify(): void {
     }
     if (replyPrompt) {
       window.setTimeout(() => {
+        // Ответ на входящее (Telegram) — всегда в мини-чат, даже если карточка открыта
+        // в основном окне: шлём запрос по мосту и показываем мини-чат.
         window.dispatchEvent(new CustomEvent('panel:agent-prefill', { detail: { text: replyPrompt } }));
+        void sendMiniBridge({ kind: 'prefill', text: replyPrompt }, { timeoutMs: 300 });
+        void showMiniChat();
       }, 90);
     }
   }, 60);

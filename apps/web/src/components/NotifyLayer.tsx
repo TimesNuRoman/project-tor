@@ -58,10 +58,12 @@ export default function NotifyLayer() {
         </button>
       </div>
       <div className="ntf-actions">
-        <button className="ntf-btn primary" data-notify="answer" onClick={answerNotify}>
-          <Icon name="chat" size={16} />
-          Ответить
-        </button>
+        {card.replyPrompt || calling ? (
+          <button className="ntf-btn primary" data-notify="answer" onClick={answerNotify}>
+            <Icon name="chat" size={16} />
+            {calling ? 'Ответить' : 'Ответить в мини-чате'}
+          </button>
+        ) : null}
         <button className="ntf-btn" data-notify="dismiss" onClick={dismiss}>
           Скрыть
         </button>

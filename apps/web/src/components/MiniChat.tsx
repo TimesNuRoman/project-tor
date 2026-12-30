@@ -10,6 +10,7 @@ import { WAKE_WORD, useWakeWord, type WakeMode } from '../lib/wakeWord';
 import { VoiceCall, useVoiceCall } from './VoiceCall';
 import { VoiceSheet } from './VoiceHex';
 import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
+import { registerMiniBridge } from '../lib/miniBridge';
 import type { BranchEvent } from '../lib/fork';
 import { peekTurnUsage, resetTurnUsage, startTurnUsage, takeTurnUsage, type TurnUsage } from '../lib/aiUsage';
 
@@ -257,6 +258,9 @@ export default function MiniChat() {
   busyRef.current = busy;
   /** Сообщения, написанные во время работы агента: уходят в модель на следующем шаге. */
   const pendingRef = useRef<{ qid: string; text: string }[]>([]);
+  /** Входящие из Telegram, присланные основным окном: показываем и отвечаем сразу. */
+  const incomingRef = useRef<{ shown: string; prompt: string }[]>([]);
+  const pumpIncomingRef = useRef<() => void>(() => {});
   // Живой расход токенов текущего ответа: обновляется после каждого запроса к модели.
   const liveUsage = busy ? peekTurnUsage() : null;
 
@@ -276,6 +280,21 @@ export default function MiniChat() {
     };
     window.addEventListener('panel:agent-prefill', onPrefill);
     return () => window.removeEventListener('panel:agent-prefill', onPrefill);
+  }, []);
+
+  // Входящие из Telegram, которые присылает основное окно по мосту, и подстановка
+  // текста по кнопке «Ответить» — тоже в мини-чат, а не в обычный чат.
+  useEffect(() => {
+    return registerMiniBridge((msg) => {
+      if (msg.kind === 'prefill') {
+        window.dispatchEvent(new CustomEvent('panel:agent-prefill', { detail: { text: msg.text } }));
+        return;
+      }
+      if (msg.kind === 'incoming') {
+        incomingRef.current.push({ shown: msg.shown, prompt: msg.prompt });
+        pumpIncomingRef.current();
+      }
+    });
   }, []);
 
   // ── Голосовой звонок ────────────────────────────────────────────────
@@ -386,12 +405,20 @@ export default function MiniChat() {
   };
 
   /** Отправить сообщение модели и дописать потоковый ответ. Возвращает текст ответа. */
-  const runReply = async (text: string, opts?: { queued?: boolean }): Promise<string> => {
+  const runReply = async (text: string, opts?: { queued?: boolean; display?: string; autoReply?: boolean }): Promise<string> => {
     if (busyRef.current || (!text && !opts?.queued)) return '';
     const now = Date.now();
     const started = Date.now();
-    const base = opts?.queued ? [...messagesRef.current] : [...messagesRef.current, { role: 'user' as const, text, at: now }];
-    const history = base.slice(-16).map((m) => ({ role: m.role, content: m.text }));
+    const base = opts?.queued
+      ? [...messagesRef.current]
+      : [...messagesRef.current, { role: 'user' as const, text: opts?.display ?? text, at: now }];
+    // Для модели у входящего из Telegram — полный запрос с инструкцией ответить в Telegram,
+    // а в ленте показывается короткая подпись «Telegram · Анна: текст».
+    const tail = base.slice(-16);
+    const history = tail.map((m, i) => ({
+      role: m.role,
+      content: text && !opts?.queued && i === tail.length - 1 ? text : m.text
+    }));
     applyMsgs([...base, { role: 'assistant', text: '', at: now + 1 }]);
     busyRef.current = true;
     setBusy(true);
@@ -435,6 +462,7 @@ export default function MiniChat() {
         multitask,
         branching,
         call: call.activeRef.current.active,
+        autoReply: opts?.autoReply === true,
         // Сообщения, которые пользователь написал во время работы, забираем перед следующим шагом.
         takeUserMessages: () => {
           const q = pendingRef.current;
@@ -605,12 +633,22 @@ export default function MiniChat() {
       applyMsgs(messagesRef.current.map((m) => (m.qid && ids.has(m.qid) ? { ...m, queued: false } : m)));
       void runReplyRef.current('', { queued: true });
     }
+    // Есть входящие из Telegram, которые пришли, пока агент работал, — отвечаем следом.
+    pumpIncomingRef.current();
     // Озвучиваем только итог: фразы между шагами уже сказаны по ходу работы.
     return finalText || (lastAssistant ? lastAssistant.text : '');
   };
   const runReplyRef = useRef(runReply);
   runReplyRef.current = runReply;
   callSendRef.current = runReply;
+  // Сообщение из Telegram: показать в ленте мини-чата и сразу ответить без пользователя.
+  pumpIncomingRef.current = () => {
+    if (busyRef.current) return;
+    const next = incomingRef.current.shift();
+    if (!next) return;
+    void showMiniChat();
+    void runReplyRef.current(next.prompt, { display: next.shown, autoReply: true });
+  };
 
   const send = async () => {
     const text = input.trim();
