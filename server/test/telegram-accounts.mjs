@@ -180,6 +180,43 @@ ok('autoReply выключается', st.autoReply === false, st);
 poll = await tg.pollTelegramInbox(999999, 0);
 ok('после перезапуска (курсор больше текущего) отдаёт то, что есть', poll.ok && poll.events.length > 0, poll);
 
+// 10. Telegram-боты: создание, подключение по токену и управление через Bot API
+a = await tg.runTelegramAction({ action: 'bot_create', name: 'Помощник', username: 'bad_name' });
+ok('bot_create не принимает username без окончания bot', a.ok === false && /оканчивается|заканчивается/i.test(String(a.error ?? '')), a);
+a = await tg.runTelegramAction({ action: 'bot_create', name: 'Помощник', username: 'script_helper_bot' });
+ok('bot_create создаёт бота через @BotFather и сохраняет', a.ok === true && a.bot?.username === 'script_helper_bot' && !JSON.stringify(a).includes('AAFakeBot_'), a);
+
+a = await tg.runTelegramAction({ action: 'bots' });
+ok('bots показывает подключённого бота без полного токена', a.ok === true && a.bots.some((b) => b.username === 'script_helper_bot') && /…/.test(String(a.bots[0]?.tokenHint ?? '')), a);
+
+a = await tg.runTelegramAction({ action: 'bot_add', token: '123:bad' });
+ok('bot_add отклоняет некорректный токен', a.ok === false && /не похож/i.test(String(a.error ?? '')), a);
+a = await tg.runTelegramAction({ action: 'bot_add', token: '123456789:FAKE_TOKEN_REMOVED' });
+ok('bot_add подключает готового бота по токену', a.ok === true && !!a.bot?.id && !JSON.stringify(a).includes('AAFakeSecondHelperBot'), a);
+
+a = await tg.runTelegramAction({ action: 'bot_set', bot: '@script_helper_bot', name: 'Бот-помощник', description: 'Отвечает на вопросы', shortDescription: 'Коротко о боте' });
+ok('bot_set меняет имя и описания', a.ok === true && Array.isArray(a.updated) && a.updated.length === 3, a);
+a = await tg.runTelegramAction({ action: 'bot_commands', bot: '@script_helper_bot', commands: 'start — Запуск бота\nhelp — Помощь' });
+ok('bot_commands задаёт команды', a.ok === true && a.updated === true && a.commands.length === 2 && a.commands[0].command === 'start', a);
+a = await tg.runTelegramAction({ action: 'bot_commands', bot: '@script_helper_bot' });
+ok('bot_commands показывает команды', a.ok === true && a.updated === false && a.commands.length === 2, a);
+a = await tg.runTelegramAction({ action: 'bot_webhook', bot: '@script_helper_bot', webhook: 'https://example.com/hook' });
+ok('bot_webhook устанавливает webhook', a.ok === true && a.webhook?.url === 'https://example.com/hook', a);
+a = await tg.runTelegramAction({ action: 'bot_webhook', bot: '@script_helper_bot', webhook: '-' });
+ok('bot_webhook удаляет webhook', a.ok === true && !a.webhook?.url && a.updated === true, a);
+a = await tg.runTelegramAction({ action: 'bot_send', bot: '@script_helper_bot', chat: '1', text: 'Привет от бота' });
+ok('bot_send отправляет сообщение от имени бота', a.ok === true && a.message?.id > 0 && a.message.text === 'Привет от бота', a);
+a = await tg.runTelegramAction({ action: 'bot_info', bot: '@script_helper_bot' });
+ok('bot_info отдаёт профиль, команды и webhook', a.ok === true && a.profile?.name === 'Бот-помощник' && a.commands.length === 2 && a.webhook?.url === '', a);
+a = await tg.runTelegramAction({ action: 'bot_updates', bot: '@script_helper_bot' });
+ok('bot_updates возвращает обновления', a.ok === true && Array.isArray(a.updates), a);
+a = await tg.runTelegramAction({ action: 'bot_commands', bot: '@script_helper_bot', clear: true });
+ok('bot_commands очищает команды', a.ok === true && a.commands.length === 0 && a.updated === true, a);
+a = await tg.runTelegramAction({ action: 'bot_remove', bot: '@script_helper_bot' });
+ok('bot_remove отключает бота', a.ok === true && a.removed?.username === 'script_helper_bot', a);
+a = await tg.runTelegramAction({ action: 'bot_info', bot: '@script_helper_bot' });
+ok('после удаления бот не находится', a.ok === false && /не найден/i.test(String(a.error ?? '')), a);
+
 console.log(results.join('\n'));
 const bad = results.filter((x) => x.startsWith('✗')).length;
 console.log('\n' + (bad ? 'ПРОВАЛЕНО: ' + bad : 'ВСЕ ПРОВЕРКИ ПРОШЛИ') + ' (' + results.length + ')');

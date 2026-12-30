@@ -9,22 +9,27 @@
  */
 import type { ToolSchema } from '@panel/core';
 import { TG_NEED_SETUP, telegramRun, telegramStatus, type TelegramStatus, type TgAccountView } from './telegram';
+import { getNotifyPrefs } from './notify';
 
 export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   name: 'telegram',
   description:
     'Telegram пользователя (его аккаунт, вход Интеграции → Телеграм): чаты и сообщения от его имени. ' +
     'О новых входящих приложение показывает уведомление; action inbox — недавние входящие, send — ответить (replyTo). ' +
-    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|send_voice|forward|delete|mark_read|download. ' +
+    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|send_voice|forward|delete|mark_read|download|bots|bot_create|bot_add|bot_info|bot_set|bot_commands|bot_webhook|bot_send|bot_updates|bot_remove. ' +
     'Аккаунтов может быть несколько: без account — основной, с account — указанный (подпись, id, @username, телефон), ' +
     'accounts — список всех подключённых. ' +
     'chat — имя, @username, id, t.me/…; chats — filter all|unread|archive, query; read — offsetId, topic; ' +
-    'search — query, chat; send — text, replyTo; send_voice — text (озвучить и отправить голосовым, можно replyTo, voice — голос); forward — from, to, ids; delete — ids; download — id. ' +
+    'search — query, chat; send — text, replyTo; send_voice — text (озвучить и отправить голосовым; голос и скорость берутся из настроек мини-чата, можно указать voice, speed, replyTo); forward — from, to, ids; delete — ids; download — id. ' +
+    'Боты: bots — список подключённых; bot_create — создать нового бота через @BotFather (name — имя, username — @username, заканчивается на bot; account — с какого аккаунта писать @BotFather); ' +
+    'bot_add — подключить готового бота по токену (token); bot_remove — отключить (bot); bot_info — профиль, команды и webhook (bot); ' +
+    'bot_set — изменить имя/описание (name, description, shortDescription); bot_commands — показать или задать команды (commands — строки «start — Запуск бота», clear:true — удалить); ' +
+    'bot_webhook — показать или задать webhook (webhook — https-адрес, "-" или clear:true — удалить); bot_send — отправить сообщение от имени бота (chat — id/@username, text); bot_updates — последние обновления бота (getUpdates). ' +
     'Не подключён — войти на my.telegram.org.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | send_voice | forward | delete | mark_read | download' },
+      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | send_voice | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' },
       account: { type: 'string', description: 'Аккаунт: подпись, id, @username или телефон. Пусто — основной' },
       chat: { type: 'string', description: 'Чат: имя, @username, id или ссылка t.me/…' },
       to: { type: 'string', description: 'Чат-получатель для forward' },
@@ -38,8 +43,17 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
       id: { type: 'number', description: 'Id сообщения (download, delete)' },
       text: { type: 'string', description: 'Текст сообщения для send или озвучки для send_voice' },
       replyTo: { type: 'number', description: 'Id сообщения, на которое отвечаем (send, send_voice)' },
-      voice: { type: 'string', description: 'Голос для send_voice: имя/id голоса (пусто — установленный по умолчанию)' },
-      speed: { type: 'number', description: 'Скорость речи для send_voice: 0.6–1.6 (по умолчанию 1)' }
+      voice: { type: 'string', description: 'Голос для send_voice: имя/id голоса (пусто — выбранный в мини-чате)' },
+      speed: { type: 'number', description: 'Скорость речи для send_voice: 0.6–1.6 (пусто — выбранная в мини-чате)' },
+      bot: { type: 'string', description: 'Бот для действий управления: id, @username или имя' },
+      token: { type: 'string', description: 'Токен бота от @BotFather (bot_add)' },
+      username: { type: 'string', description: 'Username нового бота для bot_create (латиница, заканчивается на bot)' },
+      name: { type: 'string', description: 'Имя бота (bot_create, bot_set)' },
+      description: { type: 'string', description: 'Описание бота для bot_set (что умеет, до 512 символов)' },
+      shortDescription: { type: 'string', description: 'Короткое описание бота для bot_set (до 120 символов)' },
+      commands: { type: 'string', description: 'Команды бота для bot_commands: по одной в строке, например «start — Запуск бота»' },
+      webhook: { type: 'string', description: 'URL webhook для bot_webhook (https://…); "-" — удалить; пусто — показать' },
+      clear: { type: 'boolean', description: 'Очистить команды (bot_commands) или удалить webhook (bot_webhook)' }
     },
     required: ['action']
   }
@@ -271,6 +285,97 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
         'Файл можно открыть или обработать инструментами компьютера.'
     };
   }
+  const botObj = (r.bot ?? {}) as Record<string, unknown>;
+  const botTag = (b: Record<string, unknown>) =>
+    (b.username ? '@' + String(b.username) : String(b.id ?? '?')) +
+    (b.name ? ' — ' + String(b.name) : '') +
+    (b.id ? ' (id ' + String(b.id) + ')' : '');
+  if (action === 'bots' || action === 'bot_list' || action === 'list_bots') {
+    const list = Array.isArray(r.bots) ? (r.bots as Record<string, unknown>[]) : [];
+    if (!list.length) {
+      return { summary: 'Telegram-боты: пока ни одного. Создай нового через @BotFather (bot_create: name, username) или подключи готового по токену (bot_add: token).' };
+    }
+    return {
+      summary: cap(
+        'Telegram-боты (' + list.length + '):\n' +
+          list.map((b, i) => i + 1 + '. ' + botTag(b) + (b.tokenHint ? ' · токен ' + String(b.tokenHint) : '')).join('\n') +
+          '\nУправление — полем bot (id или @username): bot_info, bot_set, bot_commands, bot_webhook, bot_send, bot_updates, bot_remove.'
+      )
+    };
+  }
+  if (action === 'bot_add' || action === 'add_bot') {
+    return { summary: 'Бот подключён: ' + botTag(botObj) + '. Токен сохранён на личном сервере; управлять — действиями bot_info, bot_set, bot_commands, bot_webhook, bot_send.' };
+  }
+  if (action === 'bot_create' || action === 'create_bot' || action === 'new_bot') {
+    return { summary: 'Бот создан через @BotFather и подключён: ' + botTag(botObj) + '. Можно задать описание (bot_set) и команды (bot_commands).' };
+  }
+  if (action === 'bot_remove' || action === 'remove_bot' || action === 'bot_delete' || action === 'delete_bot') {
+    const rem = (r.removed ?? botObj) as Record<string, unknown>;
+    return { summary: 'Бот отключён от мини-чата: ' + botTag(rem) + '. Сам бот в Telegram остаётся у @BotFather.' };
+  }
+  if (action === 'bot_info' || action === 'bot_get' || action === 'get_bot' || action === 'bot_status') {
+    const p = (r.profile ?? {}) as Record<string, unknown>;
+    const cmds = Array.isArray(r.commands) ? (r.commands as Record<string, unknown>[]) : [];
+    const hook = (r.webhook ?? {}) as Record<string, unknown>;
+    const lines = ['Бот ' + botTag(botObj) + (botObj.tokenHint ? ' · токен ' + String(botObj.tokenHint) : '')];
+    if (p.name) lines.push('Имя: ' + String(p.name));
+    if (p.description) lines.push('Описание: ' + tr(p.description, 400));
+    if (p.shortDescription) lines.push('Короткое описание: ' + tr(p.shortDescription, 200));
+    lines.push(
+      cmds.length
+        ? 'Команды (' + cmds.length + '): ' + cmds.map((c) => '/' + String(c.command ?? '') + ' — ' + tr(c.description ?? '', 120)).join('; ')
+        : 'Команды: не заданы'
+    );
+    if (hook.url) {
+      lines.push('Webhook: ' + String(hook.url) + (Number(hook.pending) ? ' · в очереди: ' + String(hook.pending) : ''));
+    } else {
+      lines.push('Webhook: не установлен (обновления можно смотреть через bot_updates)');
+    }
+    if (hook.lastError) lines.push('Последняя ошибка webhook: ' + tr(hook.lastError, 200));
+    return { summary: cap(lines.join('\n')) };
+  }
+  if (action === 'bot_set' || action === 'bot_update' || action === 'update_bot') {
+    const upd = Array.isArray(r.updated) ? (r.updated as unknown[]) : [];
+    const label: Record<string, string> = { name: 'имя', description: 'описание', shortDescription: 'короткое описание' };
+    return { summary: 'Профиль бота ' + botTag(botObj) + ' обновлён: ' + upd.map((u) => label[String(u)] ?? String(u)).join(', ') + '.' };
+  }
+  if (action === 'bot_commands' || action === 'bot_set_commands' || action === 'set_commands' || action === 'bot_get_commands') {
+    const cmds = Array.isArray(r.commands) ? (r.commands as Record<string, unknown>[]) : [];
+    if (!cmds.length) return { summary: r.updated ? 'Команды бота ' + botTag(botObj) + ' очищены.' : 'У бота ' + botTag(botObj) + ' команд нет.' };
+    return {
+      summary: cap(
+        (r.updated ? 'Команды бота ' + botTag(botObj) + ' обновлены (' + cmds.length + '):\n' : 'Команды бота ' + botTag(botObj) + ' (' + cmds.length + '):\n') +
+          cmds.map((c) => '/' + String(c.command ?? '') + ' — ' + tr(c.description ?? '', 160)).join('\n')
+      )
+    };
+  }
+  if (action === 'bot_webhook' || action === 'bot_set_webhook' || action === 'set_webhook' || action === 'bot_get_webhook') {
+    const hook = (r.webhook ?? {}) as Record<string, unknown>;
+    if (hook.url) {
+      return {
+        summary:
+          'Webhook бота ' + botTag(botObj) + ': ' + String(hook.url) +
+          (Number(hook.pending) ? ' · в очереди: ' + String(hook.pending) : '') +
+          (hook.lastError ? ' · ошибка: ' + tr(hook.lastError, 160) : '') + '.'
+      };
+    }
+    return { summary: 'Webhook у бота ' + botTag(botObj) + ' не установлен' + (r.updated ? ' (удалён)' : '') + '.' };
+  }
+  if (action === 'bot_send' || action === 'send_bot_message' || action === 'bot_message') {
+    const m = (r.message ?? {}) as Record<string, unknown>;
+    return { summary: 'Бот ' + botTag(botObj) + ' отправил сообщение в чат ' + String(r.chat ?? '?') + ' (id ' + String(m.id ?? '?') + '): «' + tr(m.text ?? '', 160) + '».' };
+  }
+  if (action === 'bot_updates' || action === 'bot_get_updates' || action === 'get_bot_updates') {
+    const list = Array.isArray(r.updates) ? (r.updates as Record<string, unknown>[]) : [];
+    if (!list.length) return { summary: 'Новых обновлений у бота ' + botTag(botObj) + ' нет.' };
+    const lines = list.map((u) => {
+      const m = (u.message ?? {}) as Record<string, unknown>;
+      if (!m.text && !m.id) return '- обновление ' + String(u.updateId ?? '?') + ' (без сообщения)';
+      const who = [m.from, m.username ? '@' + String(m.username) : ''].filter(Boolean).join(' ');
+      return '- ' + String(who || '?') + ' · чат ' + String(m.chatId ?? '?') + ' (' + String(m.chatType ?? '?') + '): ' + tr(m.text || '(без текста)', 400) + ' · update_id ' + String(u.updateId ?? '?');
+    });
+    return { summary: cap('Обновления бота ' + botTag(botObj) + ' (' + list.length + '):\n' + lines.join('\n')) };
+  }
   return { summary: 'Телеграм: действие выполнено.' };
 }
 
@@ -304,8 +409,52 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       params.chat = str(input.chat ?? input.to);
       params.text = String(input.text ?? input.message ?? input.content ?? '');
       if (input.replyTo !== undefined) params.replyTo = num(input.replyTo);
-      if (input.voice !== undefined) params.voice = str(input.voice);
-      if (input.speed !== undefined) params.speed = num(input.speed);
+      // Голос и скорость по умолчанию — те, что выбраны в мини-чате (Настройки → Голос).
+      let prefs: { localVoice?: string; speed?: number } = {};
+      try {
+        prefs = getNotifyPrefs() as { localVoice?: string; speed?: number };
+      } catch {
+        prefs = {};
+      }
+      if (input.voice !== undefined && str(input.voice)) params.voice = str(input.voice);
+      else if (prefs.localVoice) params.voice = prefs.localVoice;
+      if (input.speed !== undefined && num(input.speed) !== undefined) params.speed = num(input.speed);
+      else if (Number.isFinite(Number(prefs.speed)) && Number(prefs.speed) > 0) params.speed = Number(prefs.speed);
+    } else if (action === 'bots' || action === 'bot_list' || action === 'list_bots') {
+      // без параметров
+    } else if (action === 'bot_add' || action === 'add_bot' || action === 'bot_connect' || action === 'connect_bot') {
+      params.token = String(input.token ?? input.bot_token ?? input.botToken ?? '').trim();
+    } else if (action === 'bot_create' || action === 'create_bot' || action === 'new_bot' || action === 'bot_new') {
+      params.name = str(input.name ?? input.botName ?? input.title);
+      params.username = str(input.username ?? input.botUsername);
+    } else if (action === 'bot_remove' || action === 'remove_bot' || action === 'bot_delete' || action === 'delete_bot' || action === 'delete_bot') {
+      params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
+    } else if (action === 'bot_info' || action === 'bot_get' || action === 'get_bot' || action === 'bot_status') {
+      params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
+    } else if (action === 'bot_set' || action === 'bot_update' || action === 'update_bot') {
+      params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
+      if (input.name !== undefined) params.name = str(input.name);
+      if (input.description !== undefined) params.description = String(input.description);
+      if (input.shortDescription !== undefined) params.shortDescription = String(input.shortDescription);
+      if (input.short_description !== undefined) params.shortDescription = String(input.short_description);
+    } else if (action === 'bot_commands' || action === 'bot_set_commands' || action === 'set_commands' || action === 'bot_get_commands') {
+      params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
+      if (input.commands !== undefined) params.commands = input.commands;
+      if (input.clear !== undefined) params.clear = input.clear === true || input.clear === 'true';
+    } else if (action === 'bot_webhook' || action === 'bot_set_webhook' || action === 'set_webhook' || action === 'bot_get_webhook') {
+      params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
+      if (input.webhook !== undefined) params.webhook = str(input.webhook);
+      if (input.url !== undefined) params.url = str(input.url);
+      if (input.clear !== undefined) params.clear = input.clear === true || input.clear === 'true';
+      if (input.dropPending !== undefined) params.dropPending = input.dropPending === true;
+    } else if (action === 'bot_send' || action === 'send_bot_message' || action === 'bot_message') {
+      params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
+      params.chat = str(input.chat ?? input.chatId ?? input.to);
+      params.text = String(input.text ?? input.message ?? input.content ?? '');
+    } else if (action === 'bot_updates' || action === 'bot_get_updates' || action === 'get_bot_updates') {
+      params.bot = str(input.bot ?? input.botId ?? input.botUsername ?? input.username);
+      if (input.limit !== undefined) params.limit = num(input.limit);
+      if (input.offset !== undefined) params.offset = num(input.offset);
     } else if (action === 'forward') {
       params.from = str(input.from);
       params.to = str(input.to ?? input.chat);

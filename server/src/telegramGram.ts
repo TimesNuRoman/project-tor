@@ -390,6 +390,94 @@ export function createTelegramBackend(): TgBackend {
     }, new NewMessage({}));
   }
 
+  /** Создать нового бота через диалог с @BotFather: имя → @username → токен. */
+  async function createBotViaBotFather(
+    c: TelegramClient,
+    nameRaw: string,
+    usernameRaw: string
+  ): Promise<{ ok: boolean; token?: string; username?: string; name?: string; error?: string }> {
+    const cleanName = String(nameRaw ?? '').trim().slice(0, 64);
+    const cleanUsername = String(usernameRaw ?? '').trim().replace(/^@/, '');
+    if (!cleanName) return { ok: false, error: 'Пустое имя бота' };
+    if (!/^[A-Za-z][A-Za-z0-9_]{3,30}bot$/i.test(cleanUsername)) {
+      return { ok: false, error: 'Username бота: 5–32 символа, латиница/цифры/подчёркивание и обязательно заканчивается на «bot»' };
+    }
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    let entity: any;
+    try {
+      entity = await c.getEntity('BotFather');
+    } catch {
+      return { ok: false, error: 'Не удалось открыть чат с @BotFather — проверь связь с Telegram' };
+    }
+    const latest = async (): Promise<any[]> => {
+      try {
+        const arr: any = await c.getMessages(entity, { limit: 8 });
+        return (Array.isArray(arr) ? arr : []).filter((m) => m && m.id);
+      } catch {
+        return [];
+      }
+    };
+    let msgs = await latest();
+    let lastOutId = msgs.filter((m) => m.out).reduce((mx, m) => Math.max(mx, Number(m.id)), 0);
+    const waitReply = async (timeoutMs = 12000): Promise<string> => {
+      const t0 = Date.now();
+      while (Date.now() - t0 < timeoutMs) {
+        await sleep(500);
+        const arr = await latest();
+        const fresh = arr
+          .filter((m) => !m.out && Number(m.id) > lastOutId)
+          .sort((a, b) => Number(a.id) - Number(b.id));
+        if (fresh.length) {
+          lastOutId = Math.max(lastOutId, ...fresh.map((m) => Number(m.id)));
+          return fresh
+            .map((m) => String(m.message ?? m.text ?? ''))
+            .filter(Boolean)
+            .join('\n')
+            .trim();
+        }
+      }
+      return '';
+    };
+    const send = async (text: string): Promise<void> => {
+      const sent: any = await c.sendMessage(entity, { message: text });
+      lastOutId = Math.max(lastOutId, Number(sent?.id ?? 0));
+    };
+    let failed = false;
+    try {
+      await send('/newbot');
+      let reply = await waitReply(12000);
+      if (!reply) return { ok: false, error: '@BotFather не ответил на /newbot — попробуй ещё раз' };
+      if (/choose a name|how are we going to call it|название/i.test(reply)) {
+        await send(cleanName);
+        reply = await waitReply(12000);
+        if (!reply) return { ok: false, error: '@BotFather не ответил после имени бота' };
+      }
+      if (/choose a username|must end in|username for your bot/i.test(reply) && !/already taken|invalid|sorry/i.test(reply)) {
+        await send(cleanUsername);
+        reply = await waitReply(15000);
+        if (!reply) return { ok: false, error: '@BotFather не ответил после username' };
+      }
+      const m = reply.match(/\b(\d{5,}:[A-Za-z0-9_-]{20,})\b/);
+      if (m) {
+        const un = (reply.match(/(?:t\.me\/|@)([A-Za-z][A-Za-z0-9_]{3,30}bot)\b/i) || [])[1] || cleanUsername;
+        return { ok: true, token: m[1], username: un, name: cleanName };
+      }
+      failed = true;
+      return { ok: false, error: reply.replace(/\s+/g, ' ').slice(0, 300) };
+    } catch (e) {
+      failed = true;
+      throw e;
+    } finally {
+      if (failed) {
+        try {
+          await c.sendMessage(entity, { message: '/cancel' });
+        } catch {
+          /* необязательно */
+        }
+      }
+    }
+  }
+
   function filesRoot(): string {
     return join(process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data'), 'telegram', 'files');
   }
@@ -829,6 +917,16 @@ export function createTelegramBackend(): TgBackend {
         return await transcribeByLocal(c, m);
       } catch {
         return '';
+      }
+    },
+
+    async createBot(opts: { name: string; username: string }) {
+      const c = requireClient();
+      try {
+        return await withTimeout(createBotViaBotFather(c, opts.name, opts.username), 55000, 'TIMEOUT');
+      } catch (e) {
+        const msg = String((e as Error)?.message ?? e ?? '');
+        return { ok: false, error: /TIMEOUT/i.test(msg) ? '@BotFather отвечает слишком долго — попробуй ещё раз' : msg || 'Не удалось создать бота' };
       }
     },
 
