@@ -18,6 +18,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync }
 import { join, resolve } from 'node:path';
 import { speakLocal } from './tts.js';
 import { encodeOggOpusFromWav } from './voiceOgg.js';
+import { runBotAction, addBotByToken } from './telegramBots.js';
 
 export interface TgMe {
   id: string;
@@ -154,6 +155,8 @@ export interface TgBackend {
   transcribeVoice?(ref: string, id: number): Promise<string>;
   /** Отправлено ли это сообщение самим агентом (чтобы не принять эхо за входящее). */
   wasSentByAgent?(chatId: string, id: number): boolean;
+  /** Создать нового бота через диалог с @BotFather. */
+  createBot?(opts: { name: string; username: string }): Promise<{ ok: boolean; token?: string; username?: string; name?: string; error?: string }>;
   /** Подписаться на входящие сообщения; бэкенд зовёт cb на каждое новое входящее. */
   onIncoming(cb: (msg: TgIncomingRaw) => void): void;
   /** Тестовый бэкенд: вызвать cb, будто пришло сообщение. */
@@ -1160,7 +1163,17 @@ export function normalizeTelegramAction(a: string): string {
     delete: 'delete', delete_messages: 'delete', remove: 'delete', удалить: 'delete',
     read_mark: 'mark_read', mark_as_read: 'mark_read', seen: 'mark_read', mark: 'mark_read',
     download: 'download', download_media: 'download', media: 'download', file: 'download', скачать: 'download',
-    inbox: 'inbox', incoming: 'inbox', unread_messages: 'inbox', новые: 'inbox', входящие: 'inbox'
+    inbox: 'inbox', incoming: 'inbox', unread_messages: 'inbox', новые: 'inbox', входящие: 'inbox',
+    bots: 'bots', bot_list: 'bots', list_bots: 'bots', боты: 'bots', мои_боты: 'bots',
+    bot_add: 'bot_add', add_bot: 'bot_add', bot_connect: 'bot_add', connect_bot: 'bot_add', подключить_бота: 'bot_add',
+    bot_create: 'bot_create', create_bot: 'bot_create', new_bot: 'bot_create', bot_new: 'bot_create', создай_бота: 'bot_create',
+    bot_remove: 'bot_remove', remove_bot: 'bot_remove', bot_delete: 'bot_remove', delete_bot: 'bot_remove', удалить_бота: 'bot_remove',
+    bot_info: 'bot_info', bot_get: 'bot_info', get_bot: 'bot_info', bot_status: 'bot_info',
+    bot_set: 'bot_set', bot_update: 'bot_set', update_bot: 'bot_set',
+    bot_commands: 'bot_commands', bot_set_commands: 'bot_commands', set_commands: 'bot_commands', bot_get_commands: 'bot_commands',
+    bot_webhook: 'bot_webhook', bot_set_webhook: 'bot_webhook', set_webhook: 'bot_webhook', bot_get_webhook: 'bot_webhook',
+    bot_send: 'bot_send', send_bot_message: 'bot_send', bot_message: 'bot_send',
+    bot_updates: 'bot_updates', bot_get_updates: 'bot_updates', get_bot_updates: 'bot_updates'
   };
   return map[s] ?? s;
 }
@@ -1243,7 +1256,12 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
   }
   if (action === 'test') return await testTelegram(requestedAccount(input));
   if (!action) {
-    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' };
+    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | send_voice | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' };
+  }
+  // Действия с ботами (кроме создания через @BotFather) не требуют аккаунта Telegram.
+  if (action !== 'bot_create') {
+    const botRes = await runBotAction(action, input);
+    if (botRes) return botRes;
   }
 
   const cfg = loadConfig();
@@ -1258,6 +1276,33 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
   const tag = accountTag(acct);
   try {
     const be = await ensureConnected(acct);
+    if (action === 'bot_create') {
+      const name = str(input.name ?? input.botName ?? input.title);
+      const username = str(input.username ?? input.botUsername).replace(/^@/, '');
+      if (!name) return { ok: false, error: 'Укажи имя бота: name (видимое имя в Telegram)' };
+      if (!username) return { ok: false, error: 'Укажи username бота: username (латиница, заканчивается на bot)' };
+      if (!/^[A-Za-z][A-Za-z0-9_]{3,30}bot$/i.test(username)) {
+        return { ok: false, error: 'Username бота: 5–32 символа, латиница/цифры/подчёркивание и обязательно заканчивается на «bot»' };
+      }
+      if (typeof be.createBot !== 'function') {
+        return { ok: false, error: 'Создание ботов через @BotFather не поддерживается этим подключением' };
+      }
+      const created = await be.createBot({ name: String(name).trim().slice(0, 64), username });
+      if (!created.ok || !created.token) {
+        return { ok: false, error: created.error || 'Не удалось создать бота через @BotFather' };
+      }
+      const added = await addBotByToken(created.token);
+      if (!added.ok) {
+        return { ok: false, error: 'Бот создан, но не сохранился: ' + (added.error || 'неизвестная ошибка') };
+      }
+      return {
+        ok: true,
+        created: true,
+        account: { id: acct.id, label: acct.label || acct.id, isDefault: cfg.defaultId === acct.id },
+        bot: added.bot,
+        ...(created.username ? { username: created.username } : {})
+      };
+    }
     if (action === 'test_incoming') {
       if (process.env.PANEL_TELEGRAM_FAKE !== '1') return { ok: false, error: 'Только для тестов' };
       attachWatch(acct.id, be);

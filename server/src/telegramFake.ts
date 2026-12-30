@@ -262,6 +262,20 @@ export function createTelegramBackend(): TgBackend {
         ...(m.media === 'photo' ? { mime: 'image/jpeg' } : m.media === 'voice' ? { mime: 'audio/ogg' } : {})
       };
     },
+    async createBot(opts) {
+      needConnected();
+      const cleanName = String(opts.name ?? '').trim().slice(0, 64);
+      const uname = String(opts.username ?? '').trim().replace(/^@/, '');
+      if (!cleanName) return { ok: false, error: 'Пустое имя бота' };
+      if (!/^[A-Za-z][A-Za-z0-9_]{3,30}bot$/i.test(uname)) {
+        return { ok: false, error: 'Username бота: 5–32 символа, латиница/цифры/подчёркивание и обязательно заканчивается на «bot»' };
+      }
+      if (/taken/i.test(uname)) {
+        return { ok: false, error: 'Sorry, this username is already taken' };
+      }
+      return { ok: true, token: '123456789:AAFakeBot_' + uname + '_' + 'x'.repeat(12), username: uname.toLowerCase(), name: cleanName };
+    },
+
     onIncoming(cb: (msg: TgIncomingRaw) => void) {
       incomingCb = cb;
     },
