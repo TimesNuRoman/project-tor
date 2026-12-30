@@ -5,13 +5,14 @@
  */
 import type { ToolSchema } from '@panel/core';
 import { sandboxRun, sandboxStatus, type SandboxEntry, type SandboxStatus } from './sandbox';
+import { buildConsoleDigest } from './consoleDigest';
 
 export const SANDBOX_TOOL_SCHEMA: ToolSchema = {
   name: 'sandbox',
   description:
     'Изолированная песочница агента на сервере: отдельная папка (не проект — проект в dev), команды только внутри неё, окружение без секретов. ' +
     'action: status, list (path), read (path), write (path, content, append), mkdir, delete (recursive), move (path, to), ' +
-    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset. exec идёт в корне песочницы: до 16 000 знаков, /dev/null и 2>&1 можно. Пример: exec node script.js.',
+    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset. exec идёт в корне песочницы: длинный вывод — выжимка + файл в .panel/logs, /dev/null и 2>&1 можно. Пример: exec node script.js.',
   input_schema: {
     type: 'object',
     properties: {
@@ -98,7 +99,8 @@ function fmtSearch(r: Record<string, unknown>): string {
   );
 }
 
-function fmtExec(r: Record<string, unknown>): string {
+/** Вывод команды в песочнице: короткий — как есть, длинный — выжимка и файл в .panel/logs песочницы. */
+async function fmtExecDigest(r: Record<string, unknown>): Promise<string> {
   const code = r.code === null || r.code === undefined ? 0 : Number(r.code);
   const head =
     'Команда: ' + tr(r.cmd ?? '', 200) + '\n' +
@@ -107,11 +109,30 @@ function fmtExec(r: Record<string, unknown>): string {
   const parts = [head];
   const out = String(r.stdout ?? '').trimEnd();
   const err = String(r.stderr ?? '').trimEnd();
-  if (out) parts.push('Вывод:\n' + tr(out, 4500));
-  if (err) parts.push('Ошибки:\n' + tr(err, 2000));
+  if (out) parts.push('Вывод:\n' + out);
+  if (err) parts.push('Ошибки:\n' + err);
   if (!out && !err) parts.push('(вывода нет)');
-  if (r.truncated) parts.push('… вывод обрезан');
-  return cap(parts.join('\n'));
+  if (r.truncated) parts.push('… вывод обрезан сервером');
+  const full = parts.join('\n');
+  const d = buildConsoleDigest(full);
+  if (!d.big) return full;
+  let saved = '';
+  try {
+    const t = new Date();
+    const p2 = (n: number) => String(n).padStart(2, '0');
+    const path =
+      '.panel/logs/sandbox-exec-' +
+      t.getFullYear() + p2(t.getMonth() + 1) + p2(t.getDate()) + '-' + p2(t.getHours()) + p2(t.getMinutes()) + p2(t.getSeconds()) +
+      '-' + Math.random().toString(36).slice(2, 6) + '.log';
+    const w = await sandboxRun('write', { path, content: full }, 30000);
+    if (w && w.ok !== false) saved = path;
+  } catch {
+    /* файл не сохранился — отдаём выжимку без пути */
+  }
+  const where = saved
+    ? '\n\nПолный вывод (' + d.lines + ' стр., ' + d.chars + ' знаков) сохранён в песочнице: ' + saved + '. Дочитай кусками: sandbox read path=' + saved + '.'
+    : '\n\n(Полный вывод не сохранён. Сузь команду или перенаправь вывод в файл: cmd > out.log.)';
+  return d.head + where;
 }
 
 function fmtResult(action: string, r: Record<string, unknown>): SandboxOut {
@@ -140,7 +161,6 @@ function fmtResult(action: string, r: Record<string, unknown>): SandboxOut {
   if (action === 'reset') {
     return { summary: 'Песочница очищена: удалено файлов ' + (Number(r.removedFiles) || 0) + ', освобождено ' + humanBytes(Number(r.removedBytes) || 0) + '.' };
   }
-  if (action === 'exec') return { summary: fmtExec(r) };
   return { summary: 'Песочница: действие выполнено.' };
 }
 
@@ -181,6 +201,7 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
     const action = raw === 'sh' || raw === 'shell' || raw === 'run' || raw === 'bash' || raw === 'cmd' ? 'exec' : raw;
     const step = action === 'exec' ? Math.min(120000, Math.max(1000, Number(params.timeoutMs) || 30000)) + 15000 : 45000;
     const r = await sandboxRun(action, params, step);
+    if (r.ok && action === 'exec') return { summary: await fmtExecDigest(r) };
     return fmtResult(r.ok ? normalizeForFmt(action, r) : action, r);
   } catch (e) {
     const msg = String((e as Error)?.message || e || '');

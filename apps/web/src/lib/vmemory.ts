@@ -23,8 +23,8 @@ import { collectProjectRefs } from './projectTool';
 import { knowledgeNow, loadKnowledge } from './knowledge';
 import { VM_MANUALS } from './vmemoryManuals';
 
-export type VmScope = 'chat' | 'mini' | 'memory' | 'notes' | 'projects' | 'facts' | 'steps' | 'manuals';
-const SCOPES: VmScope[] = ['chat', 'mini', 'memory', 'notes', 'projects', 'facts', 'steps', 'manuals'];
+export type VmScope = 'chat' | 'mini' | 'memory' | 'notes' | 'projects' | 'facts' | 'steps' | 'tasks' | 'manuals';
+const SCOPES: VmScope[] = ['chat', 'mini', 'memory', 'notes', 'projects', 'facts', 'steps', 'tasks', 'manuals'];
 const SCOPE_LABEL: Record<VmScope, string> = {
   chat: 'основной чат',
   mini: 'мини-чат',
@@ -33,6 +33,7 @@ const SCOPE_LABEL: Record<VmScope, string> = {
   projects: 'проекты',
   facts: 'vMemory',
   steps: 'журнал шагов',
+  tasks: 'задачи',
   manuals: 'мануалы'
 };
 
@@ -41,7 +42,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
   description:
     'Виртуальная память приложения: найди контекст, который уже был в Project Tor — прошлые переписки основного чата и мини-чата, ' +
     'знания, заметки проектов, сами проекты и сохранённые факты. ' +
-    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|manuals, limit, since) — поиск по словам; ' +
+    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|tasks|manuals, limit, since) — поиск по словам; ' +
     'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
     'remember (text, title, tags, kind) — сохранить факт, договорённость или предпочтение в vMemory; ' +
     'forget (id) — удалить свою запись; stats — сколько чего в памяти. ' +
@@ -116,6 +117,7 @@ function parseScope(v: unknown): VmScope | undefined {
     projects: 'projects', project: 'projects', 'проекты': 'projects', 'проект': 'projects',
     facts: 'facts', fact: 'facts', vmemory: 'facts', memories: 'facts', 'память': 'facts',
     steps: 'steps', step: 'steps', 'шаг': 'steps', 'шаги': 'steps', 'журнал': 'steps', 'журнал шагов': 'steps', actions: 'steps', 'действия': 'steps',
+    tasks: 'tasks', task: 'tasks', todo: 'tasks', todos: 'tasks', 'задачи': 'tasks', 'задача': 'tasks', 'дела': 'tasks',
     manuals: 'manuals', manual: 'manuals', 'мануал': 'manuals', 'мануалы': 'manuals', 'инструкции': 'manuals', 'инструкция': 'manuals', help: 'manuals'
   };
   return map[s];
@@ -395,6 +397,97 @@ function stepDocs(): VmDoc[] {
   }));
 }
 
+/* ---------------- задачи (менеджер задач vMemory) ---------------- */
+
+const LS_TASKS = 'panel.vmemory.tasks.v1';
+const MAX_TASKS = 200;
+
+export interface VmTask {
+  id: string;
+  text: string;
+  done: boolean;
+  at: number;
+  doneAt?: number;
+}
+
+/** Задачи из localStorage: свежие сверху, выполненные — в конце. */
+export function vmTasks(): VmTask[] {
+  let list: VmTask[] = [];
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_TASKS) || '[]') as unknown;
+    if (Array.isArray(raw)) {
+      list = raw
+        .filter((x) => x && typeof x === 'object')
+        .map((x) => {
+          const t = x as Record<string, unknown>;
+          return {
+            id: str(t.id) || 'vm_task_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+            text: oneLine(str(t.text)).slice(0, 240),
+            done: t.done === true,
+            at: Number(t.at) || 0,
+            ...(Number(t.doneAt) ? { doneAt: Number(t.doneAt) } : {})
+          };
+        })
+        .filter((t) => t.text);
+    }
+  } catch {
+    /* хранилище недоступно */
+  }
+  return [...list.filter((t) => !t.done), ...list.filter((t) => t.done)];
+}
+
+function saveTasks(list: VmTask[]): void {
+  try {
+    localStorage.setItem(LS_TASKS, JSON.stringify(list.slice(0, MAX_TASKS)));
+  } catch {
+    /* хранилище недоступно */
+  }
+}
+
+/** Добавить задачу; возвращает её или null, если текст пустой. */
+export function vmAddTask(text: string): VmTask | null {
+  const clean = oneLine(String(text ?? '')).slice(0, 240).trim();
+  if (!clean) return null;
+  const task: VmTask = {
+    id: 'vm_task_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    text: clean,
+    done: false,
+    at: Date.now()
+  };
+  saveTasks([task, ...vmTasks()]);
+  return task;
+}
+
+/** Отметить задачу выполненной или снять отметку. */
+export function vmToggleTask(id: string, done?: boolean): VmTask[] {
+  const list = vmTasks().map((t) => {
+    if (t.id !== id) return t;
+    const next = typeof done === 'boolean' ? done : !t.done;
+    return { ...t, done: next, ...(next ? { doneAt: Date.now() } : { doneAt: undefined }) };
+  });
+  saveTasks(list.map((t) => (t.doneAt === undefined ? { id: t.id, text: t.text, done: t.done, at: t.at } : t)));
+  return vmTasks();
+}
+
+/** Удалить задачу (и выполненные разом, если id не указан). */
+export function vmRemoveTask(id?: string): VmTask[] {
+  const list = id ? vmTasks().filter((t) => t.id !== id) : vmTasks().filter((t) => !t.done);
+  saveTasks(list);
+  return vmTasks();
+}
+
+function taskDocs(): VmDoc[] {
+  return vmTasks().map((t) => ({
+    id: t.id,
+    scope: 'tasks' as const,
+    title: t.text,
+    text: (t.done ? '[готово] ' : '[в работе] ') + t.text,
+    at: Number(t.doneAt || t.at) || 0,
+    where: 'Задачи · ' + (t.done ? 'сделано' : 'в работе'),
+    tags: ['задача', t.done ? 'готово' : 'в работе']
+  }));
+}
+
 /* ---------------- сбор контекста приложения ---------------- */
 
 interface ScopeState {
@@ -573,6 +666,7 @@ async function collectDocs(scope?: VmScope): Promise<VmDoc[]> {
   const out: VmDoc[] = [];
   if (want('facts')) out.push(...factDocs());
   if (want('steps')) out.push(...stepDocs());
+  if (want('tasks')) out.push(...taskDocs());
   if (want('manuals')) out.push(...manualDocs());
   if (want('chat')) out.push(...(await collectChatDocs()));
   if (want('mini')) out.push(...collectMiniDocs());
@@ -643,7 +737,7 @@ async function searchMemory(input: Record<string, unknown>): Promise<string> {
   return clip(
     'Виртуальная память: найдено ' + hits.length + ' (показано ' + top.length + '):\n' +
     lines.join('\n') +
-    '\nПолный текст: vmemory action=get id="…". Фильтр по источнику: scope=chat|mini|memory|notes|projects|facts.',
+    '\nПолный текст: vmemory action=get id="…". Фильтр по источнику: scope=chat|mini|memory|notes|projects|facts|steps|tasks|manuals.',
     7000
   );
 }

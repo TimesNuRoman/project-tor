@@ -362,3 +362,150 @@
   .vm-card-body { padding: 0 16px 16px 60px; }
   .vm-input { font-size: calc(14px * var(--ui-fs, 1)); }
 }
+
+/* ===== Менеджер задач в vMemory ===== */
+.vm-tasks {
+  margin: 0 16px 12px;
+  max-width: 1088px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 6px 18px rgba(60, 40, 120, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.vm-tasks-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vm-tasks-head h2 {
+  margin: 0;
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.vm-tasks-prog {
+  font-size: calc(12.5px * var(--ui-fs, 1));
+  font-weight: 700;
+  color: var(--ink);
+}
+.vm-tasks-bar {
+  flex: 1;
+  max-width: 180px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.vm-tasks-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #ff4d2e;
+  transition: width var(--dur-1) var(--ease-soft);
+}
+.vm-tasks-clear {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: calc(12px * var(--ui-fs, 1));
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.vm-tasks-clear:hover { color: var(--ink); }
+.vm-task-add {
+  display: flex;
+  gap: 8px;
+}
+.vm-task-add .vm-input { padding: 8px 12px; border-radius: 999px; }
+.vm-task-btn {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border: 0;
+  border-radius: 50%;
+  background: #ff4d2e;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-soft);
+}
+.vm-task-btn:hover { background: #e23a18; }
+.vm-task-btn:disabled { opacity: 0.4; cursor: default; }
+.vm-task-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.vm-task {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 4px;
+  border-top: 1px solid var(--line);
+}
+.vm-task:first-child { border-top: 0; }
+.vm-task-check {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1.5px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--panel);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-soft), border-color var(--dur-1) var(--ease-soft);
+}
+.vm-task-check[aria-pressed="true"] {
+  background: #ff4d2e;
+  border-color: #ff4d2e;
+}
+.vm-task-text {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(14px * var(--ui-fs, 1));
+  line-height: 1.35;
+  color: var(--ink);
+  word-break: break-word;
+}
+.vm-task.is-done .vm-task-text {
+  color: var(--muted);
+  text-decoration: line-through;
+}
+.vm-task-del {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0.55;
+}
+.vm-task-del:hover { background: var(--line); color: var(--ink); opacity: 1; }
+@media (min-width: 1024px) {
+  .vm-tasks { margin-left: 24px; margin-right: 24px; }
+}
+

@@ -2,14 +2,19 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
 import {
+  vmAddTask,
   vmBrowse,
   vmClearSteps,
   vmCounts,
   vmForget,
   vmItem,
   vmRemember,
+  vmRemoveTask,
+  vmTasks,
+  vmToggleTask,
   type VmItemView,
-  type VmScope
+  type VmScope,
+  type VmTask
 } from '../lib/vmemory';
 
 interface Props {
@@ -34,6 +39,7 @@ const FILTERS: { id: Filter; label: string }[] = [
   { id: 'projects', label: 'Проекты' },
   { id: 'facts', label: 'Записи' },
   { id: 'steps', label: 'Журнал шагов' },
+  { id: 'tasks', label: 'Задачи' },
   { id: 'manuals', label: 'Мануалы' }
 ];
 
@@ -85,6 +91,8 @@ function scopeIcon(scope: VmScope): string {
       return 'pin';
     case 'steps':
       return 'clock';
+    case 'tasks':
+      return 'check';
     case 'manuals':
       return 'library';
     default:
@@ -123,6 +131,10 @@ export default function VMemoryScreen({
   const [confirmClear, setConfirmClear] = useState(false);
   const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null);
 
+  // Менеджер задач: добавление, отметки выполнения, прогресс
+  const [tasks, setTasks] = useState<VmTask[]>([]);
+  const [taskText, setTaskText] = useState('');
+
   // Форма новой записи
   const [composing, setComposing] = useState(false);
   const [cTitle, setCTitle] = useState('');
@@ -134,6 +146,7 @@ export default function VMemoryScreen({
 
   useEffect(() => {
     let cancelled = false;
+    setTasks(vmTasks());
     void vmCounts().then((c) => {
       if (!cancelled) setCounts(c);
     });
@@ -141,6 +154,30 @@ export default function VMemoryScreen({
       cancelled = true;
     };
   }, [tick]);
+
+  const addTask = () => {
+    const t = vmAddTask(taskText);
+    if (!t) return;
+    setTaskText('');
+    setTasks(vmTasks());
+    setNote({ text: 'Задача добавлена: ' + t.text });
+    refresh();
+  };
+
+  const toggleTask = (id: string) => {
+    setTasks(vmToggleTask(id));
+    refresh();
+  };
+
+  const removeTask = (id: string) => {
+    setTasks(vmRemoveTask(id));
+    refresh();
+  };
+
+  const clearDoneTasks = () => {
+    setTasks(vmRemoveTask());
+    refresh();
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -231,6 +268,9 @@ export default function VMemoryScreen({
     refresh();
   };
 
+  const tasksDone = tasks.filter((t) => t.done).length;
+  const tasksPct = tasks.length ? Math.round((tasksDone / tasks.length) * 100) : 0;
+
   const allCount = useMemo(() => {
     if (!counts) return 0;
     return Object.values(counts).reduce((a, b) => a + b, 0);
@@ -272,6 +312,69 @@ export default function VMemoryScreen({
               Мануалы: <b>{counts?.manuals ?? 0}</b>
             </span>
           </div>
+
+          <section className="vm-tasks" aria-label="Задачи">
+            <div className="vm-tasks-head">
+              <h2>Задачи</h2>
+              {tasks.length ? (
+                <>
+                  <span className="vm-tasks-prog">
+                    {tasksDone}/{tasks.length}
+                  </span>
+                  <span className="vm-tasks-bar" aria-hidden="true">
+                    <i style={{ width: tasksPct + '%' }} />
+                  </span>
+                  {tasksDone ? (
+                    <button className="vm-tasks-clear" onClick={clearDoneTasks} title="Убрать выполненные задачи">
+                      Убрать выполненные
+                    </button>
+                  ) : null}
+                </>
+              ) : null}
+            </div>
+            <form
+              className="vm-task-add"
+              onSubmit={(e) => {
+                e.preventDefault();
+                addTask();
+              }}
+            >
+              <input
+                className="vm-input"
+                placeholder="Что нужно сделать…"
+                aria-label="Новая задача"
+                value={taskText}
+                onChange={(e) => setTaskText(e.target.value)}
+              />
+              <button className="vm-task-btn" type="submit" disabled={!taskText.trim()} aria-label="Добавить задачу">
+                <Icon name="plus" size={17} />
+              </button>
+            </form>
+            {tasks.length ? (
+              <ul className="vm-task-list">
+                {tasks.map((t) => (
+                  <li key={t.id} className={'vm-task' + (t.done ? ' is-done' : '')}>
+                    <button
+                      className="vm-task-check"
+                      aria-pressed={t.done}
+                      aria-label={t.done ? 'Снять отметку: ' + t.text : 'Отметить выполненной: ' + t.text}
+                      onClick={() => toggleTask(t.id)}
+                    >
+                      {t.done ? <Icon name="check" size={12} /> : null}
+                    </button>
+                    <span className="vm-task-text">{t.text}</span>
+                    <button
+                      className="vm-task-del"
+                      aria-label={'Удалить задачу: ' + t.text}
+                      onClick={() => removeTask(t.id)}
+                    >
+                      <Icon name="close" size={12} />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
 
           <div className="pm-search-row">
             <Icon name="search" size={17} />

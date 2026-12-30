@@ -18,6 +18,7 @@ export const VM_MANUALS: VmManual[] = [
     text:
       'computer — компьютер пользователя: screen (снимок экрана), click/type/key/scroll (мышь и клавиатура), launch (запуск программ: «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка), apps (поиск установленных программ), windows (окна), exec (команда в терминале; по умолчанию домашняя папка, другую укажи в cwd). ' +
       'Windows: cmd/PowerShell, пути через двойные кавычки. Для нескольких действий подряд — batch (steps: launch, wait, click, type, key, exec, screenshot). ' +
+      'Длинный вывод computer exec в контекст целиком не идёт: выжимка (начало, ошибки, конец) и полный лог в .panel/logs/ проекта. ' +
       'Повторяющиеся задачи («каждое утро открыть почту…») сохраняй реплеем replay save (name, goal, steps) и запускай replay run; после run сверь снимок с целью.'
   },
   {
@@ -27,7 +28,8 @@ export const VM_MANUALS: VmManual[] = [
     text:
       'dev — папка проекта на сервере: files (список), read, write, replace, mkdir, delete, move, search, refs, def, map, lint, history, undo, redo, rollback, preview, exec (команда в папке проекта), test (набор тестов), git (status/diff/commit/push/clone…), proc. Правки файлов меняют макет, а правка макета — файлы; результат проверяй preview/exec/test. Действие where — где именно папка. ' +
       'sandbox — отдельная изолированная пустая папка на сервере для проверок, скриптов и расчётов без доступа к системе; токен GitHub в GH_TOKEN. Это НЕ папка проекта. ' +
-      'Три места команд: computer exec — компьютер пользователя, dev exec — папка проекта, sandbox exec — изолированная папка. Не путай.'
+      'Три места команд: computer exec — компьютер пользователя, dev exec — папка проекта, sandbox exec — изолированная папка. Не путай. ' +
+      'Длинный вывод команд (exec/test/логи процессов) в контекст целиком не идёт: начало, ошибки и конец + полный лог в .panel/logs/ (дочитать: dev read; в песочнице — sandbox read).'
   },
   {
     id: 'manual-web',
@@ -89,7 +91,7 @@ export const VM_MANUALS: VmManual[] = [
     title: 'vMemory: память, журнал шагов, мануалы (vmemory)',
     tags: ['vmemory', 'память', 'журнал', 'шаги', 'мануал', 'инструкция', 'вспомнить', 'история'],
     text:
-      'vmemory — виртуальная память приложения. scope: all | chat (основной чат всех проектов) | mini (мини-чат) | memory (хранилище знаний) | notes (заметки проектов) | projects (проекты) | facts (свои записи) | steps (журнал вызовов инструментов) | manuals (эти мануалы). ' +
+      'vmemory — виртуальная память приложения. scope: all | chat (основной чат всех проектов) | mini (мини-чат) | memory (хранилище знаний) | notes (заметки проектов) | projects (проекты) | facts (свои записи) | steps (журнал вызовов инструментов) | tasks (список задач пользователя: что сделать, что уже готово) | manuals (эти мануалы). ' +
       'search (query, scope, limit, since: 7d/12h/30d), recent (что последним), get (id — полный текст; для переписки фрагмент с соседними сообщениями), remember (text, title, tags, kind: fact|decision|preference|episode|link|task — сохранить договорённость/факт), forget (id своей записи), stats (что есть в памяти). ' +
       'Каждый вызов инструмента помечай полем label (3–8 слов: что делаем) — он с результатом сам пишется в журнал steps; прошлые действия ищи там. Перед новой темой или если не знаешь, как делать, — поищи мануал: vmemory action=search query=тема scope=manuals. Факты, решения и договорённости сохраняй remember.'
   },
