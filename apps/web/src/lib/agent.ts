@@ -44,7 +44,8 @@ import {
   type SceneNode,
   type ShownFile
 } from '@panel/core';
-import { api, getLocalKey, type AnthropicBlock } from './api';
+import { api, type AnthropicBlock } from './api';
+import { getProviderKey, hasKeyForModel, modelNativeName, providerOfModel, providerTitle } from './providers';
 import { fetchPage } from './webFetch';
 import { callVoiceHint } from './notify';
 import { analyzeReference, paintFromRaster } from './reference';
@@ -402,14 +403,19 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
     }
   }
 
-  // 1. Anthropic-совместимый эндпоинт MiniMax (без инструментов)
-  if (!opts.model.startsWith('pollinations/') && !isBridgeModel(opts.model)) {
+  const provider = providerOfModel(opts.model);
+  const isPaid =
+    provider !== 'pollinations' && provider !== 'local' && provider !== 'antigravity' && provider !== 'zed';
+  const providerKey = isPaid ? getProviderKey(provider) : '';
+
+  // 1. Anthropic-совместимый протокол: MiniMax и Anthropic (Claude)
+  if (isPaid && (provider === 'minimax' || provider === 'anthropic')) {
     try {
       const reply = await api.directAnthropicChat(
         hist,
         system,
         opts.model,
-        getLocalKey(),
+        providerKey,
         [],
         (d) => opts.onDelta?.('Дизайнер', d),
         (r) => opts.onReasoning?.('Дизайнер', r),
@@ -422,17 +428,40 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
       };
     } catch (err) {
       if (aborted()) return partial();
-      errors.push('Anthropic: ' + ((err as Error)?.message ?? 'ошибка'));
+      errors.push(providerTitle(provider) + ': ' + ((err as Error)?.message ?? 'ошибка'));
     }
   }
 
-  // 2. нативный эндпоинт MiniMax
-  if (!opts.model.startsWith('pollinations/') && !isBridgeModel(opts.model)) {
+  // 2. OpenAI-совместимый протокол: OpenAI, Gemini, DeepSeek, OpenRouter, Groq, xAI, свой API
+  if (isPaid && provider !== 'minimax' && provider !== 'anthropic') {
+    try {
+      const text = await api.directOpenAICompatChat(
+        provider,
+        [{ role: 'system', content: system }, ...hist],
+        modelNativeName(opts.model),
+        providerKey,
+        (d) => opts.onDelta?.('Дизайнер', d),
+        (r) => opts.onReasoning?.('Дизайнер', r),
+        { signal: opts.signal, agent: 'Дизайнер' }
+      );
+      return {
+        agents: [{ name: 'Дизайнер', text: stripToolBlocks(text), steps: [] }],
+        doc: opts.doc,
+        fallback: null
+      };
+    } catch (err) {
+      if (aborted()) return partial();
+      errors.push(providerTitle(provider) + ': ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+  }
+
+  // 2.1 нативный эндпоинт MiniMax
+  if (isPaid && provider === 'minimax') {
     try {
       const reply = await api.directMiniMaxChat(
         [{ role: 'system', content: system }, ...hist],
-        opts.model,
-        getLocalKey(),
+        modelNativeName(opts.model),
+        providerKey,
         (d) => opts.onDelta?.('Дизайнер', d),
         (r) => opts.onReasoning?.('Дизайнер', r),
         { signal: opts.signal, agent: 'Дизайнер' }
@@ -488,10 +517,40 @@ async function callModel(
   if (model.startsWith('pollinations/')) {
     return api.directPollinationsChat(messages, model, (d) => onDelta?.(d), { signal, agent });
   }
-  const key = getLocalKey();
-  return api.directMiniMaxChat(
+  const provider = providerOfModel(model);
+  const key = getProviderKey(provider);
+  if (provider === 'minimax') {
+    return api.directMiniMaxChat(
+      messages,
+      modelNativeName(model),
+      key,
+      (d) => onDelta?.(d),
+      (r) => onReasoning?.(r),
+      { reasoning, signal, agent }
+    );
+  }
+  if (provider === 'anthropic') {
+    const system = messages
+      .filter((m) => m.role === 'system')
+      .map((m) => m.content)
+      .join('\n\n');
+    const rest = messages.filter((m) => m.role !== 'system');
+    const reply = await api.directAnthropicChat(
+      rest,
+      system,
+      model,
+      key,
+      [],
+      (d) => onDelta?.(d),
+      (r) => onReasoning?.(r),
+      { reasoning, signal, agent }
+    );
+    return reply.text;
+  }
+  return api.directOpenAICompatChat(
+    provider,
     messages,
-    model,
+    modelNativeName(model),
     key,
     (d) => onDelta?.(d),
     (r) => onReasoning?.(r),
@@ -1010,7 +1069,8 @@ function makeWorkerRunner(
 
 /** Сжатие старой части контекста в контрольную точку: та же модель без инструментов. */
 function checkpointSummarizer(opts: AgentRunOptions): (prompt: string, system: string) => Promise<string> {
-  const key = getLocalKey();
+  const provider = providerOfModel(opts.model);
+  const key = getProviderKey(provider);
   return async (prompt, system) => {
     if (opts.model.startsWith('pollinations/')) return '';
     if (isLocalModel(opts.model)) {
@@ -1035,17 +1095,28 @@ function checkpointSummarizer(opts: AgentRunOptions): (prompt: string, system: s
       );
       return r.text ?? '';
     }
-    const r = await api.directAnthropicChat(
-      [{ role: 'user', content: prompt }],
-      system,
-      opts.model,
+    if (provider === 'minimax' || provider === 'anthropic') {
+      const r = await api.directAnthropicChat(
+        [{ role: 'user', content: prompt }],
+        system,
+        opts.model,
+        key,
+        [],
+        undefined,
+        undefined,
+        { signal: opts.signal, agent: 'Контрольная точка' }
+      );
+      return r.text ?? '';
+    }
+    return api.directOpenAICompatChat(
+      provider,
+      [{ role: 'system', content: system }, { role: 'user', content: prompt }],
+      modelNativeName(opts.model),
       key,
-      [],
       undefined,
       undefined,
       { signal: opts.signal, agent: 'Контрольная точка' }
     );
-    return r.text ?? '';
   };
 }
 
@@ -2487,7 +2558,32 @@ async function toolsChat(
   if (isBridgeModel(model)) {
     return api.directBridgeToolsChat(messages, model, tools, onDelta, onReasoning, { signal, agent });
   }
-  return api.directMiniMaxToolsChat(messages, model, key, tools, onDelta, onReasoning, { reasoning, signal, agent });
+  const provider = providerOfModel(model);
+  const providerKey = getProviderKey(provider) || key;
+  if (provider === 'minimax') {
+    return api.directMiniMaxToolsChat(
+      messages,
+      modelNativeName(model),
+      providerKey,
+      tools,
+      onDelta,
+      onReasoning,
+      { reasoning, signal, agent }
+    );
+  }
+  if (provider === 'anthropic') {
+    throw new Error('Модели Anthropic работают через Anthropic-протокол — выбери их заново');
+  }
+  return api.directOpenAICompatToolsChat(
+    provider,
+    messages,
+    modelNativeName(model),
+    providerKey,
+    tools,
+    onDelta,
+    onReasoning,
+    { reasoning, signal, agent }
+  );
 }
 
 async function runOneNative(
@@ -2503,7 +2599,8 @@ async function runOneNative(
   let text = '';
   let lastSignature = '';
   let repeatCount = 0;
-  const key = getLocalKey();
+  const provider = providerOfModel(opts.model);
+  const key = getProviderKey(provider);
   const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false, opts.branching !== 'off');
   // Запрос для отбора инструментов — весь чат: набор схем не должен меняться от реплики к реплике.
   const taskQuery = historyQueryOf(opts.messages);
@@ -2806,7 +2903,8 @@ async function runOneNativeOpenAI(
   let lastSignature = '';
   let repeatCount = 0;
   let lastAnswer = '';
-  const key = getLocalKey();
+  const provider = providerOfModel(opts.model);
+  const key = getProviderKey(provider);
   const allSchemas = agentToolSchemas(!opts.isSubagent && opts.multitask !== false, opts.branching !== 'off');
   const toOpenAITool = (s: AgentToolSchema) => ({
     type: 'function' as const,
@@ -3172,7 +3270,11 @@ async function runPersonaLadder(
   const bridge = bridgeProvider(opts.model);
   // Antigravity CLI отвечает текстом без нативных вызовов инструментов — идём текстовым протоколом.
   const bridgeText = !!bridge && bridgeNeedsTextProtocol(bridge);
-  const native = local || (!!bridge && !bridgeText) || (!opts.model.startsWith('pollinations/') && !!getLocalKey());
+  const provider = providerOfModel(opts.model);
+  const native =
+    local ||
+    (!!bridge && !bridgeText) ||
+    (provider !== 'pollinations' && hasKeyForModel(opts.model));
   if (!native || bridgeText) return runOne(persona, opts, doc, maxSteps, prev, board);
   const errors: string[] = [];
   let res: AgentRun | null = null;
@@ -3219,6 +3321,61 @@ async function runPersonaLadder(
     if (!res) throw new Error(errors.join(' → '));
     // Резервный протокол справился — это не ошибка для пользователя, плашку не показываем.
     return res;
+  }
+  if (provider === 'anthropic') {
+    try {
+      res = await runOneNative(persona, opts, doc, maxSteps, prev, board);
+    } catch (err) {
+      errors.push('Anthropic: ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+    if (stopped()) return done();
+    if (!res) {
+      try {
+        res = await runOne(persona, opts, doc, maxSteps, prev, board);
+      } catch (err2) {
+        errors.push('Текстовый протокол: ' + ((err2 as Error)?.message ?? 'ошибка'));
+      }
+    }
+    if (!res) {
+      try {
+        res = await runOne(persona, { ...opts, model: 'pollinations/openai-fast' }, doc, maxSteps, prev, board);
+        usedFree = true;
+      } catch (err4) {
+        if (stopped()) return done();
+        errors.push('Pollinations: ' + ((err4 as Error)?.message ?? 'ошибка'));
+        throw new Error(errors.join(' → '));
+      }
+    }
+    if (stopped()) return done();
+    return usedFree ? { ...res, fallback: 'pollinations' } : res;
+  }
+  if (provider !== 'minimax') {
+    // OpenAI-совместимые провайдеры: OpenAI, Gemini, DeepSeek, OpenRouter, Groq, xAI, свой API.
+    try {
+      res = await runOneNativeOpenAI(persona, opts, doc, maxSteps, prev, board);
+    } catch (err) {
+      errors.push(providerTitle(provider) + ': ' + ((err as Error)?.message ?? 'ошибка'));
+    }
+    if (stopped()) return done();
+    if (!res) {
+      try {
+        res = await runOne(persona, opts, doc, maxSteps, prev, board);
+      } catch (err2) {
+        errors.push('Текстовый протокол: ' + ((err2 as Error)?.message ?? 'ошибка'));
+      }
+    }
+    if (!res) {
+      try {
+        res = await runOne(persona, { ...opts, model: 'pollinations/openai-fast' }, doc, maxSteps, prev, board);
+        usedFree = true;
+      } catch (err4) {
+        if (stopped()) return done();
+        errors.push('Pollinations: ' + ((err4 as Error)?.message ?? 'ошибка'));
+        throw new Error(errors.join(' → '));
+      }
+    }
+    if (stopped()) return done();
+    return usedFree ? { ...res, fallback: 'pollinations' } : res;
   }
   try {
     res = await runOneNative(persona, opts, doc, maxSteps, prev, board);

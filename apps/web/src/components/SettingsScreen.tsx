@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
 import LocalModels from './LocalModels';
+import { BrandMark } from './ModelBrand';
 import { localApi } from '../lib/localModel';
 import { isDesktopShell } from '../lib/desktopWin';
 import {
@@ -41,6 +42,18 @@ import { checkUpdate, tauriInvoke, type UpdateEnv } from '../lib/update';
 import { useUpdateInstall } from '../lib/useUpdateInstall';
 import { useCloud } from '../lib/cloud';
 import { api } from '../lib/api';
+import {
+  PROVIDERS,
+  PROVIDER_IDS,
+  fullModelId,
+  hasKeyForModel,
+  modelNativeName,
+  providerDef,
+  providerOfModel,
+  providerTitle,
+  verifyProviderKey,
+  type ProviderId
+} from '../lib/providers';
 import {
   getNotifyPrefs,
   notifyUser,
@@ -155,7 +168,13 @@ function modelDesc(m: string): string {
       ? 'Antigravity — бесплатная квота аккаунта Google через CLI agy'
       : 'Zed — облачные модели аккаунта Zed, бесплатно';
   }
-  return MODEL_DESC[m] ?? 'Модель MiniMax';
+  const provider = providerOfModel(m);
+  const native = modelNativeName(m);
+  const def = providerDef(provider as ProviderId);
+  const known = def.fallback.find((x) => x.id === native);
+  if (known?.desc) return known.desc;
+  if (def.id === 'minimax') return MODEL_DESC[native] ?? 'Модель MiniMax';
+  return 'Модель ' + def.title;
 }
 
 const NOTIFY_ROWS: { key: 'browser' | 'sound' | 'voice' | 'callOnFinish'; title: string; sub: string }[] = [
@@ -202,6 +221,10 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [keyValue, setKeyValue] = useState('');
   const [keyCheck, setKeyCheck] = useState<{ ok: boolean; text: string } | null>(null);
   const [checking, setChecking] = useState(false);
+  const [keySearch, setKeySearch] = useState('');
+  const [modelsBusy, setModelsBusy] = useState(false);
+  const [customName, setCustomName] = useState(cloud.customProvider.name || '');
+  const [customBase, setCustomBase] = useState(cloud.customProvider.baseUrl || '');
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [dataTick, setDataTick] = useState(0);
   const [note, setNote] = useState('');
@@ -462,7 +485,13 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const ttsFamilyTitle =
     ttsFamily === 'piper' ? 'Piper · русские голоса' : ttsFamily === 'kokoro' ? 'Kokoro 82M' : 'XTTS v2';
 
-  const hasKey = Boolean(cloud.localKey);
+  const activeProvider: ProviderId = cloud.activeProvider;
+  const activeDef = providerDef(activeProvider);
+  const activeKey = String(
+    cloud.providerKeys[activeProvider] ?? (activeProvider === 'minimax' ? cloud.localKey : '') ?? ''
+  );
+  const hasKey = activeProvider === 'custom' ? Boolean(customBase.trim()) : Boolean(activeKey);
+  const keysCount = PROVIDER_IDS.filter((id) => Boolean(cloud.providerKeys[id])).length;
   const cloudOn = cloud.serverEnabled && !!cloud.token;
   const build = (window as unknown as { __PANEL_BUILD?: string }).__PANEL_BUILD ?? '—';
   const [serverCheck, setServerCheck] = useState<string | null>(null);
@@ -519,11 +548,17 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   };
 
   useEffect(() => {
+    void cloud.loadAiKeys();
     void cloud.loadModels();
     void probeLocal();
     void loadBridge(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    setCustomName(cloud.customProvider.name || '');
+    setCustomBase(cloud.customProvider.baseUrl || '');
+  }, [cloud.customProvider.name, cloud.customProvider.baseUrl]);
 
   // Настройки окна ПК читаем при открытии раздела «Приложение»
   useEffect(() => {
@@ -889,27 +924,91 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   };
 
   const verifyKey = async () => {
+    const key = keyValue.trim() || activeKey;
+    if (activeProvider === 'custom') {
+      if (!customBase.trim()) {
+        setKeyCheck({ ok: false, text: 'Сначала укажи Base URL своего API' });
+        return;
+      }
+    } else if (!key) {
+      setKeyCheck({ ok: false, text: 'Сначала введи ключ' });
+      return;
+    }
     setChecking(true);
     setKeyCheck(null);
     try {
-      const res = await fetch('https://api.minimax.io/v1/text/chatcompletion_v2', {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (keyValue.trim() || cloud.localKey) },
-        body: JSON.stringify({
-          model: 'MiniMax-M3.1-Flash',
-          messages: [{ role: 'user', content: 'ping' }],
-          max_tokens: 1,
-          stream: false
-        })
-      });
-      if (res.ok) setKeyCheck({ ok: true, text: 'Ключ рабочий — MiniMax отвечает' });
-      else if (res.status === 401 || res.status === 403)
-        setKeyCheck({ ok: false, text: 'Ключ отклонён (' + res.status + ') — проверь, что он скопирован целиком' });
-      else setKeyCheck({ ok: false, text: 'MiniMax ответил кодом ' + res.status });
-    } catch {
-      setKeyCheck({ ok: false, text: 'Не удалось связаться с MiniMax из этой сети' });
+      const res = await verifyProviderKey(activeProvider, key, { name: customName.trim(), baseUrl: customBase.trim() });
+      setKeyCheck(res);
     } finally {
       setChecking(false);
+    }
+  };
+
+  const selectProvider = (id: ProviderId) => {
+    cloud.setActiveProvider(id);
+    setKeyValue('');
+    setKeyCheck(null);
+    setKeySearch('');
+    setNote('');
+    if (id !== 'minimax' && (cloud.providerKeys[id] || (id === 'custom' && cloud.customProvider.baseUrl))) {
+      void cloud.loadProviderModels(id, false).catch(() => undefined);
+    }
+  };
+
+  const saveProviderKey = async () => {
+    const key = keyValue.trim();
+    setKeyCheck(null);
+    try {
+      if (activeProvider === 'custom') {
+        const base = customBase.trim();
+        if (!base) {
+          setKeyCheck({ ok: false, text: 'Укажи Base URL своего API' });
+          return;
+        }
+        await cloud.setCustomProvider({ name: customName.trim(), baseUrl: base });
+        if (key) await cloud.setProviderKey('custom', key);
+        try {
+          await cloud.loadProviderModels('custom', true);
+        } catch {
+          /* покажем ошибку ниже */
+        }
+      } else {
+        if (!key) return;
+        await cloud.setProviderKey(activeProvider, key);
+      }
+      setKeyValue('');
+      setNote(cloudOn ? 'Ключ сохранён и синхронизирован с сервером' : 'Ключ сохранён');
+      try {
+        const list = await cloud.loadProviderModels(activeProvider, true);
+        if (activeProvider !== 'minimax') setKeyCheck({ ok: true, text: 'Модели обновлены: ' + list.length });
+      } catch (err) {
+        setKeyCheck({ ok: false, text: 'Ключ сохранён, но список моделей не загрузился: ' + ((err as Error)?.message ?? 'ошибка') });
+      }
+    } catch (err) {
+      setKeyCheck({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить ключ' });
+    }
+  };
+
+  const deleteProviderKey = async () => {
+    try {
+      await cloud.removeProviderKey(activeProvider);
+      setNote('Ключ удалён');
+      setKeyCheck(null);
+    } catch (err) {
+      setKeyCheck({ ok: false, text: (err as Error)?.message ?? 'Не удалось удалить ключ' });
+    }
+  };
+
+  const refreshProviderModels = async () => {
+    setModelsBusy(true);
+    setKeyCheck(null);
+    try {
+      const list = await cloud.loadProviderModels(activeProvider, true);
+      setKeyCheck({ ok: true, text: 'Список моделей обновлён: ' + list.length });
+    } catch (err) {
+      setKeyCheck({ ok: false, text: (err as Error)?.message ?? 'Не удалось получить список моделей' });
+    } finally {
+      setModelsBusy(false);
     }
   };
 
@@ -966,11 +1065,16 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     setDataTick((t) => t + 1);
   };
 
-  const cloudModelList = cloud.models.length ? cloud.models : [cloud.chatModel];
-  const models =
-    (isLocalModel(cloud.chatModel) || isBridgeModel(cloud.chatModel)) && !cloudModelList.includes(cloud.chatModel)
-      ? [...cloudModelList, cloud.chatModel]
-      : cloudModelList;
+  const providerModelsAll = cloud.providerModels[activeProvider]?.length
+    ? cloud.providerModels[activeProvider]
+    : activeProvider === 'custom'
+      ? []
+      : activeDef.fallback;
+  const models = providerModelsAll.filter((m) => {
+    const q = keySearch.trim().toLowerCase();
+    if (!q) return true;
+    return (m.id + ' ' + (m.name ?? '') + ' ' + (m.desc ?? '')).toLowerCase().includes(q);
+  });
 
   const bridgeReady = !!bridge && bridge.providers.some((p) => p.available && p.models.length > 0);
 
@@ -1022,7 +1126,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
         cloud.chatModel +
         (isBridgeModel(cloud.chatModel) || isLocalModel(cloud.chatModel) || cloud.chatModel.startsWith('pollinations/')
           ? ' · бесплатно'
-          : hasKey
+          : hasKeyForModel(cloud.chatModel)
             ? ' · ключ задан'
             : ' · без ключа'),
       tone: 'st-i2'
@@ -1285,16 +1389,72 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
           <>
             <section className="st-card">
               <div className="st-row-between">
-                <span className={'st-badge' + (hasKey ? ' is-on' : '')}>{hasKey ? 'ключ задан' : 'ключа нет'}</span>
-                <span className="st-note" style={{ marginLeft: 'auto' }}>
-                  {hasKey ? 'агент на моделях MiniMax' : 'бесплатные модели'}
-                </span>
+                <span className="st-label">Провайдер моделей</span>
+                <span className="st-badge">{keysCount ? 'ключей: ' + keysCount : 'ключей нет'}</span>
               </div>
+              <div className="st-providers" role="listbox" aria-label="Провайдер моделей">
+                {PROVIDERS.map((p) => {
+                  const on = p.id === activeProvider;
+                  const saved =
+                    Boolean(cloud.providerKeys[p.id]) ||
+                    (p.id === 'custom' && Boolean(cloud.customProvider.baseUrl));
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="option"
+                      aria-selected={on}
+                      className={'st-provider' + (on ? ' is-on' : '')}
+                      data-provider={p.id}
+                      onClick={() => selectProvider(p.id)}
+                    >
+                      <BrandMark brand={p.id} size={18} />
+                      <span className="st-provider-name">{p.short}</span>
+                      {saved ? <span className="st-provider-dot" aria-hidden="true" /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="st-note">
+                Выбери провайдера и сохрани его ключ — модели появятся здесь и в выборе модели у агента.
+                Ключи хранятся на сервере Project Tor и синхронизируются между браузером и приложением.
+              </p>
+            </section>
+
+            <section className="st-card">
+              <div className="st-row-between">
+                <span className="st-label">Ключ {activeDef.title}</span>
+                <span className={'st-badge' + (hasKey ? ' is-on' : '')}>{hasKey ? 'ключ задан' : 'ключа нет'}</span>
+              </div>
+              {activeDef.note ? <p className="st-note">{activeDef.note}</p> : null}
+              {activeProvider === 'custom' ? (
+                <>
+                  <div className="st-row">
+                    <input
+                      className="st-input"
+                      placeholder="Название (например, Мой сервер)"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                    />
+                  </div>
+                  <div className="st-row">
+                    <input
+                      className="st-input"
+                      placeholder="https://api.example.com/v1"
+                      value={customBase}
+                      onChange={(e) => {
+                        setCustomBase(e.target.value);
+                        setKeyCheck(null);
+                      }}
+                    />
+                  </div>
+                </>
+              ) : null}
               <div className="st-row">
                 <input
                   className="st-input"
                   type="password"
-                  placeholder="sk-cp-… или sk-api-…"
+                  placeholder={activeDef.keyHint}
                   value={keyValue}
                   onChange={(e) => {
                     setKeyValue(e.target.value);
@@ -1303,13 +1463,8 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 />
                 <button
                   className="st-btn"
-                  disabled={!keyValue.trim()}
-                  onClick={() => {
-                    cloud.setLocalKey(keyValue.trim());
-                    setKeyValue('');
-                    setNote('Ключ сохранён');
-                    setKeyCheck(null);
-                  }}
+                  disabled={activeProvider === 'custom' ? !customBase.trim() : !keyValue.trim()}
+                  onClick={() => void saveProviderKey()}
                 >
                   <Icon name="check" size={16} />
                   Сохранить
@@ -1318,21 +1473,20 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               <div className="st-row">
                 <button
                   className="st-btn ghost"
-                  disabled={checking || (!keyValue.trim() && !hasKey)}
+                  disabled={checking || (activeProvider === 'custom' ? !customBase.trim() : !keyValue.trim() && !hasKey)}
                   onClick={() => void verifyKey()}
                 >
                   <Icon name="flask" size={16} />
                   {checking ? 'Проверяем…' : 'Проверить ключ'}
                 </button>
+                {activeProvider !== 'custom' && activeDef.keyUrl ? (
+                  <a className="st-btn ghost" href={activeDef.keyUrl} target="_blank" rel="noreferrer">
+                    <Icon name="link" size={16} />
+                    Где взять ключ
+                  </a>
+                ) : null}
                 {hasKey ? (
-                  <button
-                    className="st-btn ghost"
-                    onClick={() => {
-                      cloud.setLocalKey('');
-                      setNote('Ключ удалён');
-                      setKeyCheck(null);
-                    }}
-                  >
+                  <button className="st-btn ghost" onClick={() => void deleteProviderKey()}>
                     <Icon name="trash" size={16} />
                     Удалить ключ
                   </button>
@@ -1341,28 +1495,60 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               {keyCheck ? (
                 <div className={'st-note ' + (keyCheck.ok ? 'st-note-ok' : 'st-note-err')}>{keyCheck.text}</div>
               ) : null}
-              <p className="st-note">Ключ хранится только в этом браузере и уходит прямо в MiniMax.</p>
+              <p className="st-note">
+                {cloudOn
+                  ? 'Ключ сохраняется на твоём сервере Project Tor и синхронизируется между устройствами.'
+                  : 'Сервер не подключён — ключ хранится только в этом браузере.'}
+              </p>
             </section>
 
-            <h2 className="st-h">Модель агента</h2>
-            <div className="st-models">
-              {models.map((m) => (
-                <button
-                  key={m}
-                  className={'st-model' + (m === cloud.chatModel ? ' is-on' : '')}
-                  onClick={() => {
-                    cloud.setModel(m);
-                    setNote('Модель: ' + m);
-                  }}
-                >
-                  <span className="st-model-radio" />
-                  <span className="st-model-text">
-                    <span className="st-model-name">{m}</span>
-                    <span className="st-model-desc">{modelDesc(m)}</span>
-                  </span>
+            <div className="st-row-between" style={{ padding: '0 16px' }}>
+              <h2 className="st-h" style={{ margin: 0 }}>Модели {activeDef.title}</h2>
+              {activeProvider !== 'minimax' && hasKey ? (
+                <button className="st-btn ghost" disabled={modelsBusy} onClick={() => void refreshProviderModels()}>
+                  <Icon name="replace" size={16} />
+                  {modelsBusy ? 'Обновляем…' : 'Обновить список'}
                 </button>
-              ))}
+              ) : null}
             </div>
+            <div className="st-row" style={{ padding: '0 16px', maxWidth: 1088 }}>
+              <input
+                className="st-input"
+                placeholder="Поиск по моделям"
+                value={keySearch}
+                onChange={(e) => setKeySearch(e.target.value)}
+              />
+            </div>
+            {models.length ? (
+              <div className="st-models">
+                {models.map((m) => {
+                  const full = fullModelId(activeProvider, m.id);
+                  return (
+                    <button
+                      key={full}
+                      className={'st-model' + (full === cloud.chatModel ? ' is-on' : '')}
+                      onClick={() => {
+                        cloud.setModel(full);
+                        setNote('Модель: ' + full);
+                      }}
+                    >
+                      <span className="st-model-radio" />
+                      <BrandMark brand={activeProvider} size={18} />
+                      <span className="st-model-text">
+                        <span className="st-model-name">{m.name || m.id}</span>
+                        <span className="st-model-desc">{m.desc || modelDesc(full)}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="st-note" style={{ padding: '0 16px' }}>
+                {activeProvider === 'custom'
+                  ? 'Укажи Base URL и сохрани — загрузим список моделей твоего API.'
+                  : 'Сохрани ключ — загрузим список моделей провайдера.'}
+              </p>
+            )}
 
             <p className="st-note">Картинки по описанию (add_image, replace_image): бесплатный Flux через Pollinations — без ключа и оплаты.</p>
             <section className="st-card" style={{ marginTop: 10 }} data-setting="multitask">
@@ -2967,8 +3153,8 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 <span className="st-badge">{cloudOn ? 'облако' : 'локально'}</span>
               </div>
               <div className="st-data-row">
-                <span className="st-label">Ключ MiniMax</span>
-                <span className="st-badge">{hasKey ? 'задан' : 'нет'}</span>
+                <span className="st-label">Ключи провайдеров</span>
+                <span className="st-badge">{keysCount ? 'задано: ' + keysCount : 'нет'}</span>
               </div>
               <div className="st-data-row">
                 <span className="st-label">Проекты</span>

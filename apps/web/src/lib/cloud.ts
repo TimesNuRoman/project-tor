@@ -8,15 +8,29 @@ import { isBridgeModel, type Document } from '@panel/core';
 import { getBridgeStatus } from './modelBridge';
 import {
   api,
-  getLocalKey,
   getServerUrl,
   getToken,
-  setLocalKey,
   setServerUrl,
   setToken,
   type ProjectMeta,
   type User
 } from './api';
+import {
+  PROVIDERS,
+  PROVIDER_IDS,
+  fetchProviderModels,
+  fullModelId,
+  providerDef,
+  readCustomProvider,
+  readProviderKeys,
+  readProviderModels,
+  writeCustomProvider,
+  writeProviderKeys,
+  writeProviderModels,
+  type CustomProvider,
+  type ProviderId,
+  type ProviderModel
+} from './providers';
 
 /** Синхронизация знаний с сервером: знания общие для аккаунта. */
 async function syncKnowledge(): Promise<void> {
@@ -51,9 +65,21 @@ export const FREE_MODELS = [
   'pollinations/gpt-oss-20b'
 ];
 
-function buildModels(_key: string): string[] {
-  // Модели MiniMax видны всегда: без ключа они просто помечены как требующие ключа
-  return Array.from(new Set([...MINIMAX_MODELS, ...FREE_MODELS]));
+function buildModelList(
+  keys: Record<string, string>,
+  cached: Record<string, ProviderModel[]>,
+  custom: CustomProvider,
+  extra: string[] = []
+): string[] {
+  const out: string[] = [];
+  for (const def of PROVIDERS) {
+    const configured = def.id === 'custom' ? Boolean(custom.baseUrl) : Boolean(keys[def.id]);
+    // Модели MiniMax видны всегда (без ключа помечены «нужен ключ»), остальные — после ключа.
+    if (!configured && def.id !== 'minimax') continue;
+    const list = cached[def.id]?.length ? cached[def.id] : def.id === 'custom' ? [] : def.fallback;
+    for (const m of list) out.push(fullModelId(def.id, m.id));
+  }
+  return Array.from(new Set([...out, ...FREE_MODELS, ...extra]));
 }
 
 interface CloudState {
@@ -75,6 +101,17 @@ interface CloudState {
   reasoning: ReasoningLevel;
   localKey: string;
   setLocalKey(key: string): void;
+  /** Ключи провайдеров (синхронизируются с личным сервером Project Tor). */
+  providerKeys: Record<string, string>;
+  providerModels: Record<string, ProviderModel[]>;
+  activeProvider: ProviderId;
+  customProvider: CustomProvider;
+  setActiveProvider(provider: ProviderId): void;
+  loadAiKeys(): Promise<void>;
+  setProviderKey(provider: ProviderId, key: string): Promise<void>;
+  removeProviderKey(provider: ProviderId): Promise<void>;
+  setCustomProvider(custom: CustomProvider): Promise<void>;
+  loadProviderModels(provider: ProviderId, force?: boolean): Promise<ProviderModel[]>;
   status: string;
   error: string | null;
   busy: boolean;
@@ -97,6 +134,45 @@ interface CloudState {
   loadModels(): Promise<void>;
 }
 
+function storedActiveProvider(): ProviderId {
+  const raw = localStorage.getItem('panel.activeProvider');
+  return raw && (PROVIDER_IDS as string[]).includes(raw) ? (raw as ProviderId) : 'minimax';
+}
+
+function applyAiKeysResponse(
+  res: { keys?: Record<string, string>; custom?: { name?: string; baseUrl?: string } },
+  current: { keys: Record<string, string>; custom: CustomProvider }
+): { keys: Record<string, string>; custom: CustomProvider } {
+  const keys: Record<string, string> = {};
+  const rawKeys = res?.keys && typeof res.keys === 'object' ? res.keys : current.keys;
+  for (const id of PROVIDER_IDS) {
+    const v = String(rawKeys[id] ?? '').trim();
+    if (v) keys[id] = v;
+  }
+  const custom: CustomProvider = {
+    name: String(res?.custom?.name ?? current.custom.name ?? '').trim(),
+    baseUrl: String(res?.custom?.baseUrl ?? current.custom.baseUrl ?? '').trim().replace(/\/+$/, '')
+  };
+  writeProviderKeys(keys);
+  writeCustomProvider(custom);
+  return { keys, custom };
+}
+
+function bridgeExtras(models: string[]): string[] {
+  return models.filter((m) => isBridgeModel(m));
+}
+
+const initialKeys = readProviderKeys();
+const initialModels = readProviderModels();
+const initialCustom = readCustomProvider();
+const initialProvider =
+  PROVIDER_IDS.find((id) => initialKeys[id]) ?? 'minimax';
+const initialDefaultModel = initialKeys.minimax
+  ? 'MiniMax-M3.1-Flash'
+  : initialProvider !== 'minimax'
+    ? fullModelId(initialProvider, (initialModels[initialProvider]?.[0]?.id ?? providerDef(initialProvider).fallback[0]?.id ?? ''))
+    : 'pollinations/openai-fast';
+
 export const useCloud = create<CloudState>((set, get) => ({
   serverEnabled: !!localStorage.getItem('panel.serverUrl'),
   serverUrl: getServerUrl(),
@@ -105,11 +181,15 @@ export const useCloud = create<CloudState>((set, get) => ({
   projects: [],
   projectId: null,
   rev: 0,
-  localKey: getLocalKey(),
+  localKey: initialKeys.minimax ?? '',
+  providerKeys: initialKeys,
+  providerModels: initialModels,
+  activeProvider: storedActiveProvider(),
+  customProvider: initialCustom,
   chatModel:
     localStorage.getItem('panel.chatModel') ??
-    (getLocalKey() ? 'MiniMax-M3.1-Flash' : 'pollinations/openai-fast'),
-  models: buildModels(getLocalKey()),
+    (initialDefaultModel || 'pollinations/openai-fast'),
+  models: buildModelList(initialKeys, initialModels, initialCustom),
   multitask: localStorage.getItem('panel.multitask') !== '0',
   branching: ((): 'off' | 'linear' | 'fanout' | 'strict' => {
     const v = localStorage.getItem('panel.branching');
@@ -205,6 +285,7 @@ export const useCloud = create<CloudState>((set, get) => ({
       try {
         const { user } = await api.me();
         set({ user });
+        await get().loadAiKeys();
         await get().refresh();
         await syncKnowledge();
         return;
@@ -218,6 +299,7 @@ export const useCloud = create<CloudState>((set, get) => ({
       const res = await api.guest();
       setToken(res.token);
       set({ token: res.token, user: res.user, status: 'Гостевая сессия активна' });
+      await get().loadAiKeys();
       await get().refresh();
       await syncKnowledge();
     } catch {
@@ -242,7 +324,7 @@ export const useCloud = create<CloudState>((set, get) => ({
   },
 
   loadModels: async () => {
-    const base = buildModels(get().localKey);
+    const base = buildModelList(get().providerKeys, get().providerModels, get().customProvider);
     let remote: string[] = [];
     if (get().serverEnabled) {
       try {
@@ -261,18 +343,174 @@ export const useCloud = create<CloudState>((set, get) => ({
     set({ models: Array.from(new Set([...base, ...remote, ...bridged])) });
   },
 
+  setActiveProvider: (provider) => {
+    localStorage.setItem('panel.activeProvider', provider);
+    set({ activeProvider: provider });
+  },
+
+  loadAiKeys: async () => {
+    if (get().serverEnabled && get().token) {
+      try {
+        const res = await api.aiKeys();
+        const merged = applyAiKeysResponse(res, {
+          keys: get().providerKeys,
+          custom: get().customProvider
+        });
+        set({
+          providerKeys: merged.keys,
+          customProvider: merged.custom,
+          localKey: merged.keys.minimax ?? '',
+          models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
+        });
+      } catch {
+        /* сервер недоступен — работаем с локальным кэшем */
+      }
+    }
+    const keys = get().providerKeys;
+    const custom = get().customProvider;
+    for (const id of PROVIDER_IDS) {
+      if (id === 'minimax') continue;
+      if (keys[id] || (id === 'custom' && custom.baseUrl)) {
+        void get().loadProviderModels(id, false).catch(() => undefined);
+      }
+    }
+  },
+
+  loadProviderModels: async (provider, force = false) => {
+    const def = providerDef(provider);
+    if (provider === 'minimax') return def.fallback;
+    const cached = get().providerModels[provider];
+    if (!force && cached?.length) return cached;
+    const custom = get().customProvider;
+    if (provider === 'custom' && !custom.baseUrl) {
+      throw new Error('Сначала укажи Base URL своего API');
+    }
+    const key = get().providerKeys[provider] ?? '';
+    if (provider !== 'custom' && !key) {
+      const fallback = def.fallback;
+      if (!cached?.length) return fallback;
+      return cached;
+    }
+    const list = await fetchProviderModels(provider, key, custom);
+    const next = { ...get().providerModels, [provider]: list };
+    writeProviderModels(next);
+    set({
+      providerModels: next,
+      models: buildModelList(get().providerKeys, next, get().customProvider, bridgeExtras(get().models))
+    });
+    return list;
+  },
+
+  setProviderKey: async (provider, key) => {
+    const clean = key.trim();
+    const nextKeys = { ...get().providerKeys };
+    if (clean) nextKeys[provider] = clean;
+    else delete nextKeys[provider];
+    writeProviderKeys(nextKeys);
+    set({
+      providerKeys: nextKeys,
+      localKey: nextKeys.minimax ?? '',
+      models: buildModelList(nextKeys, get().providerModels, get().customProvider, bridgeExtras(get().models))
+    });
+    if (get().serverEnabled && get().token) {
+      try {
+        const res = clean ? await api.setAiKey(provider, clean) : await api.deleteAiKey(provider);
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider });
+        set({
+          providerKeys: merged.keys,
+          customProvider: merged.custom,
+          localKey: merged.keys.minimax ?? '',
+          models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
+        });
+      } catch (err) {
+        throw new Error('Ключ сохранён в браузере, но не на сервере: ' + ((err as Error)?.message ?? 'ошибка'));
+      }
+    }
+    if (clean || provider === 'custom') {
+      try {
+        await get().loadProviderModels(provider, true);
+      } catch {
+        /* при ошибке остаётся запасной список; подробности покажет проверка ключа */
+      }
+    }
+  },
+
+  removeProviderKey: async (provider) => {
+    const nextKeys = { ...get().providerKeys };
+    delete nextKeys[provider];
+    writeProviderKeys(nextKeys);
+    const nextModels = { ...get().providerModels };
+    delete nextModels[provider];
+    writeProviderModels(nextModels);
+    set({
+      providerKeys: nextKeys,
+      providerModels: nextModels,
+      localKey: nextKeys.minimax ?? '',
+      models: buildModelList(nextKeys, nextModels, get().customProvider, bridgeExtras(get().models))
+    });
+    if (get().serverEnabled && get().token) {
+      try {
+        const res = await api.deleteAiKey(provider);
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider });
+        set({
+          providerKeys: merged.keys,
+          customProvider: merged.custom,
+          localKey: merged.keys.minimax ?? '',
+          models: buildModelList(merged.keys, nextModels, merged.custom, bridgeExtras(get().models))
+        });
+      } catch (err) {
+        throw new Error('Ключ удалён в браузере, но не на сервере: ' + ((err as Error)?.message ?? 'ошибка'));
+      }
+    }
+  },
+
+  setCustomProvider: async (custom) => {
+    const clean: CustomProvider = {
+      name: String(custom?.name ?? '').trim().slice(0, 60),
+      baseUrl: String(custom?.baseUrl ?? '').trim().replace(/\s+/g, '').replace(/\/+$/, '')
+    };
+    writeCustomProvider(clean);
+    set({
+      customProvider: clean,
+      models: buildModelList(get().providerKeys, get().providerModels, clean, bridgeExtras(get().models))
+    });
+    if (get().serverEnabled && get().token) {
+      try {
+        const res = await api.setAiCustom(clean);
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: clean });
+        set({
+          providerKeys: merged.keys,
+          customProvider: merged.custom,
+          localKey: merged.keys.minimax ?? '',
+          models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
+        });
+      } catch (err) {
+        throw new Error('Адрес сохранён в браузере, но не на сервере: ' + ((err as Error)?.message ?? 'ошибка'));
+      }
+    }
+  },
+
   setModel: (m) => {
     localStorage.setItem('panel.chatModel', m);
     set({ chatModel: m });
   },
   setLocalKey: (key) => {
-    setLocalKey(key);
-    const bridged = get().models.filter((m) => isBridgeModel(m));
-    set({
-      localKey: key,
-      models: Array.from(new Set([...buildModels(key), ...bridged])),
-      chatModel: key ? 'MiniMax-M3.1-Flash' : 'pollinations/openai-fast'
-    });
+    const clean = key.trim();
+    const nextKeys = { ...get().providerKeys };
+    if (clean) nextKeys.minimax = clean;
+    else delete nextKeys.minimax;
+    writeProviderKeys(nextKeys);
+    const patch: Partial<CloudState> = {
+      localKey: clean,
+      providerKeys: nextKeys,
+      models: buildModelList(nextKeys, get().providerModels, get().customProvider, bridgeExtras(get().models))
+    };
+    if (!clean && get().chatModel === 'MiniMax-M3.1-Flash') patch.chatModel = 'pollinations/openai-fast';
+    set(patch);
+    if (get().serverEnabled && get().token) {
+      const req = clean ? api.setAiKey('minimax', clean) : api.deleteAiKey('minimax');
+      void req.catch(() => undefined);
+    }
   },
   setReasoning: (level) => {
     const v = normalizeReasoning(level);

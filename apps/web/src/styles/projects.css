@@ -1452,6 +1452,41 @@
 .st-model-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .st-model-name { font-size: calc(14.5px * var(--ui-fs, 1)); font-weight: 700; color: var(--ink); }
 .st-model-desc { font-size: calc(12.5px * var(--ui-fs, 1)); color: var(--muted); line-height: 1.35; }
+.st-providers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 8px;
+  margin: 10px 0 4px;
+}
+.st-provider {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(13px * var(--ui-fs, 1));
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--dur-1) var(--ease-soft), background var(--dur-1) var(--ease-soft);
+}
+.st-provider:hover { border-color: var(--line-strong); }
+.st-provider.is-on { border-color: var(--accent); background: var(--select-soft); }
+.st-provider-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.st-provider-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  margin-left: auto;
+  border-radius: 50%;
+  background: var(--ok);
+}
+.st-provider .brand-mark { flex: none; }
 .st-data-row {
   display: flex;
   align-items: center;

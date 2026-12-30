@@ -73,7 +73,7 @@ export default function AccountPanel() {
             className="tool"
             disabled={!keyValue}
             onClick={() => {
-              cloud.setLocalKey(keyValue.trim());
+              void cloud.setProviderKey('minimax', keyValue.trim());
               setKeyValue('');
             }}
           >
@@ -81,8 +81,9 @@ export default function AccountPanel() {
           </button>
         </div>
         <div className="note">
-          Ключ хранится только в этом браузере и уходит прямо в MiniMax. Без ключа агент
-          работает на бесплатных моделях.
+          Ключ MiniMax хранится в этом браузере и на твоём сервере Project Tor. Остальные
+          провайдеры (OpenAI, Claude, Gemini, DeepSeek, OpenRouter, Groq, xAI, свой API) выбираются
+          в настройках → ИИ-агент.
         </div>
       </section>
     </div>

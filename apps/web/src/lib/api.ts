@@ -1,6 +1,18 @@
 import { visibleStreamText, type CustomToolDef, type Document, type ForumPost, type ForumThread } from '@panel/core';
 import { reasoningEffort, supportsEffort, thinkingBudget, type ReasoningLevel } from './reasoning';
 import { estimatePromptTokens, estimateTokens, trackAiUsage } from './aiUsage';
+import {
+  getProviderKey,
+  modelNativeName,
+  providerBaseUrl,
+  providerDef,
+  providerOfModel,
+  readCustomProvider,
+  setCachedProviderKey,
+  isProviderId,
+  type ModelProvider,
+  type ProviderId
+} from './providers';
 
 const KEY_URL = 'panel.serverUrl';
 const KEY_TOKEN = 'panel.token';
@@ -32,15 +44,12 @@ export function setServerUrl(url: string): void {
   localStorage.setItem(KEY_URL, url.replace(/\/$/, ''));
 }
 
-const KEY_LOCAL = 'panel.minimaxKey';
-
 export function getLocalKey(): string {
-  return localStorage.getItem(KEY_LOCAL) ?? '';
+  return getProviderKey('minimax');
 }
 
 export function setLocalKey(key: string): void {
-  if (key) localStorage.setItem(KEY_LOCAL, key);
-  else localStorage.removeItem(KEY_LOCAL);
+  setCachedProviderKey('minimax', key);
 }
 
 export function getToken(): string {
@@ -366,6 +375,240 @@ export const api = {
   return { text, thinking, toolCalls };
   },
 
+  /**
+   * Любой OpenAI-совместимый провайдер (OpenAI, Gemini, DeepSeek, OpenRouter, Groq, xAI, свой API)
+   * с function calling и потоковым ответом.
+   */
+  async directOpenAICompatToolsChat(
+    provider: ModelProvider,
+    messages: { role: string; content: string | null | unknown[]; tool_calls?: unknown[]; tool_call_id?: string }[],
+    model: string,
+    key: string,
+    tools: { type?: string; name?: string; description?: string; parameters?: unknown; function?: { name: string; description: string; parameters: unknown } }[],
+    onDelta?: (text: string) => void,
+    onReasoning?: (text: string) => void,
+    opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
+  ): Promise<{ text: string; thinking: string; toolCalls: AnthropicToolCall[] }> {
+    if (!isProviderId(provider)) throw new Error('Эта модель не работает через OpenAI-совместимый API');
+    const paid: ProviderId = provider;
+    const t0 = Date.now();
+    const def = providerDef(paid);
+    const base = providerBaseUrl(paid, readCustomProvider());
+    if (!base) throw new Error('Укажи Base URL своего API в настройках');
+    const url = base + '/chat/completions';
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (key) headers.authorization = 'Bearer ' + key;
+    if (provider === 'openrouter') {
+      headers['HTTP-Referer'] = typeof location !== 'undefined' ? location.origin : 'https://panel-editor.space.mcode.io';
+      headers['X-Title'] = 'Project Tor';
+    }
+    const tokenParam = def.tokenParam ?? 'max_tokens';
+    const bodyObj: Record<string, unknown> = { model, messages, tools, stream: true };
+    bodyObj[tokenParam] = 32000;
+    let res: Response;
+    try {
+      res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(bodyObj), signal: opts?.signal });
+    } catch (err) {
+      if (opts?.signal?.aborted) throw err;
+      throw new Error(
+        def.title + ' недоступен (' + ((err as Error)?.message ?? 'сетевая ошибка') + '). Проверь ключ в настройках или выбери другую модель.'
+      );
+    }
+    if (!res.ok) {
+      let text = await res.text().catch(() => '');
+      // Некоторые OpenAI-совместимые серверы знают только один вариант лимита токенов.
+      if (/max_tokens|max_completion_tokens|unsupported|unknown/i.test(text)) {
+        delete bodyObj[tokenParam];
+        bodyObj[tokenParam === 'max_tokens' ? 'max_completion_tokens' : 'max_tokens'] = 32000;
+        try {
+          res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(bodyObj), signal: opts?.signal });
+          if (!res.ok) text = await res.text().catch(() => '');
+        } catch {
+          /* оставим исходную ошибку */
+        }
+      }
+      if (!res.ok || !res.body) {
+        let msg = def.title + ': ошибка ' + res.status;
+        try {
+          const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
+          msg = (typeof parsed.error === 'string' ? parsed.error : parsed.error?.message) || parsed.message || msg;
+        } catch {
+          /* не JSON */
+        }
+        if (res.status === 401 || res.status === 403) msg = 'Ключ ' + def.title + ' отклонён — проверь настройки.';
+        throw new Error(msg);
+      }
+    }
+    const body = res.body;
+    if (!body) throw new Error('Пустой ответ от сервера');
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let text = '';
+    let thinking = '';
+    let shownText = '';
+    let shownThink = '';
+    let usage: StreamUsage = EMPTY_USAGE;
+    const byIndex = new Map<number, { id: string; name: string; json: string }>();
+    for (;;) {
+      const { done, value } = await readChunk(reader, opts?.signal);
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() ?? '';
+      for (const part of parts) {
+        for (const line of part.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const json = JSON.parse(payload);
+            if (json?.error) {
+              throw new Error(typeof json.error === 'string' ? json.error : String(json.error?.message ?? 'ошибка модели'));
+            }
+            usage = readOpenAiUsage(json, usage);
+            const delta = json?.choices?.[0]?.delta;
+            if (typeof delta?.content === 'string' && delta.content) {
+              text += delta.content;
+              const vis = visibleStreamText(text);
+              if (vis.length > shownText.length && vis.startsWith(shownText)) {
+                onDelta?.(vis.slice(shownText.length));
+                shownText = vis;
+              }
+            }
+            const rc = delta?.reasoning_content ?? delta?.reasoning;
+            if (typeof rc === 'string' && rc) {
+              thinking += rc;
+              const vis = visibleStreamText(thinking);
+              if (vis.length > shownThink.length && vis.startsWith(shownThink)) {
+                onReasoning?.(vis.slice(shownThink.length));
+                shownThink = vis;
+              }
+            }
+            const calls = delta?.tool_calls;
+            if (Array.isArray(calls)) {
+              for (const c of calls) {
+                const idx = c.index ?? 0;
+                const cur = byIndex.get(idx) ?? { id: '', name: '', json: '' };
+                if (c.id) cur.id = c.id;
+                if (c.function?.name) cur.name = c.function.name;
+                if (typeof c.function?.arguments === 'string') cur.json += c.function.arguments;
+                byIndex.set(idx, cur);
+              }
+            }
+          } catch (err) {
+            if (err instanceof Error && !/JSON|Unexpected/.test(err.message)) throw err;
+          }
+        }
+      }
+    }
+    const toolCalls = Array.from(byIndex.values()).map((c) => {
+      let input: Record<string, unknown> = {};
+      try {
+        input = c.json ? (JSON.parse(c.json) as Record<string, unknown>) : {};
+      } catch {
+        input = {};
+      }
+      return { id: c.id, name: c.name, input };
+    });
+    noteUsage(provider, model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), '', Date.now() - t0);
+    return { text, thinking, toolCalls };
+  },
+
+  /** Ответ без инструментов у OpenAI-совместимого провайдера (болтовня, сжатие контекста). */
+  async directOpenAICompatChat(
+    provider: ModelProvider,
+    messages: { role: string; content: string }[],
+    model: string,
+    key: string,
+    onDelta?: (text: string) => void,
+    onReasoning?: (text: string) => void,
+    opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
+  ): Promise<string> {
+    if (!isProviderId(provider)) throw new Error('Эта модель не работает через OpenAI-совместимый API');
+    const paid: ProviderId = provider;
+    const t0 = Date.now();
+    const def = providerDef(paid);
+    const base = providerBaseUrl(paid, readCustomProvider());
+    if (!base) throw new Error('Укажи Base URL своего API в настройках');
+    const headers: Record<string, string> = { 'content-type': 'application/json' };
+    if (key) headers.authorization = 'Bearer ' + key;
+    if (provider === 'openrouter') {
+      headers['HTTP-Referer'] = typeof location !== 'undefined' ? location.origin : 'https://panel-editor.space.mcode.io';
+      headers['X-Title'] = 'Project Tor';
+    }
+    let res: Response;
+    try {
+      res = await fetch(base + '/chat/completions', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model, messages, stream: true }),
+        signal: opts?.signal
+      });
+    } catch (err) {
+      if (opts?.signal?.aborted) throw err;
+      throw new Error(def.title + ' недоступен (' + ((err as Error)?.message ?? 'сетевая ошибка') + '). Проверь ключ в настройках.');
+    }
+    if (!res.ok || !res.body) {
+      const text = await res.text().catch(() => '');
+      let msg = def.title + ': ошибка ' + res.status;
+      try {
+        const parsed = JSON.parse(text) as { error?: { message?: string } | string; message?: string };
+        msg = (typeof parsed.error === 'string' ? parsed.error : parsed.error?.message) || parsed.message || msg;
+      } catch {
+        /* не JSON */
+      }
+      if (res.status === 401 || res.status === 403) msg = 'Ключ ' + def.title + ' отклонён — проверь настройки.';
+      throw new Error(msg);
+    }
+    const body = res.body;
+    if (!body) throw new Error('Пустой ответ от сервера');
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let full = '';
+    let thinking = '';
+    let shown = '';
+    let usage: StreamUsage = EMPTY_USAGE;
+    for (;;) {
+      const { done, value } = await readChunk(reader, opts?.signal);
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const parts = buffer.split('\n\n');
+      buffer = parts.pop() ?? '';
+      for (const part of parts) {
+        for (const line of part.split('\n')) {
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const json = JSON.parse(payload);
+            usage = readOpenAiUsage(json, usage);
+            const delta = json?.choices?.[0]?.delta;
+            const chunk = delta?.content;
+            if (typeof chunk === 'string' && chunk) {
+              full += chunk;
+              const vis = visibleStreamText(full);
+              if (vis.length > shown.length && vis.startsWith(shown)) {
+                onDelta?.(vis.slice(shown.length));
+                shown = vis;
+              }
+            }
+            const rc = delta?.reasoning_content ?? delta?.reasoning;
+            if (typeof rc === 'string' && rc) {
+              thinking += rc;
+              onReasoning?.(rc);
+            }
+          } catch {
+            /* служебный чанк */
+          }
+        }
+      }
+    }
+    noteUsage(provider, model, opts?.agent, usage, messages, undefined, full + thinking, '', Date.now() - t0);
+    return full;
+  },
+
 
   /** Локальная модель: идём в локальную панель, ответ приходит в OpenAI-формате. */
   async directLocalToolsChat(
@@ -409,7 +652,9 @@ export const api = {
       }
       throw new Error(msg);
     }
-    const reader = res.body.getReader();
+    const body = res.body;
+    if (!body) throw new Error('Пустой ответ от сервера');
+    const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let text = '';
@@ -521,7 +766,9 @@ export const api = {
       }
       throw new Error(msg);
     }
-    const reader = res.body.getReader();
+    const body = res.body;
+    if (!body) throw new Error('Пустой ответ от сервера');
+    const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let text = '';
@@ -607,6 +854,9 @@ export const api = {
     opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
   ): Promise<AnthropicReply> {
     const t0 = Date.now();
+    const provider: ProviderId = providerOfModel(model) === 'anthropic' ? 'anthropic' : 'minimax';
+    const def = providerDef(provider);
+    const nativeModel = modelNativeName(model);
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 120000);
     // Внешняя отмена (кнопка «Остановить» или «Выполнить сейчас» в очереди) сразу рвёт запрос.
@@ -615,20 +865,37 @@ export const api = {
       if (ext.aborted) controller.abort();
       else ext.addEventListener('abort', () => controller.abort(), { once: true });
     }
-    const bodyObj: Record<string, unknown> = { model, max_tokens: 32000, system, messages, tools, stream: true };
-    // Сила мышления: Anthropic-совместимый параметр thinking (0 — рассуждения выключены).
+    const bodyObj: Record<string, unknown> = { model: nativeModel, max_tokens: 32000, system, messages, tools, stream: true };
+    // Сила мышления: Anthropic-совместимый параметр thinking.
     const budget = thinkingBudget(opts?.reasoning ?? 'minimal');
-    if (budget === 0) bodyObj.thinking = { type: 'disabled' };
+    if (provider === 'anthropic') {
+      // Официальный Anthropic принимает thinking только включённым; выключенный просто не передаём.
+      if (budget) bodyObj.thinking = { type: 'enabled', budget_tokens: Math.min(budget, 24000) };
+    } else if (budget === 0) bodyObj.thinking = { type: 'disabled' };
     else if (budget) bodyObj.thinking = { type: 'enabled', budget_tokens: budget };
+    const url =
+      provider === 'anthropic'
+        ? providerBaseUrl('anthropic') + '/messages'
+        : 'https://api.minimax.io/anthropic/v1/messages';
     let res: Response | null = null;
-    // MiniMax принимает и Bearer, и x-api-key — пробуем оба
-    const headerSets: Record<string, string>[] = [
-      { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', authorization: 'Bearer ' + key },
-      { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': key }
-    ];
+    // MiniMax принимает и Bearer, и x-api-key; Anthropic — x-api-key + заголовок браузерного доступа.
+    const headerSets: Record<string, string>[] =
+      provider === 'anthropic'
+        ? [
+            {
+              'content-type': 'application/json',
+              'anthropic-version': '2023-06-01',
+              'x-api-key': key,
+              'anthropic-dangerous-direct-browser-access': 'true'
+            }
+          ]
+        : [
+            { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', authorization: 'Bearer ' + key },
+            { 'content-type': 'application/json', 'anthropic-version': '2023-06-01', 'x-api-key': key }
+          ];
     try {
       for (const headers of headerSets) {
-        res = await fetch('https://api.minimax.io/anthropic/v1/messages', {
+        res = await fetch(url, {
           method: 'POST',
           headers,
           body: JSON.stringify(bodyObj),
@@ -639,7 +906,7 @@ export const api = {
     } catch (err) {
       if (opts?.signal?.aborted) throw err;
       throw new Error(
-        'МиниMax недоступен (' +
+        def.title + ' недоступен (' +
           (err instanceof Error ? err.message : 'сетевая ошибка') +
           '). Проверь ключ в настройках или переключись на бесплатную модель.'
       );
@@ -651,7 +918,7 @@ export const api = {
       const err = await response.clone().text().catch(() => '');
       if (/thinking/i.test(err)) {
         delete bodyObj.thinking;
-        response = await fetch('https://api.minimax.io/anthropic/v1/messages', {
+        response = await fetch(url, {
           method: 'POST',
           headers: headerSets[0],
           body: JSON.stringify(bodyObj),
@@ -661,12 +928,12 @@ export const api = {
     }
     if (!response || !response.ok || !response.body) {
       const text = await response.text().catch(() => '');
-      let msg = 'MiniMax error ' + response.status;
+      let msg = def.title + ' error ' + response.status;
       try {
         const parsed = JSON.parse(text);
         msg = parsed?.error?.message || parsed?.base_resp?.status_msg || msg;
-        if (parsed?.error?.type === 'authentication_error') msg = 'Ключ MiniMax отклонён — проверь настройки.';
-        if (parsed?.base_resp?.status_code === 1008) msg = 'На ключе нет баланса — пополни M Plan.';
+        if (parsed?.error?.type === 'authentication_error') msg = 'Ключ ' + def.title + ' отклонён — проверь настройки.';
+        if (provider === 'minimax' && parsed?.base_resp?.status_code === 1008) msg = 'На ключе нет баланса — пополни M Plan.';
       } catch {
         /* не JSON */
       }
@@ -799,7 +1066,7 @@ export const api = {
     const toolCalls = content
       .filter((b): b is AnthropicBlock & { type: 'tool_use' } => b.type === 'tool_use')
       .map((b) => ({ id: b.id ?? '', name: b.name ?? '', input: (b.input ?? {}) as Record<string, unknown> }));
-    noteUsage('anthropic', model, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), system, Date.now() - t0);
+    noteUsage(provider === 'anthropic' ? 'anthropic' : 'minimax', nativeModel, opts?.agent, usage, messages, tools, text + thinking + JSON.stringify(toolCalls), system, Date.now() - t0);
     return { text, thinking, toolCalls, content };
   },
   health: () => req<{ ok: boolean; ai: boolean; chatModel: string; imageModel: string }>('/api/health'),
@@ -866,6 +1133,24 @@ export const api = {
     req<{ ok: boolean; chatModel: string; models: string[] }>('/api/settings/key', {
       method: 'POST',
       body: JSON.stringify({ key })
+    }),
+
+  aiKeys: () =>
+    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>('/api/settings/ai-keys'),
+  setAiKey: (provider: string, key: string) =>
+    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>('/api/settings/ai-keys', {
+      method: 'POST',
+      body: JSON.stringify({ provider, key })
+    }),
+  deleteAiKey: (provider: string) =>
+    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>(
+      '/api/settings/ai-keys/' + encodeURIComponent(provider),
+      { method: 'DELETE' }
+    ),
+  setAiCustom: (custom: { name: string; baseUrl: string }) =>
+    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>('/api/settings/ai-custom', {
+      method: 'POST',
+      body: JSON.stringify(custom)
     }),
 
   /** Прямой вызов Pollinations из браузера — сервер не нужен (CORS открыт). */
@@ -1037,7 +1322,9 @@ export const api = {
       }
       throw new Error(msg);
     }
-    const reader = res.body.getReader();
+    const body = res.body;
+    if (!body) throw new Error('Пустой ответ от сервера');
+    const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let full = '';

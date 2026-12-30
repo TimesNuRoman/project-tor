@@ -17,7 +17,8 @@ import {
 } from '@panel/core';
 import { useEditor } from '../state';
 import { useCloud } from '../lib/cloud';
-import { api, getLocalKey, getToken } from '../lib/api';
+import { api, getToken } from '../lib/api';
+import { hasKeyForModel, modelNativeName, providerOfModel, providerTitle } from '../lib/providers';
 import Icon from './Icon';
 import LocalModelsSheet from './LocalModelsSheet';
 import { BrandMark, brandOf, shortModel } from './ModelBrand';
@@ -326,7 +327,6 @@ export default function AgentPanel({
   const setModel = useCloud((s) => s.setModel);
   const reasoning = useCloud((s) => s.reasoning);
   const setReasoning = useCloud((s) => s.setReasoning);
-  const localKey = useCloud((s) => s.localKey);
   const loadModels = useCloud((s) => s.loadModels);
 
   const chats = useChats((s) => s.chats);
@@ -616,8 +616,8 @@ export default function AgentPanel({
       return;
     }
     const localModel = isLocalModel(chatModel);
-    if (!chatModel.startsWith('pollinations/') && !localModel && !isBridgeModel(chatModel) && !getLocalKey()) {
-      setNote('Для модели ' + chatModel + ' нужен ключ MiniMax — он в настройках, вкладка «Файл».');
+    if (!chatModel.startsWith('pollinations/') && !localModel && !isBridgeModel(chatModel) && !hasKeyForModel(chatModel)) {
+      setNote('Для модели ' + chatModel + ' нужен ключ — он в настройках → ИИ-агент.');
       onNeedAuth();
       return;
     }
@@ -1657,7 +1657,7 @@ export default function AgentPanel({
       {note ? (
         <div className="chat-hint">
           {note}{' '}
-          {!getLocalKey() && !isLocalModel(chatModel) && !isBridgeModel(chatModel) ? (
+          {!hasKeyForModel(chatModel) && !isLocalModel(chatModel) && !isBridgeModel(chatModel) && !chatModel.startsWith('pollinations/') ? (
             <button className="link" onClick={onNeedAuth}>
               открыть настройки
             </button>
@@ -1695,9 +1695,9 @@ export default function AgentPanel({
           ))}
         </div>
       ) : null}
-      {!getLocalKey() && !chatModel.startsWith('pollinations/') && !isLocalModel(chatModel) && !isBridgeModel(chatModel) ? (
+      {!hasKeyForModel(chatModel) && !chatModel.startsWith('pollinations/') && !isLocalModel(chatModel) && !isBridgeModel(chatModel) ? (
         <div className="chat-hint">
-          Ключ MiniMax лежит в настройках — вкладка «Файл».{' '}
+          Ключ для этой модели — в настройках → ИИ-агент.{' '}
           <button className="link" onClick={onNeedAuth}>
             открыть
           </button>
@@ -1932,8 +1932,17 @@ export default function AgentPanel({
               <div className="empty">Список моделей обновится после подключения</div>
             ) : null}
             {models.map((m) => {
+              const prov = providerOfModel(m);
               const free = m.startsWith('pollinations/') || isLocalModel(m) || isBridgeModel(m);
-              const needsKey = !free && !localKey;
+              const needsKey = !free && !hasKeyForModel(m);
+              const full =
+                isBridgeModel(m)
+                  ? bridgeProvider(m) + ' · бесплатно'
+                  : prov === 'pollinations'
+                    ? modelNativeName(m)
+                    : isLocalModel(m)
+                      ? 'своя машина'
+                      : providerTitle(prov) + ' · ' + modelNativeName(m);
               return (
                 <button
                   key={m}
@@ -1946,11 +1955,7 @@ export default function AgentPanel({
                 >
                   <BrandMark brand={brandOf(m)} size={16} />
                   <span className="pick-model-name">{shortModel(m)}</span>
-                  <span className="pick-model-full">
-                    {isBridgeModel(m)
-                      ? bridgeProvider(m) + ' · бесплатно'
-                      : m.replace('pollinations/', '')}
-                  </span>
+                  <span className="pick-model-full">{full}</span>
                   {needsKey ? <span className="pick-note">нужен ключ</span> : null}
                 </button>
               );

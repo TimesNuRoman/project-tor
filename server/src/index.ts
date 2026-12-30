@@ -47,6 +47,7 @@ import { loadOrt, matteState, runMatte } from './matte.js';
 import { fetchPageText, searchWeb } from './webSearch.js';
 import { fetchUpdateManifest, getUpdateJob, startUpdateInstallJob, updateEnv } from './update.js';
 import { bridgeChat, bridgeStatus, resetBridgeCache, SSE_HEADERS } from './bridges.js';
+import { getAiKeys, removeAiKey, setAiCustom, setAiKey } from './aiKeys.js';
 import {
   BUILTIN_APPROACHES,
   CATEGORIES,
@@ -1039,6 +1040,33 @@ app.delete('/api/pipelines/:id', { preHandler: requireAuth }, async (req: any) =
 
 
 app.get('/api/ai/models', { preHandler: requireAuth }, async () => ({ models: await listModels() }));
+
+/** Ключи провайдеров моделей: хранятся на личном сервере и синхронизируются с клиентом. */
+app.get('/api/settings/ai-keys', { preHandler: requireAuth }, async () => getAiKeys());
+
+app.post('/api/settings/ai-keys', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  try {
+    return setAiKey(req.body?.provider, req.body?.key);
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error)?.message ?? 'не удалось сохранить ключ' });
+  }
+});
+
+app.delete('/api/settings/ai-keys/:provider', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  try {
+    return removeAiKey(req.params?.provider);
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error)?.message ?? 'не удалось удалить ключ' });
+  }
+});
+
+app.post('/api/settings/ai-custom', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  try {
+    return setAiCustom(req.body);
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error)?.message ?? 'не удалось сохранить настройки' });
+  }
+});
 
 /** Ключ MiniMax можно задать прямо из интерфейса: применяем сразу и пишем в .env */
 app.post('/api/settings/key', { preHandler: requireAuth }, async (req: any, reply: any) => {

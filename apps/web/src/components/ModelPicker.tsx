@@ -4,11 +4,11 @@ import Icon from './Icon';
 import { BrandMark, brandOf, shortModel } from './ModelBrand';
 import LocalModelsSheet from './LocalModelsSheet';
 import { useCloud } from '../lib/cloud';
+import { hasKeyForModel, modelNativeName, providerOfModel, providerTitle } from '../lib/providers';
 import { bridgeProvider, isBridgeModel, isLocalModel } from '@panel/core';
 
 export default function ModelPicker({ label = true }: { label?: boolean }) {
   const chatModel = useCloud((s) => s.chatModel);
-  const localKey = useCloud((s) => s.localKey);
   const cloudModels = useCloud((s) => s.models);
   const models =
     (isLocalModel(chatModel) || isBridgeModel(chatModel)) && !cloudModels.includes(chatModel)
@@ -59,10 +59,12 @@ export default function ModelPicker({ label = true }: { label?: boolean }) {
               className="pick-menu"
               style={{
                 position: 'fixed',
-                width: 252,
-                left: Math.min(Math.max(12, window.innerWidth - 264), menu.rect.left),
+                width: 272,
+                left: Math.min(Math.max(12, window.innerWidth - 284), menu.rect.left),
                 right: 'auto',
-                bottom: Math.max(12, window.innerHeight - menu.rect.top + 10)
+                bottom: Math.max(12, window.innerHeight - menu.rect.top + 10),
+                maxHeight: Math.min(520, Math.max(180, menu.rect.top - 22)),
+                overflowY: 'auto'
               }}
               onPointerDown={(e) => e.stopPropagation()}
             >
@@ -70,8 +72,17 @@ export default function ModelPicker({ label = true }: { label?: boolean }) {
                 <div className="empty">Модели появятся после подключения</div>
               ) : null}
               {models.map((m) => {
+                const prov = providerOfModel(m);
                 const free = m.startsWith('pollinations/') || isLocalModel(m) || isBridgeModel(m);
-                const needsKey = !free && !localKey;
+                const needsKey = !free && !hasKeyForModel(m);
+                const full =
+                  isBridgeModel(m)
+                    ? bridgeProvider(m) + ' · бесплатно'
+                    : prov === 'pollinations'
+                      ? modelNativeName(m)
+                      : isLocalModel(m)
+                        ? 'своя машина'
+                        : providerTitle(prov) + ' · ' + modelNativeName(m);
                 return (
                   <button
                     key={m}
@@ -84,11 +95,7 @@ export default function ModelPicker({ label = true }: { label?: boolean }) {
                   >
                     <BrandMark brand={brandOf(m)} size={16} />
                     <span className="pick-model-name">{shortModel(m)}</span>
-                    <span className="pick-model-full">
-                      {isBridgeModel(m)
-                        ? bridgeProvider(m) + ' · бесплатно'
-                        : m.replace('pollinations/', '')}
-                    </span>
+                    <span className="pick-model-full">{full}</span>
                     {needsKey ? <span className="pick-note">нужен ключ</span> : null}
                   </button>
                 );

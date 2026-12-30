@@ -211,7 +211,21 @@ export function providerLabel(provider: string): string {
     case 'minimax':
       return 'MiniMax';
     case 'anthropic':
-      return 'MiniMax · Anthropic API';
+      return 'Anthropic (Claude)';
+    case 'openai':
+      return 'OpenAI';
+    case 'google':
+      return 'Google Gemini';
+    case 'deepseek':
+      return 'DeepSeek';
+    case 'openrouter':
+      return 'OpenRouter';
+    case 'groq':
+      return 'Groq';
+    case 'xai':
+      return 'xAI (Grok)';
+    case 'custom':
+      return 'Свой API';
     case 'local':
       return 'Локальная модель';
     case 'bridge':
