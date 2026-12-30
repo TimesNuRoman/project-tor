@@ -24,10 +24,10 @@ export async function onRequestPost({ env }) {
   try {
     resp = await (await fetch(url)).json();
   } catch (e) {
-    return json({ ok: false, error: String(e) }, 502);
+    return json({ ok: false, error: String(e) }, 400);
   }
   if (resp.error || !resp.access_token) {
-    return json({ ok: false, error: resp.error?.message || resp }, 502);
+    return json({ ok: false, error: resp.error?.message || resp }, 400);
   }
 
   const expiresIn = Number(resp.expires_in || 0);
