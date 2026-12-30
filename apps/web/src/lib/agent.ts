@@ -65,6 +65,7 @@ import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
 import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
+import { BUG_TOOL_SCHEMA, runBugAction } from './bugTool';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
@@ -505,6 +506,7 @@ const MINI_AGENT_SYSTEM =
   ' hosting — хостинг пользователя (SSH/SFTP: команды на сервере, файлы и выкладка папки сайта; ISPmanager: сайты и базы данных;' +
   ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Интеграции → Хостинг, выбрать платформу и авторизоваться;' +
   ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Интеграции → Телеграм и войти по api_id и api_hash с my.telegram.org; о новых входящих приходят уведомления, action inbox — недавние входящие, send с replyTo — ответить;' +
+  ' bugreport — если во время работы нашёл воспроизводимый баг самого Project Tor (не проекта пользователя), заведи о нём issue в GitHub проекта; сначала report (он сам проверит дубли), детали — comment; без секретов и личных данных; GitHub не подключён — скажи пользователю;' +
   ' drive — облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV): список файлов и папок, скачивание и чтение, загрузка, создание папок, удаление, перемещение; если диск не подключён — скажи открыть Интеграции → Облачный диск и выбрать сервис;' +
   ' sandbox — изолированная песочница агента: отдельная пустая рабочая папка на сервере и команды только внутри неё, без доступа к системе (файлы, поиск, скрипты, тесты; токен GitHub для консоли — в GH_TOKEN); это НЕ папка проекта — сам пиши туда код и запускай, если нужно что-то проверить, посчитать или собрать на стороне без файлов проекта;' +
   ' Три места, где выполняются команды, не путай: computer exec — компьютер пользователя (по умолчанию домашняя папка, другую укажи в cwd), dev — папка проекта на сервере (cwd команд — она; где именно — действие where), sandbox — своя изолированная папка; в ответе каждого видно, в какой папке выполнилась команда;' +
@@ -542,6 +544,7 @@ const MINI_AGENT_TOOLS = new Set([
   'replay',
   'hosting',
   'telegram',
+  'bugreport',
   'drive',
   'sandbox',
   'planner',
@@ -1095,6 +1098,7 @@ const AGENT_ROLE =
   ' Облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV) — инструмент drive: список, скачивание, загрузка, папки, удаление, перемещение.' +
   ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
   ' а повод сказать, что не вышло, и попробовать иначе.' +
+  ' Если во время работы ты встретил воспроизводимый баг самого Project Tor (интерфейс, редактор, сервер, инструменты агента, обновление, интеграции), а не ошибку в проекте пользователя, — заведи issue в GitHub проекта инструментом bugreport: title коротко что не работает, details, steps, expected, actual, logs. Инструмент сам проверит похожие открытые issues и не создаст дубль; повторно о том же баге не пиши (новые детали — action=comment). Без секретов и личных данных. Если GitHub не подключён — не повторяй попытки, а скажи пользователю подключить его в Интеграции → GitHub. Баги в проекте или на сайте пользователя исправляй сам — issues о них не заводи.' +
   ' Несколько независимых вызовов (поиски, чтение страниц и файлов, заметки) делай одним вызовом batch: в calls перечисли инструменты с их args — все ответы придут разом за один шаг.';
 
 /** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */
@@ -1208,6 +1212,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
+    compactSchema(BUG_TOOL_SCHEMA, 460, 40),
     compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
@@ -1226,7 +1231,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  * полный список из 80+ инструментов занимает ~14 тыс. токенов на каждом шаге.
  */
 const AGENT_CORE_TOOLS = [
-  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify',
+  'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport',
   'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'batch'
 ];
 
@@ -1908,6 +1913,11 @@ async function applyCall(
   if (name === 'telegram') {
     const out = await runTelegramAction(input ?? {});
     return { doc: base, summary: out.summary };
+  }
+  // Баг-репорт самого Project Tor в GitHub issues (Интеграции → GitHub).
+  if (name === 'bugreport') {
+    const summary = await runBugAction(String(input?.action ?? 'report'), input ?? {});
+    return { doc: base, summary };
   }
   // Instagram владельца: профиль, последние публикации, публикация поста.
   if (name === 'instagram') {
