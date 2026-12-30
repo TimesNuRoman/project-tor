@@ -42,7 +42,9 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Точная версия, а не 22: sidecar в установщике — это тот же node.exe
+          # (stage-sidecar копирует его), и смена версии молча меняла рантайм сервера.
+          node-version: 22.19.0
           cache: npm
           cache-dependency-path: |
             package-lock.json
