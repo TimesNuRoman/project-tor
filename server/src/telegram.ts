@@ -392,6 +392,49 @@ const inbox: TgIncomingEvent[] = [];
 let inboxSeq = 0;
 /** Уже виденные входящие (аккаунт:чат:id) — чтобы одно сообщение не всплывало дважды, даже вытесненное из очереди. */
 const seenIncoming = new Set<string>();
+const SEEN_FILE_MAX = 5000;
+let seenLoaded = false;
+let seenSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function seenFile(): string {
+  return join(dataRoot(), 'telegram', 'seen-incoming.json');
+}
+/** Загрузить запомненные входящие с диска: после перезапуска сервера старые
+ *  непрочитанные сообщения не должны второй раз уходить агенту. */
+function loadSeenIncoming(): void {
+  if (seenLoaded) return;
+  seenLoaded = true;
+  try {
+    const raw: any = JSON.parse(readFileSync(seenFile(), 'utf8'));
+    const arr: unknown[] = Array.isArray(raw) ? raw : Array.isArray(raw?.keys) ? raw.keys : [];
+    for (const k of arr) if (typeof k === 'string' && k) seenIncoming.add(k);
+    while (seenIncoming.size > SEEN_FILE_MAX) {
+      const first = seenIncoming.values().next().value;
+      if (first === undefined) break;
+      seenIncoming.delete(first);
+    }
+  } catch {
+    /* первый запуск или файл ещё не создан */
+  }
+}
+function saveSeenIncomingSoon(): void {
+  if (seenSaveTimer) return;
+  seenSaveTimer = setTimeout(() => {
+    seenSaveTimer = null;
+    try {
+      mkdirSync(join(dataRoot(), 'telegram'), { recursive: true });
+      const arr = [...seenIncoming];
+      const tail = arr.length > SEEN_FILE_MAX ? arr.slice(arr.length - SEEN_FILE_MAX) : arr;
+      writeFileSync(seenFile(), JSON.stringify(tail), { encoding: 'utf8', mode: 0o600 });
+    } catch {
+      /* не смогли сохранить — переживём, просто после перезапуска возможен повтор */
+    }
+  }, 300);
+  try {
+    seenSaveTimer.unref?.();
+  } catch {
+    /* не Node-таймер */
+  }
+}
 let lastSweepAt = 0;
 const watchedBackends = new WeakSet<TgBackend>();
 const inboxWaiters = new Set<() => void>();
@@ -420,6 +463,7 @@ function pushIncoming(accountId: string, raw: TgIncomingRaw): void {
   if (!watchEnabled(cfg)) return;
   const acct = cfg.accounts[accountId];
   if (!acct) return;
+  loadSeenIncoming();
   const dedupKey = accountId + ':' + raw.chatId + ':' + raw.messageId;
   if (seenIncoming.has(dedupKey)) return;
   seenIncoming.add(dedupKey);
@@ -427,6 +471,7 @@ function pushIncoming(accountId: string, raw: TgIncomingRaw): void {
     const first = seenIncoming.values().next().value;
     if (first !== undefined) seenIncoming.delete(first);
   }
+  saveSeenIncomingSoon();
   const ev: TgIncomingEvent = {
     seq: ++inboxSeq,
     accountId,
@@ -482,6 +527,7 @@ async function sweepInbox(minIntervalMs = 0): Promise<number> {
   if (minIntervalMs > 0 && now - lastSweepAt < minIntervalMs) return 0;
   const cfg = loadConfig();
   if (!watchEnabled(cfg)) return 0;
+  loadSeenIncoming();
   const list = Object.values(cfg.accounts).filter((a) => authorized(a));
   if (!list.length) return 0;
   lastSweepAt = now;

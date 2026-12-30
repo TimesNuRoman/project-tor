@@ -92,14 +92,16 @@ export function registerMiniBridge(handler: (payload: MiniBridgePayload) => void
   let bc: BroadcastChannel | null = null;
   const ev = tauriEvents();
   const cleanups: (() => void)[] = [];
+  // Одно и то же сообщение приходит и по BroadcastChannel, и событием Tauri —
+  // обрабатываем его только один раз, иначе агент отвечает дважды.
+  const seen: string[] = [];
+  const seenSet = new Set<string>();
   const onMsg = (raw: unknown): void => {
     const m = raw as (MiniBridgePayload & { __id?: string }) | null;
     if (!m || typeof m !== 'object' || typeof m.__id !== 'string' || !m.kind) return;
     const { __id: id, ...payload } = m;
-    try {
-      handler(payload as MiniBridgePayload);
-    } finally {
-      const ack = { __ack: id };
+    const ack = { __ack: id };
+    const sendAck = (): void => {
       try {
         bc?.postMessage(ack);
       } catch {
@@ -110,6 +112,22 @@ export function registerMiniBridge(handler: (payload: MiniBridgePayload) => void
       } catch {
         /* нет событий */
       }
+    };
+    if (seenSet.has(id)) {
+      // Дубль второго транспорта: просто подтверждаем ещё раз, обработчик не зовём.
+      sendAck();
+      return;
+    }
+    seenSet.add(id);
+    seen.push(id);
+    if (seen.length > 400) {
+      const old = seen.shift();
+      if (old) seenSet.delete(old);
+    }
+    try {
+      handler(payload as MiniBridgePayload);
+    } finally {
+      sendAck();
     }
   };
   if (typeof BroadcastChannel !== 'undefined') {
