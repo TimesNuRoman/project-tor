@@ -496,7 +496,7 @@ const MINI_AGENT_SYSTEM =
   ' не вызывай инструменты листа и кода (code, html, css, part, add_frame и подобные).' +
   ' Зато у тебя есть компьютер пользователя и рабочие инструменты: computer — снимок экрана, мышь, клавиатура,' +
   ' быстрый запуск программ (launch: «хром», «телеграм», «калькулятор», «ютуб», путь или ссылка — приложение найдётся само),' +
-  ' поиск установленных программ (apps), список окон и терминал (exec); replay — реплеи, сохранённые сценарии типовых' +
+  ' поиск установленных программ (apps), список окон и терминал (exec); batch — несколько действий подряд одним вызовом (steps: launch, wait, click, type, key, exec, screenshot — выполнит по порядку и вернёт сводку и последний снимок); replay — реплеи, сохранённые сценарии типовых' +
   ' задач компьютера (список шагов; выполняются быстро без тебя, а итог сверяется по снимку экрана с целью реплея);' +
   ' GitHub — отдельного инструмента нет: работай через консоль (computer exec, dev exec или sandbox exec): токен GitHub владельца уже в переменных окружения GH_TOKEN и GITHUB_TOKEN,' +
   ' запросы к api.github.com — curl с заголовком Authorization: Bearer (в PowerShell $env:GH_TOKEN, в cmd %GH_TOKEN%), git clone/push по https://github.com/… авторизуются сами (заголовок уже настроен через GIT_CONFIG_*), установленный gh использует GH_TOKEN сам;' +
@@ -510,7 +510,7 @@ const MINI_AGENT_SYSTEM =
   ' planner — календарь и список дел пользователя (Настройки → Календарь и дела): сам записывай события и задачи, отмечай сделанное и смотри повестку;' +
   ' schedule — отложенные задания агента: по расписанию Project Tor запускает тебя с заданием (один раз, каждый день или с интервалом) и присылает итог пользователю;' +
   ' dev — файлы, поиск по коду, терминал и команды, тесты, git (включая clone репозитория в папку проекта), сборка; если в папке проекта на сервере уже есть файлы (клон, код), dev читает и пишет прямо по диску — это и есть проект, а не «Макет»;' +
-  ' browser — открыть сайт, консоль и логи страницы, ошибки JS, DOM, клики и eval; live — живые страницы;' +
+  ' browser — свой браузер в мини-чате: open откроет сайт в окне под перепиской, read (url) сразу вернёт текст страницы и ссылки, чтобы подтянуть информацию в контекст; ещё есть snapshot (кнопки и ссылки), eval (JS в странице), click, type, key, text, html, logs (консоль и ошибки), reload, pages; live — живые страницы;' +
   ' search — поиск по памяти, библиотеке, навыкам и проектам; web_search — быстрый поиск в интернете (факты, новости, сайты, статьи);' +
   ' read_page — прочитать найденную страницу целиком; weather — погода в городе на дни вперёд; notify — позвать пользователя звонком или уведомлением;' +
   ' show — показать пользователю отчёт, страницу, картинку или файл: действие page (html в content) открывает страницу, а window:true — снимок, картинку или файл в отдельном окне рядом с мини-чатом, его видно даже во время звонка; отчёты и собранные html-страницы показывай так, а не просто текстом;' +
@@ -594,7 +594,7 @@ export interface MiniAgentResult {
 const QUICK_OPEN_RE =
   /^(?:плиз\s+|пожалуйста\s+|may\s+)?(?:открой(?:те)?|открыть|запусти(?:те)?|запустить|включи(?:те)?|вруби|стартуй|open|start|launch|run)\s+(.+)$/i;
 const QUICK_OPEN_SKIP_RE =
-  /проект|доск|лист|холст|вкладк|форум|библиотек|хранилищ|настройк[иа] приложен|истори|сесси|мини-?чат|редактор|репл|сценар|github|гитхаб|\bissue|issues|репозитор|пулл|pull request|\bpr\b|коммит|хостинг|\bssh\b|sftp|cloudflare|клаудфлейр|телеграм|\btelegram\b|облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|песочниц|sandbox|календар|\bplanner\b|расписан|отложенн|напомин|\bschedule\b|список дел|сделать на завтра/i;
+  /проект|доск|лист|холст|вкладк|форум|библиотек|хранилищ|настройк[иа] приложен|истори|сесси|мини-?чат|редактор|репл|сценар|github|гитхаб|\bissue|issues|репозитор|пулл|pull request|\bpr\b|коммит|хостинг|\bssh\b|sftp|cloudflare|клаудфлейр|телеграм|\btelegram\b|облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|песочниц|sandbox|календар|\bplanner\b|расписан|отложенн|напомин|\bschedule\b|список дел|сделать на завтра|сайт|страниц|ссы\w*|https?:\/\/|\burl\b/i;
 
 function quickOpenTarget(text: string): string | null {
   const raw = String(text ?? '').trim();
@@ -646,7 +646,7 @@ export async function miniAgentReply(
     [
       ...agentToolSchemas(multitask, branching !== 'off')
         .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
-        .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46) : s)),
+        .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46) : s)),
       compactSchema(APP_TOOL_SCHEMA, 580, 68)
     ],
     strict
@@ -1200,10 +1200,10 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     ...toolSchemasCompact(160, 36),
     ...customSchemas().map((s) => compactSchema(s, 160, 36)),
     compactSchema(LIVE_TOOL_SCHEMA, 160, 36),
-    compactSchema(BROWSER_TOOL_SCHEMA, 160, 36),
+    compactSchema(BROWSER_TOOL_SCHEMA, 300, 36),
     compactSchema(KIT_TOOL_SCHEMA, 200, 26),
     compactSchema(DEV_TOOL_SCHEMA, 160, 36),
-    compactSchema(COMPUTER_TOOL_SCHEMA, 460, 46),
+    compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46),
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
     compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
     compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
@@ -1852,6 +1852,26 @@ async function applyCall(
         mode: input?.mode === 'direct' ? 'direct' : 'proxy'
       });
       return { doc: base, summary: res.summary };
+    }
+    if (act === 'read') {
+      // Открыть сайт (если дан url) и сразу вернуть текст страницы и ссылки: агент
+      // забирает информацию в контекст одним вызовом, без отдельных text/eval.
+      const url = String(input?.url ?? '').trim();
+      let opened = '';
+      if (url) {
+        const res = await openSite(url, { mode: input?.mode === 'direct' ? 'direct' : 'proxy' });
+        opened = res.summary.split(' Дальше по нему:')[0] + '\n';
+      }
+      const sel = input?.selector ? String(input.selector) : '';
+      const txt = await runBrowserAction('text', { ...(input ?? {}), action: 'text', selector: sel });
+      const links = await runBrowserAction('eval', {
+        ...(input ?? {}),
+        action: 'eval',
+        code: "Array.from(document.querySelectorAll('a[href]')).slice(0,40).map(a => ((a.innerText||'').trim().replace(/\\s+/g,' ').slice(0,80) || 'ссылка') + ' — ' + a.href).join('\\n')"
+      });
+      const linkBlock = links.startsWith('Результат: ') ? links.slice('Результат: '.length) : links;
+      const out = opened + txt + (linkBlock && !/^undefined$/i.test(linkBlock.trim()) ? '\nСсылки на странице:\n' + linkBlock.slice(0, 1800) : '');
+      return { doc: base, summary: out.slice(0, Math.max(1500, Math.min(9000, Number(input?.limit) * 10 || 7000))) };
     }
     const summary = await runBrowserAction(act, input ?? {});
     return { doc: base, summary };
