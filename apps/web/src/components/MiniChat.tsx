@@ -59,6 +59,9 @@ interface MiniMsg {
   show?: ShownFile[];
   /** Расход токенов на этот ответ: вход → выход и доля входа из кэша провайдера. */
   usage?: TurnUsage;
+  /** Сообщение отправлено, пока агент работает: ждёт передачи на следующем шаге. */
+  queued?: boolean;
+  qid?: string;
 }
 
 /** Токены числом с разрядкой: 12 345. */
@@ -252,6 +255,8 @@ export default function MiniChat() {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const busyRef = useRef(false);
   busyRef.current = busy;
+  /** Сообщения, написанные во время работы агента: уходят в модель на следующем шаге. */
+  const pendingRef = useRef<{ qid: string; text: string }[]>([]);
   // Живой расход токенов текущего ответа: обновляется после каждого запроса к модели.
   const liveUsage = busy ? peekTurnUsage() : null;
 
@@ -369,17 +374,23 @@ export default function MiniChat() {
 
   const patchLast = (fn: (last: MiniMsg) => MiniMsg) => {
     const list = messagesRef.current.slice();
-    const idx = list.length - 1;
-    if (idx >= 0 && list[idx].role === 'assistant') list[idx] = fn(list[idx]);
+    // Пока агент отвечает, в конец ленты могут встать сообщения пользователя —
+    // обновляем последний ответ агента (он всё ещё «текущий»).
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].role === 'assistant') {
+        list[i] = fn(list[i]);
+        break;
+      }
+    }
     applyMsgs(list);
   };
 
   /** Отправить сообщение модели и дописать потоковый ответ. Возвращает текст ответа. */
-  const runReply = async (text: string): Promise<string> => {
-    if (!text || busyRef.current) return '';
+  const runReply = async (text: string, opts?: { queued?: boolean }): Promise<string> => {
+    if (busyRef.current || (!text && !opts?.queued)) return '';
     const now = Date.now();
     const started = Date.now();
-    const base = [...messagesRef.current, { role: 'user' as const, text, at: now }];
+    const base = opts?.queued ? [...messagesRef.current] : [...messagesRef.current, { role: 'user' as const, text, at: now }];
     const history = base.slice(-16).map((m) => ({ role: m.role, content: m.text }));
     applyMsgs([...base, { role: 'assistant', text: '', at: now + 1 }]);
     busyRef.current = true;
@@ -423,6 +434,15 @@ export default function MiniChat() {
         multitask,
         branching,
         call: call.activeRef.current.active,
+        // Сообщения, которые пользователь написал во время работы, забираем перед следующим шагом.
+        takeUserMessages: () => {
+          const q = pendingRef.current;
+          if (!q.length) return [];
+          pendingRef.current = [];
+          const ids = new Set(q.map((x) => x.qid));
+          applyMsgs(messagesRef.current.map((m) => (m.qid && ids.has(m.qid) ? { ...m, queued: false } : m)));
+          return q.map((x) => x.text);
+        },
         // Ветка контекста: карточка с шагами, токенами, кнопкой остановки и логом.
         onBranch: (ev: BranchEvent) => {
           if (ev.phase === 'start') {
@@ -570,9 +590,18 @@ export default function MiniChat() {
       setBusy(false);
       window.setTimeout(() => inputRef.current?.focus(), 0);
     }
-    const last = messagesRef.current[messagesRef.current.length - 1];
+    const lastAssistant = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
+    // Пока агент работал, пользователь прислал ещё сообщения, которые агент не успел
+    // забрать, — отвечаем на них следующим ходом сразу, без нажатия «Отправить».
+    if (!ctrl.signal.aborted && pendingRef.current.length) {
+      const rest = pendingRef.current;
+      pendingRef.current = [];
+      const ids = new Set(rest.map((x) => x.qid));
+      applyMsgs(messagesRef.current.map((m) => (m.qid && ids.has(m.qid) ? { ...m, queued: false } : m)));
+      void runReplyRef.current('', { queued: true });
+    }
     // Озвучиваем только итог: фразы между шагами уже сказаны по ходу работы.
-    return finalText || (last && last.role === 'assistant' ? last.text : '');
+    return finalText || (lastAssistant ? lastAssistant.text : '');
   };
   const runReplyRef = useRef(runReply);
   runReplyRef.current = runReply;
@@ -580,16 +609,31 @@ export default function MiniChat() {
 
   const send = async () => {
     const text = input.trim();
-    if (!text || busy) return;
+    if (!text) return;
     setInput('');
+    // Агент работает — сообщение сразу встаёт в чат и уходит агенту (на ближайший шаг
+    // или следующим ходом, если он уже дописывает ответ). Это основной способ письма.
+    if (busyRef.current) {
+      const qid = 'q' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      pendingRef.current.push({ qid, text });
+      applyMsgs([...messagesRef.current, { role: 'user', text, at: Date.now(), queued: true, qid }]);
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+      return;
+    }
     await runReply(text);
   };
 
   const stop = () => {
+    if (pendingRef.current.length) {
+      const ids = new Set(pendingRef.current.map((x) => x.qid));
+      pendingRef.current = [];
+      applyMsgs(messagesRef.current.map((m) => (m.qid && ids.has(m.qid) ? { ...m, queued: false } : m)));
+    }
     abortRef.current?.abort();
   };
 
   const clear = () => {
+    pendingRef.current = [];
     if (busyRef.current) abortRef.current?.abort();
     applyMsgs([]);
     saveMsgs([]);
@@ -680,7 +724,10 @@ export default function MiniChat() {
           messages.map((m, i) => (
             <div key={m.at + '-' + i} className={'mc-row ' + m.role}>
               {m.role === 'user' ? (
-                <div className="mc-bubble user">{m.text}</div>
+                <div className={'mc-bubble user' + (m.queued ? ' is-queued' : '')}>
+                  {m.text}
+                  {m.queued ? <span className="mc-queued-tag">передам агенту…</span> : null}
+                </div>
               ) : (
                 <div className={'mc-bubble agent' + (m.error ? ' is-err' : '')}>
                   <div className="mc-agent-head">
@@ -889,7 +936,7 @@ export default function MiniChat() {
           ref={inputRef}
           className="mc-input"
           rows={1}
-          placeholder="Спроси у модели…"
+          placeholder={busy ? 'Агент работает — пиши, сообщение уйдёт сразу…' : 'Спроси у модели…'}
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -919,21 +966,20 @@ export default function MiniChat() {
           <Icon name="phone" size={16} />
         </button>
         {busy ? (
-          <button type="button" className="mc-send is-stop" title="Остановить" aria-label="Остановить ответ" onClick={stop}>
-            <Icon name="stop" size={16} />
+          <button type="button" className="mc-stop mc-send is-stop" title="Остановить" aria-label="Остановить ответ" onClick={stop}>
+            <Icon name="stop" size={14} />
           </button>
-        ) : (
-          <button
-            type="button"
-            className="mc-send"
-            title="Отправить (Enter)"
-            aria-label="Отправить"
-            disabled={!input.trim()}
-            onClick={() => void send()}
-          >
-            <Icon name="arrowUp" size={18} />
-          </button>
-        )}
+        ) : null}
+        <button
+          type="button"
+          className="mc-send"
+          title={busy ? 'Отправить агенту (Enter) — сообщение уйдёт сразу' : 'Отправить (Enter)'}
+          aria-label="Отправить"
+          disabled={!input.trim()}
+          onClick={() => void send()}
+        >
+          <Icon name="arrowUp" size={18} />
+        </button>
       </div>
       <VoiceCall call={call} model={model} onVoice={() => setVoiceOpen(true)} />
       <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />

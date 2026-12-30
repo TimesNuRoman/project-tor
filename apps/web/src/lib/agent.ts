@@ -208,6 +208,8 @@ export interface AgentRunOptions {
   /** Модель перед вызовом инструментов сказала короткую фразу — что делает между шагами. */
   onTurnText?: (agent: string, text: string) => void;
   /** Сигнал остановки — агент прерывает работу на текущем шаге. */
+  /** Пользователь прислал сообщение, пока агент работает: забрать новые реплики перед следующим шагом. */
+  takeUserMessages?: () => string[];
   /** Агент закончил свою часть работы. */
   onAgentDone?: (agent: string) => void;
   /** Сообщение о сбое протокола — показываем пользователю. */
@@ -558,6 +560,8 @@ export interface MiniAgentHooks {
   branching?: BranchingMode;
   /** Автоответ на входящее в Telegram: только telegram/vmemory/notify, без веток и лишних шагов. */
   autoReply?: boolean;
+  /** Сообщения, которые пользователь написал в мини-чате, пока агент работает. */
+  takeUserMessages?: () => string[];
   /** События ветки: старт с кнопкой остановки, финиш с итогом и логом. */
   onBranch?: (ev: BranchEvent) => void;
 }
@@ -669,7 +673,8 @@ export async function miniAgentReply(
     onImage: (_agent, url) => hooks.onImage?.(url),
     onNotify: (_agent, payload) => hooks.onNotify?.(payload),
     onBranch: (ev) => hooks.onBranch?.(ev),
-    onIssue: (text) => hooks.onIssue?.(text)
+    onIssue: (text) => hooks.onIssue?.(text),
+    takeUserMessages: hooks.takeUserMessages
   });
   const text = res.agents
     .map((a) => (a.text || '').trim())
@@ -1507,6 +1512,8 @@ async function runOne(
     await opts.waitResume?.();
     if (opts.shouldStop?.()) break;
     if (board) doc = board.read();
+    // Пользователь написал, пока агент работал: его реплики встают в переписку до следующего шага.
+    for (const t of opts.takeUserMessages?.() ?? []) convo.push({ role: 'user', content: t });
     // Окно контекста: приблизились к пределу — старая половина переписки отбрасывается.
     const fit = fitContextWindow(convo.slice(1), { system: String(convo[0]?.content ?? ''), maxTokens: windowTokens });
     if (fit.trimmed) {
@@ -2507,6 +2514,21 @@ async function runOneNative(
     await opts.waitResume?.();
     if (opts.shouldStop?.()) break;
     if (board) doc = board.read();
+    // Пользователь написал, пока агент работал: в Anthropic-переписке реплика
+    // дописывается текстовым блоком в конец (к последнему user-сообщению, чтобы роли чередовались).
+    for (const t of opts.takeUserMessages?.() ?? []) {
+      const block: AnthropicBlock = { type: 'text', text: t };
+      const lastMsg = messages[messages.length - 1];
+      if (lastMsg && lastMsg.role === 'user') {
+        if (typeof lastMsg.content === 'string') {
+          lastMsg.content = lastMsg.content ? [{ type: 'text', text: lastMsg.content }, block] : [block];
+        } else {
+          lastMsg.content = [...lastMsg.content, block];
+        }
+      } else {
+        messages.push({ role: 'user', content: [block] });
+      }
+    }
     // Контекст занят на 75% окна — старая часть сжимается в контрольную точку (резюме),
     // чтобы не терять её простым отбрасыванием и не тащить весь лог до предела.
     if (!opts.isSubagent) {
@@ -2819,6 +2841,8 @@ async function runOneNativeOpenAI(
     await opts.waitResume?.();
     if (opts.shouldStop?.()) break;
     if (board) doc = board.read();
+    // Пользователь написал, пока агент работал: реплика встаёт в переписку до следующего шага.
+    for (const t of opts.takeUserMessages?.() ?? []) messages.push({ role: 'user', content: t });
     // Контекст занят на 75% окна (не локальная модель) — старая часть сжимается в контрольную точку.
     if (!win && !opts.isSubagent) {
       const cp = await buildCheckpoint(messages.slice(1) as unknown as FitMessageLike[], {
