@@ -855,6 +855,42 @@ fn open_main(app: AppHandle) {
     show_main(&app);
 }
 
+/// Открыть внешнюю ссылку в системном браузере (OAuth-вход, документация, релизы).
+/// Разрешены только http(s): file://, javascript: и прочие схемы отклоняются.
+#[tauri::command]
+fn open_external(url: String) -> Result<(), String> {
+    let url = url.trim().to_string();
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("разрешены только http(s)-ссылки".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("cmd")
+            .args(["/C", "start", ""])
+            .raw_arg(format!("\"{}\"", url))
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(&url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -890,6 +926,7 @@ fn main() {
             live_get,
             live_close,
             open_main,
+            open_external,
             remote_info,
             tunnel_status,
             tunnel_start,
