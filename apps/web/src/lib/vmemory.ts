@@ -45,14 +45,15 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
     'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|tasks|manuals, limit, since) — поиск по словам; ' +
     'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
     'remember (text, title, tags, kind) — сохранить факт, договорённость или предпочтение в vMemory; ' +
-    'forget (id) — удалить свою запись; stats — сколько чего в памяти. ' +
+    'addline (id, line) — добавить отдельную строку в запись vMemory; remline (id, line | lineNo) — удалить строку из записи; ' +
+    'forget (id) — удалить свою запись целиком; stats — сколько чего в памяти. ' +
     'scope=steps — журнал шагов: каждый вызов инструмента с меткой label (что делаем) и его результат сохраняются туда автоматически; ' +
     'scope=manuals — инструкции по инструментам и правилам (ищи, если не знаешь, как делать или каким инструментом воспользоваться: query=консоль/dev/хостинг/…). ' +
     'Зови, когда пользователь ссылается на прошлый разговор, просит вспомнить/найти что обсуждали или нужно решение из истории.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'search | recent | get | remember | forget | stats' },
+      action: { type: 'string', description: 'search | recent | get | remember | addline | remline | forget | stats' },
       query: { type: 'string', description: 'Что найти: слова темы или вопроса' },
       scope: {
         type: 'string',
@@ -60,8 +61,10 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
       },
       limit: { type: 'number', description: 'Сколько результатов вернуть (по умолчанию 12)' },
       since: { type: 'string', description: 'Только свежее: 7d, 12h, 30d или дата' },
-      id: { type: 'string', description: 'id записи из search/recent (для get и forget)' },
-      text: { type: 'string', description: 'Что запомнить (remember)' },
+      id: { type: 'string', description: 'id записи из search/recent (для get, addline, remline и forget)' },
+      text: { type: 'string', description: 'Что запомнить (remember) или текст строки (addline)' },
+      line: { type: 'string', description: 'Строка записи: что добавить (addline) или что удалить (remline)' },
+      lineNo: { type: 'number', description: 'Номер строки для удаления (remline): 1 — первая' },
       title: { type: 'string', description: 'Короткий заголовок записи (remember)' },
       tags: { type: 'array', items: { type: 'string' }, description: 'Теги записи (remember)' },
       kind: { type: 'string', description: 'Тип записи: fact | decision | preference | episode | link | task' }
@@ -888,6 +891,85 @@ function forgetFact(input: Record<string, unknown>): string {
   return 'Удалил из vMemory: «' + hit.title + '» (' + hit.id + ').';
 }
 
+
+/* ---------------- построчное управление записями ---------------- */
+
+const MAX_FACT_LINES = 200;
+
+/** Строки записи: текст, разбитый по переводам строки, без пустых. */
+function factLines(text: string): string[] {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/** Добавить строку в запись vMemory (addline). */
+function addFactLine(input: Record<string, unknown>): string {
+  const id = str(input.id).trim();
+  if (!id) return 'Укажи id записи vMemory (начинается на vm_…).';
+  const line = oneLine(str(input.line ?? input.text ?? input.value)).trim();
+  if (!line) return 'Напиши line — какую строку добавить в запись.';
+  const facts = loadFacts();
+  const hit = facts.find((f) => f.id === id);
+  if (!hit) return 'Записи ' + id + ' в vMemory нет. Список: vmemory action=search scope=facts.';
+  const lines = factLines(hit.text);
+  if (lines.some((l) => norm(l) === norm(line))) {
+    return 'Такая строка в записи уже есть: «' + clip(line, 80) + '» (' + id + ').';
+  }
+  if (lines.length >= MAX_FACT_LINES) {
+    return (
+      'В записи уже ' + lines.length + ' строк — больше ' + MAX_FACT_LINES +
+      ' не добавляю. Удали лишние: vmemory action=remline id=' + id + ' lineNo=…'
+    );
+  }
+  const nextText = clip(lines.concat([line]).join('\n'), 8000);
+  const now = Date.now();
+  saveFacts(facts.map((f) => (f.id === id ? { ...f, text: nextText, updatedAt: now } : f)));
+  return 'Добавил строку в «' + hit.title + '» (' + id + '). Строк стало ' + factLines(nextText).length + '.';
+}
+
+/** Удалить строку из записи vMemory (remline): по номеру lineNo или по тексту line. */
+function removeFactLine(input: Record<string, unknown>): string {
+  const id = str(input.id).trim();
+  if (!id) return 'Укажи id записи vMemory (начинается на vm_…).';
+  const facts = loadFacts();
+  const hit = facts.find((f) => f.id === id);
+  if (!hit) return 'Записи ' + id + ' в vMemory нет. Список: vmemory action=search scope=facts.';
+  const lines = factLines(hit.text);
+  if (!lines.length) return 'В записи «' + hit.title + '» нет строк для удаления.';
+  const listed = lines.map((l, i) => i + 1 + '. ' + clip(l, 160)).join('\n');
+  const wanted = oneLine(str(input.line ?? input.text ?? input.value)).trim();
+  const no = Number(input.lineNo ?? input.no ?? input.index);
+  let pos = -1;
+  if (wanted) {
+    pos = lines.findIndex((l) => norm(l) === norm(wanted));
+    if (pos < 0) pos = lines.findIndex((l) => norm(l).includes(norm(wanted)));
+    if (pos < 0) pos = lines.findIndex((l) => norm(wanted).includes(norm(l)));
+  } else if (Number.isFinite(no) && no > 0) {
+    pos = Math.floor(no) - 1;
+  } else {
+    return (
+      'Скажи, какую строку удалить: line — текст или lineNo — номер (1 — первая). Строки записи «' +
+      hit.title + '»:\n' + listed
+    );
+  }
+  if (pos < 0 || pos >= lines.length) {
+    return 'Такой строки в записи «' + hit.title + '» нет. Сейчас там:\n' + listed;
+  }
+  const removed = lines.splice(pos, 1)[0];
+  const nextText = clip(lines.join('\n'), 8000);
+  const now = Date.now();
+  saveFacts(facts.map((f) => (f.id === id ? { ...f, text: nextText, updatedAt: now } : f)));
+  if (!lines.length) {
+    return (
+      'Удалил последнюю строку из «' + hit.title + '» (' + id + '): «' + clip(removed, 120) +
+      '». Запись осталась пустой — если больше не нужна, удали её: vmemory action=forget id=' + id
+    );
+  }
+  return 'Удалил строку из «' + hit.title + '» (' + id + '): «' + clip(removed, 120) + '». Осталось строк: ' + lines.length + '.';
+}
+
 async function memoryStats(): Promise<string> {
   const docs = await collectDocs();
   const counts: Record<string, number> = {};
@@ -897,7 +979,8 @@ async function memoryStats(): Promise<string> {
     'Виртуальная память приложения:\n' +
     lines.join('\n') +
     '\nОбласти для search/recent: all, ' + SCOPES.join(', ') +
-    '. Свои записи: action=remember (text, title, tags, kind); удалить: action=forget id.'
+    '. Свои записи: action=remember (text, title, tags, kind); добавить строку: action=addline (id, line); ' +
+    'удалить строку: action=remline (id, line | lineNo); удалить запись целиком: action=forget id.'
   );
 }
 
@@ -909,9 +992,11 @@ export async function runVmAction(action: string, input: Record<string, unknown>
     if (act === 'recent' || act === 'latest' || act === 'list') return await recentMemory(input);
     if (act === 'get' || act === 'open' || act === 'read') return await getMemoryItem(input);
     if (act === 'remember' || act === 'save' || act === 'add') return rememberFact(input);
+    if (act === 'addline' || act === 'appendline') return addFactLine(input);
+    if (act === 'remline' || act === 'delline' || act === 'deleteline' || act === 'removeline') return removeFactLine(input);
     if (act === 'forget' || act === 'delete' || act === 'remove') return forgetFact(input);
     if (act === 'stats' || act === 'status') return await memoryStats();
-    return 'Неизвестное действие vmemory: ' + act + ' (можно: search | recent | get | remember | forget | stats).';
+    return 'Неизвестное действие vmemory: ' + act + ' (можно: search | recent | get | remember | addline | remline | forget | stats).';
   } catch (e) {
     return 'Виртуальная память не ответила: ' + String((e as Error)?.message || e);
   }
@@ -1018,6 +1103,19 @@ export function vmForget(id: string): { ok: boolean; message: string } {
   const had = loadFacts().some((f) => f.id === id);
   const message = forgetFact({ id });
   return { ok: had, message };
+}
+
+/** Добавить строку в свою запись из интерфейса (addline). */
+export function vmAddLine(id: string, line: string): { ok: boolean; message: string } {
+  const message = addFactLine({ id, line });
+  return { ok: /^Добавил строку/.test(message), message };
+}
+
+/** Удалить строку из своей записи (remline): по номеру (с 1) или по тексту. */
+export function vmRemoveLine(id: string, target: string | number): { ok: boolean; message: string } {
+  const message =
+    typeof target === 'number' ? removeFactLine({ id, lineNo: target }) : removeFactLine({ id, line: target });
+  return { ok: /^(Удалил|Удалил последнюю)/.test(message), message };
 }
 
 /** Очистить журнал шагов целиком; возвращает, сколько записей удалено. */

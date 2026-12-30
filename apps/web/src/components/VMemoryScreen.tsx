@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
 import {
+  vmAddLine,
   vmAddTask,
   vmBrowse,
   vmClearSteps,
@@ -9,6 +10,7 @@ import {
   vmForget,
   vmItem,
   vmRemember,
+  vmRemoveLine,
   vmRemoveTask,
   vmTasks,
   vmToggleTask,
@@ -141,6 +143,7 @@ export default function VMemoryScreen({
   const [cText, setCText] = useState('');
   const [cTags, setCTags] = useState('');
   const [cKind, setCKind] = useState('fact');
+  const [lineDraft, setLineDraft] = useState('');
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
@@ -254,6 +257,21 @@ export default function VMemoryScreen({
     setOpenId(null);
     setOpenFull(null);
     setNote({ text: res.ok ? 'Запись удалена из vMemory' : res.message, err: !res.ok });
+    refresh();
+  };
+
+  const addLine = (id: string) => {
+    const res = vmAddLine(id, lineDraft);
+    setNote({ text: res.message, err: !res.ok });
+    if (res.ok) setLineDraft('');
+    if (res.ok) void vmItem(id).then((f) => { if (f) setOpenFull(f); });
+    refresh();
+  };
+
+  const removeLine = (id: string, target: string | number) => {
+    const res = vmRemoveLine(id, target);
+    setNote({ text: res.message, err: !res.ok });
+    if (res.ok) void vmItem(id).then((f) => { if (f) setOpenFull(f); });
     refresh();
   };
 
@@ -513,7 +531,41 @@ export default function VMemoryScreen({
                     </button>
                     {open ? (
                       <div className="vm-card-body">
-                        <pre className="vm-card-text">{full?.text || it.text}</pre>
+                        {it.scope === 'facts' ? (
+                          <div className="vm-lines">
+                            {(full?.text || it.text || '')
+                              .split(/\r?\n/)
+                              .map((l) => l.trim())
+                              .filter(Boolean)
+                              .map((l, i) => (
+                                <div className="vm-line" key={i}>
+                                  <span className="vm-line-text">{l}</span>
+                                  <button
+                                    className="vm-line-del"
+                                    onClick={() => removeLine(it.id, i + 1)}
+                                    title="Удалить строку"
+                                    aria-label={'Удалить строку: ' + l}
+                                  >
+                                    <Icon name="close" size={13} />
+                                  </button>
+                                </div>
+                              ))}
+                            <div className="vm-line-add">
+                              <input
+                                className="vm-input"
+                                value={lineDraft}
+                                placeholder="Добавить строку…"
+                                onChange={(e) => setLineDraft(e.target.value)}
+                                onKeyDown={(e) => { if (e.key === 'Enter') addLine(it.id); }}
+                              />
+                              <button className="vm-line-btn" onClick={() => addLine(it.id)}>
+                                Добавить
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <pre className="vm-card-text">{full?.text || it.text}</pre>
+                        )}
                         {it.tags && it.tags.length ? (
                           <div className="vm-tags">
                             {it.tags.map((t) => (
