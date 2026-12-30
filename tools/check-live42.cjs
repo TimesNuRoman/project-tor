@@ -13,7 +13,7 @@ const { chromium } = require('playwright');
   await page.getByTitle('Ключ MiniMax').click();
   await page.waitForTimeout(400);
   const modal = await page.locator('.key-modal').count();
-  await page.locator('.key-modal input').fill('REDACTED_MINIMAX_KEY_USE_ENV_MINIMAX_API_KEY');
+  await page.locator('.key-modal input').fill(process.env.MINIMAX_API_KEY || '');
   await page.getByRole('button', { name: 'Сохранить' }).click();
   await page.waitForTimeout(600);
   await page.locator('.composer .pick-model').click();

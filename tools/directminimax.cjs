@@ -5,11 +5,11 @@ const { chromium } = require('playwright');
   const errs = [];
   page.on('pageerror', e => errs.push(e.message));
   await page.goto('http://127.0.0.1:4174/#/app/editor', { waitUntil: 'networkidle' });
-  await page.evaluate(() => {
+  await page.evaluate((key) => {
     localStorage.removeItem('panel.token');
     localStorage.removeItem('panel.serverUrl');
-    localStorage.setItem('panel.minimaxKey', 'REDACTED_MINIMAX_KEY_USE_ENV_MINIMAX_API_KEY');
-  });
+    localStorage.setItem('panel.minimaxKey', key);
+  }, process.env.MINIMAX_API_KEY || '');
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(1200);
   const model = await page.locator('.composer .pick-model .pick-label').innerText().catch(() => '—');

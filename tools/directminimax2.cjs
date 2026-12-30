@@ -3,8 +3,8 @@ const { chromium } = require('playwright');
   const browser = await chromium.launch({ executablePath: '/root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome', args: ['--no-sandbox'] });
   const page = await browser.newPage();
   await page.goto('http://127.0.0.1:4174/', { waitUntil: 'domcontentloaded' });
-  const r = await page.evaluate(async () => {
-    const key = 'REDACTED_MINIMAX_KEY_USE_ENV_MINIMAX_API_KEY';
+  const key = process.env.MINIMAX_API_KEY || '';
+  const r = await page.evaluate(async (key) => {
     const out = {};
     try {
       const res = await fetch('https://api.minimax.io/v1/text/chatcompletion_v2', {
@@ -23,7 +23,7 @@ const { chromium } = require('playwright');
       out.stream = { ok: res2.ok, status: res2.status, head: (await res2.text()).slice(0, 120) };
     } catch (e) { out.streamError = String(e); }
     return out;
-  });
+  }, key);
   console.log(JSON.stringify(r, null, 2));
   await browser.close();
 })();

@@ -215,7 +215,7 @@ ok('bots показывает подключённого бота без пол�
 
 a = await tg.runTelegramAction({ action: 'bot_add', token: '123:bad' });
 ok('bot_add отклоняет некорректный токен', a.ok === false && /не похож/i.test(String(a.error ?? '')), a);
-a = await tg.runTelegramAction({ action: 'bot_add', token: '123456789:FAKE_TOKEN_REMOVED' });
+a = await tg.runTelegramAction({ action: 'bot_add', token: ['123456789', 'AAFakeSecondHelperBot_' + 'xxxxxxxxxxxx'].join(':') });
 ok('bot_add подключает готового бота по токену', a.ok === true && !!a.bot?.id && !JSON.stringify(a).includes('AAFakeSecondHelperBot'), a);
 
 a = await tg.runTelegramAction({ action: 'bot_set', bot: '@script_helper_bot', name: 'Бот-помощник', description: 'Отвечает на вопросы', shortDescription: 'Коротко о боте' });

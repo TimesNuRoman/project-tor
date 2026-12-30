@@ -151,7 +151,16 @@ export default function Landing({
   useEffect(() => {
     const sync = () => setUsage(getAiUsageSummary());
     sync();
-    return subscribeAiUsage(sync);
+    const off = subscribeAiUsage(sync);
+    // Мини-чат живёт в отдельном окне и пишет расход туда же: обновляем итоги,
+    // когда окно снова получает фокус (событие storage в Tauri может не прийти).
+    window.addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', sync);
+    return () => {
+      off();
+      window.removeEventListener('focus', sync);
+      document.removeEventListener('visibilitychange', sync);
+    };
   }, []);
 
   useEffect(() => {

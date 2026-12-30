@@ -6,9 +6,9 @@ const { chromium } = require('playwright');
   page.on('pageerror', e => errs.push(e.message));
   await page.goto('https://panel-editor.space.mcode.io/?v=43#/app/editor', { waitUntil: 'networkidle', timeout: 45000 });
   await page.waitForTimeout(1000);
-  await page.evaluate(() => {
-    localStorage.setItem('panel.minimaxKey', 'REDACTED_MINIMAX_KEY_USE_ENV_MINIMAX_API_KEY');
-  });
+  await page.evaluate((key) => {
+    localStorage.setItem('panel.minimaxKey', key);
+  }, process.env.MINIMAX_API_KEY || '');
   await page.reload({ waitUntil: 'networkidle' });
   await page.waitForTimeout(1000);
   await page.locator('.composer .pick-model').click();

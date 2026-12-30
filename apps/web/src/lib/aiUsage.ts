@@ -3,6 +3,7 @@ import {
   normalizeAiUsageRecord,
   summarizeAiUsage,
   usageCostUsd,
+  usageDayKey,
   type AiUsageRecord,
   type AiUsageSummary
 } from '@panel/core';
@@ -11,47 +12,129 @@ export { estimateTokens } from '@panel/core';
 
 /** Хранилище статистики ИИ в браузере: одна запись — один запрос к модели. */
 const KEY = 'panel.aiUsage.v1';
-/** Больше не храним: старые записи вытесняются, чтобы не раздувать localStorage. */
+/** Дневные агрегаты записей, вытесненных из основного списка: итоги за всё время не теряются. */
+const ARCHIVE_KEY = 'panel.aiUsage.archive.v1';
+/** Больше не храним: старые записи сворачиваются в дневной архив, чтобы не раздувать localStorage. */
 const MAX_RECORDS = 2000;
+const MAX_ARCHIVE = 4000;
 const EVENT = 'panel:ai-usage';
+/** Канал для других окон приложения (мини-чат): сообщение о новой записи. */
+const BC_NAME = 'panel-ai-usage';
 
-let cache: AiUsageRecord[] | null = null;
-
-function read(): AiUsageRecord[] {
-  if (cache) return cache;
-  let list: AiUsageRecord[] = [];
+function parseRecords(raw: string | null): AiUsageRecord[] {
+  if (!raw) return [];
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        list = parsed.filter((r): r is AiUsageRecord => !!r && typeof r === 'object' && typeof r.at === 'number');
-      }
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return parsed.filter((r): r is AiUsageRecord => !!r && typeof r === 'object' && typeof r.at === 'number');
     }
   } catch {
-    list = [];
+    /* битый JSON — считаем, что записей нет */
   }
-  cache = list;
-  return list;
+  return [];
 }
 
-function write(list: AiUsageRecord[]): void {
-  cache = list;
+/**
+ * Всегда читаем localStorage: статистику пишут и другие окна приложения
+ * (мини-чат — отдельное окно), а кеш в памяти окна делал записи невидимыми
+ * и приводил к их перезаписи устаревшим списком.
+ */
+function read(): AiUsageRecord[] {
   try {
-    localStorage.setItem(KEY, JSON.stringify(list));
+    return parseRecords(localStorage.getItem(KEY));
+  } catch {
+    return [];
+  }
+}
+
+function readArchive(): AiUsageRecord[] {
+  try {
+    return parseRecords(localStorage.getItem(ARCHIVE_KEY));
+  } catch {
+    return [];
+  }
+}
+
+function persist(key: string, list: AiUsageRecord[]): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(list));
   } catch {
     // переполнение хранилища — оставляем только свежую половину
     try {
-      localStorage.setItem(KEY, JSON.stringify(list.slice(-Math.floor(MAX_RECORDS / 2))));
+      localStorage.setItem(key, JSON.stringify(list.slice(-Math.floor(list.length / 2))));
     } catch {
       /* хранилище недоступно — статистика живёт до перезагрузки */
     }
   }
+}
+
+function notify(): void {
   try {
     window.dispatchEvent(new CustomEvent(EVENT));
   } catch {
     /* вне браузера */
   }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const bc = new BroadcastChannel(BC_NAME);
+      bc.postMessage('changed');
+      bc.close();
+    }
+  } catch {
+    /* нет BroadcastChannel — другие окна обновятся по storage или фокусу */
+  }
+}
+
+function writeRecords(list: AiUsageRecord[]): void {
+  persist(KEY, list);
+  notify();
+}
+
+function archiveKey(r: AiUsageRecord): string {
+  return [usageDayKey(r.at), r.provider, r.model, r.agent ?? '', r.estimated ? 1 : 0, r.ok === false ? 0 : 1].join('|');
+}
+
+/** Свернуть вытесненные записи в дневные агрегаты (запросы суммируются). */
+function foldIntoArchive(dropped: AiUsageRecord[]): void {
+  if (!dropped.length) return;
+  const byKey = new Map<string, AiUsageRecord>();
+  for (const raw of readArchive()) {
+    const r = normalizeAiUsageRecord(raw);
+    byKey.set(archiveKey(r), r);
+  }
+  for (const raw of dropped) {
+    const r = normalizeAiUsageRecord(raw);
+    const key = archiveKey(r);
+    const cur = byKey.get(key);
+    const addReq = Math.max(1, r.requests ?? 1);
+    if (!cur) {
+      byKey.set(key, { ...r, requests: addReq });
+      continue;
+    }
+    const curReq = Math.max(1, cur.requests ?? 1);
+    const cacheRead = (cur.cacheReadTokens ?? 0) + (r.cacheReadTokens ?? 0);
+    const cacheWrite = (cur.cacheWriteTokens ?? 0) + (r.cacheWriteTokens ?? 0);
+    const durationMs = (cur.durationMs ?? 0) + (r.durationMs ?? 0);
+    const costUsd = Math.round(((cur.costUsd ?? 0) + (r.costUsd ?? 0)) * 1e6) / 1e6;
+    byKey.set(key, {
+      at: Math.max(cur.at, r.at),
+      provider: cur.provider,
+      model: cur.model,
+      ...(cur.agent ? { agent: cur.agent } : {}),
+      promptTokens: cur.promptTokens + r.promptTokens,
+      completionTokens: cur.completionTokens + r.completionTokens,
+      totalTokens: cur.totalTokens + r.totalTokens,
+      ...(cacheRead ? { cacheReadTokens: cacheRead } : {}),
+      ...(cacheWrite ? { cacheWriteTokens: cacheWrite } : {}),
+      ...(cur.estimated || r.estimated ? { estimated: true } : {}),
+      ...(durationMs ? { durationMs } : {}),
+      ...(costUsd ? { costUsd } : {}),
+      ...(cur.ok === false || r.ok === false ? { ok: false } : {}),
+      requests: curReq + addReq
+    });
+  }
+  const merged = Array.from(byKey.values()).sort((a, b) => a.at - b.at);
+  persist(ARCHIVE_KEY, merged.slice(-MAX_ARCHIVE));
 }
 
 export function getAiUsageRecords(): AiUsageRecord[] {
@@ -68,8 +151,19 @@ export function recordAiUsage(
       // пустой запрос без токенов не храним
       if (rec.promptTokens <= 0 && rec.completionTokens <= 0) return null;
     }
+    // Свежий список из localStorage, а не из памяти окна: так записи других окон не теряются.
     const list = read().concat(rec);
-    write(list.length > MAX_RECORDS ? list.slice(list.length - MAX_RECORDS) : list);
+    if (list.length > MAX_RECORDS) {
+      const cut = list.length - MAX_RECORDS;
+      try {
+        foldIntoArchive(list.slice(0, cut));
+      } catch {
+        /* архив не сохранился — свежие записи всё равно сохраняем */
+      }
+      writeRecords(list.slice(cut));
+    } else {
+      writeRecords(list);
+    }
     return rec;
   } catch {
     return null;
@@ -77,20 +171,38 @@ export function recordAiUsage(
 }
 
 export function clearAiUsage(): void {
-  write([]);
+  persist(ARCHIVE_KEY, []);
+  writeRecords([]);
 }
 
 export function subscribeAiUsage(listener: () => void): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === KEY || e.key === ARCHIVE_KEY || e.key === null) listener();
+  };
   window.addEventListener(EVENT, listener);
-  window.addEventListener('storage', listener);
+  window.addEventListener('storage', onStorage);
+  let bc: BroadcastChannel | null = null;
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      bc = new BroadcastChannel(BC_NAME);
+      bc.onmessage = () => listener();
+    } catch {
+      bc = null;
+    }
+  }
   return () => {
     window.removeEventListener(EVENT, listener);
-    window.removeEventListener('storage', listener);
+    window.removeEventListener('storage', onStorage);
+    try {
+      bc?.close();
+    } catch {
+      /* уже закрыт */
+    }
   };
 }
 
 export function getAiUsageSummary(now: number = Date.now()): AiUsageSummary {
-  return summarizeAiUsage(read(), now, 7);
+  return summarizeAiUsage(read().concat(readArchive()), now, 7);
 }
 
 /** Человеческое имя провайдера для карточки на главной. */
