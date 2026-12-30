@@ -1754,20 +1754,24 @@ export default function AgentPanel({
             }
             if (isEnter && !e.shiftKey) {
               e.preventDefault();
-              if (busy) enqueue(input);
-              else void send(input);
+              if (busy) {
+                // В свёрнутом чате не копим очередь: сообщение уходит сразу в чат.
+                if (mode === 'compact') sendNow(input);
+                else enqueue(input);
+              } else void send(input);
             }
           }}
         />
         <div className="pill-actions">
           <div className="pill-left">
             <button
-              className="ico-btn"
+              className="ico-btn pill-plus"
               data-pick="context"
-              title="Add to context"
+              title="Добавить в контекст: доска, фото или файл"
+              aria-label="Добавить в контекст"
               onClick={(e) => setCtxAnchor(ctxAnchor ? null : e.currentTarget.getBoundingClientRect())}
             >
-              <Icon name="plus" size={20} />
+              <Icon name="plus" size={mode === 'compact' ? 26 : 20} />
             </button>
             <button
               className="ico-btn"
@@ -1840,27 +1844,61 @@ export default function AgentPanel({
           </button>
           <button
             className={'ico-btn mic' + (listening ? ' listening' : '')}
+            data-pill="mic"
             title={listening ? 'Остановить запись' : 'Голосовой ввод'}
             onClick={() => (listening ? stopVoice() : startVoice())}
           >
             <Icon name="mic" size={20} />
           </button>
-          {busy && input.trim() ? (
-            <button
-              className="send-btn now"
-              onClick={() => sendNow(input)}
-              title="Отправить сейчас — текущая задача прервётся"
-            >
-              <Icon name="stop" size={18} />
-            </button>
-          ) : null}
-          <button
-            className="send-btn"
-            onClick={() => (busy ? enqueue(input) : void send(input))}
-            title={busy ? 'Добавить в очередь' : 'Отправить'}
-          >
-            <Icon name={busy ? 'plus' : 'arrowUp'} size={20} />
-          </button>
+          {mode === 'compact' ? (
+            busy && !input.trim() ? (
+              <button
+                className="send-btn stop"
+                data-pill="stop"
+                title="Остановить агента"
+                aria-label="Остановить агента"
+                onClick={() => {
+                  stopRef.current[activeId] = true;
+                  pausedRef.current[activeId] = false;
+                  setPausedMap((m) => ({ ...m, [activeId]: false }));
+                  abortRun(activeId);
+                  setNote('Останавливаю…');
+                }}
+              >
+                <Icon name="stop" size={18} />
+              </button>
+            ) : (
+              <button
+                className="send-btn"
+                data-pill="send"
+                disabled={!input.trim()}
+                title={busy ? 'Отправить сразу — текущая задача прервётся' : 'Отправить'}
+                aria-label="Отправить"
+                onClick={() => (busy ? sendNow(input) : void send(input))}
+              >
+                <Icon name="arrowUp" size={20} />
+              </button>
+            )
+          ) : (
+            <>
+              {busy && input.trim() ? (
+                <button
+                  className="send-btn now"
+                  onClick={() => sendNow(input)}
+                  title="Отправить сейчас — текущая задача прервётся"
+                >
+                  <Icon name="stop" size={18} />
+                </button>
+              ) : null}
+              <button
+                className="send-btn"
+                onClick={() => (busy ? enqueue(input) : void send(input))}
+                title={busy ? 'Добавить в очередь' : 'Отправить'}
+              >
+                <Icon name={busy ? 'plus' : 'arrowUp'} size={20} />
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>
