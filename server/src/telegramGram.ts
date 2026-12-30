@@ -4,11 +4,13 @@
  * не тянет библиотеку в старт.
  */
 import { Api, TelegramClient } from 'telegram';
-import { NewMessage } from 'telegram/events';
+import { NewMessage, Raw } from 'telegram/events';
 import { StringSession } from 'telegram/sessions';
 import { computeCheck } from 'telegram/Password';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { transcribeLocal } from './stt.js';
+import { oggOpusToWav } from './voiceOgg.js';
 import type {
   TgAuthResult,
   TgBackend,
@@ -167,16 +169,126 @@ export function createTelegramBackend(): TgBackend {
   let pending: { client: TelegramClient; phone: string; phoneCodeHash: string } | null = null;
   let incomingCb: ((msg: TgIncomingRaw) => void) | null = null;
   let handlerClient: TelegramClient | null = null;
+  let rawClient: TelegramClient | null = null;
+  let identity: { id: string; username: string } | null = null;
+  /** Id сообщений, отправленных агентом через этот бэкенд: их не считаем входящими (защита от петли). */
+  const sentIds = new Set<string>();
+  /** Эхо наших отправок: событие может прийти раньше, чем вернётся id сообщения. */
+  const ownEchoes: { chatId: string; text: string; voice: boolean; at: number }[] = [];
+  const transcribeWaiters = new Map<string, (text: string) => void>();
 
-  /** Повесить на клиента обработчик входящих сообщений (один раз на клиента). */
+  function rememberSent(chatId: string, id: number): void {
+    if (!chatId || !id) return;
+    sentIds.add(chatId + ':' + String(id));
+    while (sentIds.size > 500) {
+      const first = sentIds.values().next().value;
+      if (first === undefined) break;
+      sentIds.delete(first);
+    }
+  }
+
+  async function identityOf(c: TelegramClient): Promise<{ id: string; username: string }> {
+    if (identity) return identity;
+    try {
+      const u: any = await c.getMe();
+      identity = { id: String(u?.id ?? u?.userId ?? ''), username: String(u?.username ?? '') };
+    } catch {
+      identity = { id: '', username: '' };
+    }
+    return identity;
+  }
+
+  /** Обновления о расшифровке голосовых: Telegram присылает текст отдельным UpdateTranscribedAudio. */
+  function attachRaw(c: TelegramClient): void {
+    if (rawClient === c) return;
+    rawClient = c;
+    c.addEventHandler((upd: any) => {
+      try {
+        if (String(upd?.className ?? '') !== 'UpdateTranscribedAudio') return;
+        if (upd?.pending === true) return;
+        const key = String(upd?.transcriptionId ?? '');
+        if (!key) return;
+        const fn = transcribeWaiters.get(key);
+        if (!fn) return;
+        transcribeWaiters.delete(key);
+        fn(String(upd?.text ?? '').trim());
+      } catch {
+        /* не ломаем обработчик апдейтов */
+      }
+    }, new Raw({}));
+  }
+
+  /** Быстрая расшифровка голосового на серверах Telegram (не требует локальной модели). */
+  async function transcribeByTelegram(c: TelegramClient, entity: any, msgId: number): Promise<string> {
+    if (!entity || !msgId) return '';
+    const peer = await c.getInputEntity(entity);
+    const res: any = await withTimeout(c.invoke(new Api.messages.TranscribeAudio({ peer, msgId } as any)), 9000, 'TIMEOUT');
+    const text = String(res?.text ?? '').trim();
+    if (!res?.pending) return text;
+    const key = String(res?.transcriptionId ?? '');
+    if (!key) return text;
+    return await new Promise<string>((resolve) => {
+      const timer = setTimeout(() => {
+        transcribeWaiters.delete(key);
+        resolve(text);
+      }, 6000);
+      transcribeWaiters.set(key, (t: string) => {
+        clearTimeout(timer);
+        resolve(t || text);
+      });
+    });
+  }
+
+  /** Запасная расшифровка: скачать OGG Opus и распознать локальной моделью (Whisper / Vosk / Parakeet). */
+  async function transcribeByLocal(c: TelegramClient, msg: any): Promise<string> {
+    const buf: any = await withTimeout(c.downloadMedia(msg.media, {} as any) as Promise<any>, 12000, 'TIMEOUT');
+    if (!buf || typeof buf === 'string') return '';
+    const wav = oggOpusToWav(buf as Buffer);
+    const res: any = await withTimeout(transcribeLocal({ audio: wav.toString('base64'), language: 'ru' }), 20000, 'TIMEOUT');
+    return String(res?.text ?? '').trim();
+  }
+
+  function mentionsMe(msg: any, my: { id: string; username: string }): boolean {
+    const text = String(msg?.message ?? msg?.text ?? '');
+    if (my.username) {
+      const u = my.username.replace(/[.*+?^$()|[\]{}\\]/g, '\\$&');
+      if (new RegExp('@' + u + '(?![A-Za-z0-9_])', 'i').test(text)) return true;
+    }
+    const ents: any[] = Array.isArray(msg?.entities) ? msg.entities : [];
+    for (const e of ents) {
+      const cn = String(e?.className ?? '');
+      if (cn === 'MessageEntityMention' && my.username) {
+        const off = Number(e.offset) || 0;
+        const len = Number(e.length) || 0;
+        if (text.slice(off, off + len).toLowerCase() === ('@' + my.username).toLowerCase()) return true;
+      }
+      if (/MentionName/.test(cn) && my.id && String(e?.userId ?? '') === String(my.id)) return true;
+    }
+    return false;
+  }
+
+  async function isReplyToMyMessage(c: TelegramClient, entity: any, msg: any): Promise<boolean> {
+    const rid = Number(msg?.replyTo?.replyToMsgId ?? 0);
+    if (!rid || !entity) return false;
+    try {
+      const arr: any = await c.getMessages(entity, { ids: [rid] } as any);
+      const m = Array.isArray(arr) ? arr[0] : arr;
+      return !!m?.out;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Повесить на клиента обработчики входящих и расшифровки голосовых (один раз на клиента). */
   function attachIncoming(c: TelegramClient): void {
     if (!incomingCb || handlerClient === c) return;
     handlerClient = c;
+    attachRaw(c);
     c.addEventHandler(async (event: any) => {
       if (!incomingCb) return;
       try {
         const msg = event?.message;
-        if (!msg || msg.out) return;
+        if (!msg || !msg.id) return;
         if (event.isChannel && !event.isGroup) return;
         let chatEntity: any = null;
         try {
@@ -188,31 +300,91 @@ export function createTelegramBackend(): TgBackend {
         if (chatType === 'channel') return;
         const chatId = String(chatEntity?.id ?? event.chatId ?? msg.chatId ?? msg.peerId?.userId ?? msg.peerId?.channelId ?? '');
         if (!chatId) return;
-        const text = String(msg.message ?? msg.text ?? '').trim();
+        const textRaw = String(msg.message ?? msg.text ?? '').trim();
         const media = mediaKind(msg);
-        if (!text && !media) return;
-        let sender = '';
-        try {
-          sender = entityTitle(await msg.getSender());
-        } catch {
-          sender = await cachedSender(msg, c).catch(() => '');
+        if (!textRaw && !media) return;
+        const my = await identityOf(c);
+        const selfChat =
+          chatType === 'user' && !!my.id && (String(chatEntity?.id ?? '') === my.id || String(msg.peerId?.userId ?? '') === my.id);
+        if (msg.out) {
+          // Исходящие интересны только в «Избранном» (владелец пишет себе) и только не наши собственные.
+          if (!selfChat) return;
+          const key = chatId + ':' + String(msg.id);
+          if (sentIds.has(key)) {
+            sentIds.delete(key);
+            return;
+          }
+          const now = Date.now();
+          for (let i = ownEchoes.length - 1; i >= 0; i--) {
+            const e = ownEchoes[i];
+            if (now - e.at > 30000) {
+              ownEchoes.splice(i, 1);
+              continue;
+            }
+            if (e.chatId !== chatId) continue;
+            if (e.voice && media === 'voice') {
+              ownEchoes.splice(i, 1);
+              return;
+            }
+            if (!e.voice && textRaw && e.text === textRaw) {
+              ownEchoes.splice(i, 1);
+              return;
+            }
+          }
         }
-        if (!sender && event.isPrivate) sender = entityTitle(chatEntity);
+        let text = textRaw;
+        let transcribed = false;
+        if (!text && media === 'voice') {
+          // Голосовое: сначала быстрая расшифровка на серверах Telegram, затем локальная модель.
+          try {
+            text = await transcribeByTelegram(c, chatEntity, Number(msg.id));
+          } catch {
+            /* серверная расшифровка недоступна (нет Premium или ошибка) */
+          }
+          if (!text) {
+            try {
+              text = await transcribeByLocal(c, msg);
+            } catch {
+              /* локальный движок не установлен или не справился */
+            }
+          }
+          if (text) transcribed = true;
+        }
+        let mentions = false;
+        let replyTo = false;
+        if (chatType === 'group' && !msg.out) {
+          mentions = mentionsMe(msg, my);
+          if (!mentions) replyTo = await isReplyToMyMessage(c, chatEntity, msg);
+        }
+        let sender = '';
+        if (!msg.out) {
+          try {
+            sender = entityTitle(await msg.getSender());
+          } catch {
+            sender = await cachedSender(msg, c).catch(() => '');
+          }
+          if (!sender && event.isPrivate) sender = entityTitle(chatEntity);
+        }
         incomingCb({
           chatId,
           chatTitle: entityTitle(chatEntity) || sender || chatId,
           chatType,
           ...(entityUsername(chatEntity) ? { chatUsername: entityUsername(chatEntity) } : {}),
-          messageId: Number(msg.id ?? 0),
-          from: sender || 'собеседник',
+          messageId: Number(msg.id),
+          from: msg.out ? 'Вы' : sender || 'собеседник',
           text,
           ...(media ? { media } : {}),
-          date: Number(msg.date ?? 0)
+          date: Number(msg.date ?? 0),
+          ...(msg.out ? { out: true } : {}),
+          ...(selfChat ? { self: true } : {}),
+          ...(mentions ? { mentionsMe: true } : {}),
+          ...(replyTo ? { replyToMe: true } : {}),
+          ...(transcribed ? { transcribed: true } : {})
         });
       } catch {
         /* одно сообщение не должно ронять обработчик */
       }
-    }, new NewMessage({ incoming: true }));
+    }, new NewMessage({}));
   }
 
   function filesRoot(): string {
@@ -371,6 +543,9 @@ export function createTelegramBackend(): TgBackend {
       const c = new TelegramClient(new StringSession(session), apiId, apiHash, clientOptions() as any);
       await withTimeout(c.connect(), 25000, 'TIMEOUT');
       client = c;
+      identity = null;
+      rawClient = null;
+      handlerClient = null;
       try {
         const ok = await withTimeout(c.isUserAuthorized(), 15000, 'TIMEOUT');
         if (!ok) throw new Error('AUTH_KEY_UNREGISTERED');
@@ -531,12 +706,45 @@ export function createTelegramBackend(): TgBackend {
     async sendMessage(opts) {
       const c = requireClient();
       const entity = await resolveEntity(opts.chat);
+      const chatId = String(entity?.id ?? '');
+      ownEchoes.push({ chatId, text: opts.text, voice: false, at: Date.now() });
       const msg: any = await c.sendMessage(entity, {
         message: opts.text,
         ...(opts.replyTo ? { replyTo: opts.replyTo } : {})
       } as any);
-      const chat: TgDialog = { id: String(entity?.id ?? ''), title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+      rememberSent(chatId, Number(msg?.id ?? 0));
+      const chat: TgDialog = { id: chatId, title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
       return { chat, message: { id: Number(msg?.id ?? 0), chatId: chat.id, date: Number(msg?.date ?? Math.floor(Date.now() / 1000)), from: 'Вы', text: opts.text, out: true } };
+    },
+
+    async sendVoice(opts) {
+      const c = requireClient();
+      const entity = await resolveEntity(opts.chat);
+      const chatId = String(entity?.id ?? '');
+      const duration = Math.max(1, Math.round(Number(opts.durationSec) || 1));
+      ownEchoes.push({ chatId, text: '', voice: true, at: Date.now() });
+      const file = Buffer.from(opts.ogg) as Buffer & { name?: string };
+      file.name = 'voice.ogg';
+      const msg: any = await c.sendFile(entity, {
+        file,
+        voiceNote: true,
+        ...(opts.replyTo ? { replyTo: opts.replyTo } : {}),
+        attributes: [new Api.DocumentAttributeAudio({ voice: true, duration })]
+      } as any);
+      rememberSent(chatId, Number(msg?.id ?? 0));
+      const chat: TgDialog = { id: chatId, title: entityTitle(entity), type: entityType(entity), ...(entityUsername(entity) ? { username: entityUsername(entity) } : {}) };
+      return {
+        chat,
+        message: {
+          id: Number(msg?.id ?? 0),
+          chatId: chat.id,
+          date: Number(msg?.date ?? Math.floor(Date.now() / 1000)),
+          from: 'Вы',
+          text: '',
+          out: true,
+          media: 'voice'
+        }
+      };
     },
 
     async forwardMessages(opts) {
@@ -596,6 +804,25 @@ export function createTelegramBackend(): TgBackend {
       const path = join(dir, String(id) + '_' + safe);
       writeFileSync(path, buf);
       return { path, name: safe, kind, size: buf.length, ...(mime ? { mime } : {}) };
+    },
+
+    async transcribeVoice(ref, id) {
+      const c = requireClient();
+      const entity = await resolveEntity(ref);
+      const raw: any = await c.getMessages(entity, { ids: [id] } as any);
+      const m = Array.isArray(raw) ? raw[0] : raw;
+      if (!m || !m.id) return '';
+      try {
+        const t = await transcribeByTelegram(c, entity, Number(m.id));
+        if (t) return t;
+      } catch {
+        /* серверная расшифровка недоступна */
+      }
+      try {
+        return await transcribeByLocal(c, m);
+      } catch {
+        return '';
+      }
     },
 
     onIncoming(cb: (msg: TgIncomingRaw) => void) {

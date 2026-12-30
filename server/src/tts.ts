@@ -15,6 +15,7 @@ import { join, resolve } from 'node:path';
 import { detectPlatform, type LocalPlatform } from '@panel/core';
 import { download } from './localModel.js';
 import { detectGpu } from './gpu.js';
+import { makeWav16k } from './voiceOgg.js';
 
 function dataRoot(): string {
   return process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data');
@@ -1260,6 +1261,15 @@ async function speakAcpp(spec: LocalVoiceSpec, rawText: string, speed: number, s
 /** Синтез речи локальным голосом: возвращает WAV. */
 export async function speakLocal(input: LocalSpeakInput): Promise<{ audio: Buffer; mime: string; voice: string; ms: number }> {
   const started = Date.now();
+  // Тестовый режим: без движка синтеза отдаём короткий тон (для проверок отправки голосовых).
+  if (process.env.PANEL_TTS_FAKE === '1') {
+    const ms = Math.min(6000, Math.max(400, String(input.text ?? '').length * 50));
+    const rate = 16000;
+    const n = Math.floor((rate * ms) / 1000);
+    const samples = new Int16Array(n);
+    for (let i = 0; i < n; i++) samples[i] = Math.round(Math.sin((2 * Math.PI * 220 * i) / rate) * 4000);
+    return { audio: makeWav16k(samples, rate), mime: 'audio/wav', voice: String(input.voice || 'fake'), ms: Date.now() - started };
+  }
   const warnings: string[] = [];
   const spec =
     (input.voice ? findLocalVoice(input.voice) : undefined) ??

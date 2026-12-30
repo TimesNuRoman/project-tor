@@ -15,16 +15,16 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   description:
     'Telegram пользователя (его аккаунт, вход Интеграции → Телеграм): чаты и сообщения от его имени. ' +
     'О новых входящих приложение показывает уведомление; action inbox — недавние входящие, send — ответить (replyTo). ' +
-    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|forward|delete|mark_read|download. ' +
+    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|send_voice|forward|delete|mark_read|download. ' +
     'Аккаунтов может быть несколько: без account — основной, с account — указанный (подпись, id, @username, телефон), ' +
     'accounts — список всех подключённых. ' +
     'chat — имя, @username, id, t.me/…; chats — filter all|unread|archive, query; read — offsetId, topic; ' +
-    'search — query, chat; send — text, replyTo; forward — from, to, ids; delete — ids; download — id. ' +
+    'search — query, chat; send — text, replyTo; send_voice — text (озвучить и отправить голосовым, можно replyTo, voice — голос); forward — from, to, ids; delete — ids; download — id. ' +
     'Не подключён — войти на my.telegram.org.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' },
+      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | send_voice | forward | delete | mark_read | download' },
       account: { type: 'string', description: 'Аккаунт: подпись, id, @username или телефон. Пусто — основной' },
       chat: { type: 'string', description: 'Чат: имя, @username, id или ссылка t.me/…' },
       to: { type: 'string', description: 'Чат-получатель для forward' },
@@ -36,8 +36,10 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
       topic: { type: 'number', description: 'Тема форума (id темы)' },
       ids: { type: 'array', description: 'Id сообщений для forward или delete', items: { type: 'number' } },
       id: { type: 'number', description: 'Id сообщения (download, delete)' },
-      text: { type: 'string', description: 'Текст сообщения для send' },
-      replyTo: { type: 'number', description: 'Id сообщения, на которое отвечаем (send)' }
+      text: { type: 'string', description: 'Текст сообщения для send или озвучки для send_voice' },
+      replyTo: { type: 'number', description: 'Id сообщения, на которое отвечаем (send, send_voice)' },
+      voice: { type: 'string', description: 'Голос для send_voice: имя/id голоса (пусто — установленный по умолчанию)' },
+      speed: { type: 'number', description: 'Скорость речи для send_voice: 0.6–1.6 (по умолчанию 1)' }
     },
     required: ['action']
   }
@@ -236,6 +238,18 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
     const m = (r.message ?? {}) as Record<string, unknown>;
     return { summary: 'Сообщение отправлено в чат «' + title + '» (id ' + String(m.id ?? '?') + '): «' + tr(m.text ?? '', 160) + '».' };
   }
+  if (action === 'send_voice') {
+    const title = String((r.chat as Record<string, unknown> | undefined)?.title ?? '');
+    const msgs = Array.isArray(r.messages) ? (r.messages as { id?: number; durationSec?: number }[]) : [];
+    const ids = msgs.map((m) => String(m?.id ?? '?')).join(', ');
+    const sec = Number(r.durationSec) || 0;
+    return {
+      summary:
+        'Голосовое отправлено в чат «' + title + '»' + (ids ? ' (id ' + ids + ')' : '') +
+        (sec ? ', длина ' + (Math.round(sec * 10) / 10).toFixed(1) + ' с' : '') +
+        (Number(r.parts) > 1 ? ', частей: ' + Number(r.parts) : '') + '.'
+    };
+  }
   if (action === 'forward') {
     const title = String((r.chat as Record<string, unknown> | undefined)?.title ?? '');
     const ids = Array.isArray(r.ids) ? (r.ids as unknown[]) : [];
@@ -286,6 +300,12 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       params.chat = str(input.chat ?? input.to);
       params.text = String(input.text ?? input.message ?? input.content ?? '');
       if (input.replyTo !== undefined) params.replyTo = num(input.replyTo);
+    } else if (action === 'send_voice' || action === 'voice' || action === 'voice_message' || action === 'голосовое') {
+      params.chat = str(input.chat ?? input.to);
+      params.text = String(input.text ?? input.message ?? input.content ?? '');
+      if (input.replyTo !== undefined) params.replyTo = num(input.replyTo);
+      if (input.voice !== undefined) params.voice = str(input.voice);
+      if (input.speed !== undefined) params.speed = num(input.speed);
     } else if (action === 'forward') {
       params.from = str(input.from);
       params.to = str(input.to ?? input.chat);

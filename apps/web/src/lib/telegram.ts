@@ -62,6 +62,16 @@ export interface TgIncomingEvent {
   media?: string;
   date: number;
   receivedAt: number;
+  /** Сообщение от самого владельца (исходящее). */
+  out?: boolean;
+  /** Чат «Избранное» (владелец пишет себе). */
+  self?: boolean;
+  /** В группе упомянут владелец. */
+  mentionsMe?: boolean;
+  /** В группе ответили на сообщение владельца. */
+  replyToMe?: boolean;
+  /** Текст — расшифровка голосового. */
+  transcribed?: boolean;
 }
 
 export interface TelegramInboxResponse {
