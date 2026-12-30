@@ -3212,6 +3212,24 @@ body {
   transition: transform 0.16s ease;
 }
 .agent-step-term[open] .agent-step-chev { transform: rotate(180deg); }
+/* Карточка ветки контекста в ленте агента: имя, шаги и токены, кнопка остановки, полный лог */
+.agent-branch .agent-step-detail { flex: 1 1 auto; }
+.agent-branch .agent-step-chev { margin-left: 0; }
+.agent-branch-stop {
+  flex: none;
+  margin-left: auto;
+  padding: 3px 9px;
+  border: 1px solid var(--line, #d8dbe0);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted, #6b7280);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.agent-branch-stop:hover { color: #e5484d; border-color: #e5484d; }
+.agent-branch .agent-term-out { max-height: 260px; overflow: auto; }
 .agent-term-out {
   margin: 4px 0 2px 19px;
   padding: 7px 9px;

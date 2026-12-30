@@ -54,6 +54,21 @@ function inDir(base: string, rel: string): string | null {
   return null;
 }
 
+/** Дописать .panel/ в локальный .git/info/exclude проекта (файлы репозитория не меняются). */
+function ignorePanelInGit(dir: string): void {
+  try {
+    const gitDir = join(dir, '.git');
+    if (!existsSync(gitDir) || !statSync(gitDir).isDirectory()) return;
+    const file = join(gitDir, 'info', 'exclude');
+    mkdirSync(dirname(file), { recursive: true });
+    const cur = existsSync(file) ? readFileSync(file, 'utf8') : '';
+    if (/(^|\n)\.panel\/?(\r?\n|$)/.test(cur)) return;
+    writeFileSync(file, cur + (cur && !cur.endsWith('\n') ? '\n' : '') + '.panel/\n', 'utf8');
+  } catch {
+    /* не смогли — просто останется untracked */
+  }
+}
+
 function stripAnsi(s: string): string {
   return s.replace(/\u001b\[[0-9;]*m/g, '');
 }
@@ -332,7 +347,7 @@ export function registerWorkspace(app: FastifyInstance): void {
     const dir = projectDir(req.user.id, req.params.pid);
     if (!dir) return reply.code(400).send({ error: 'некорректный id проекта' });
     const entries: { path: string; dir: boolean; size: number }[] = [];
-    const SKIP = new Set(['node_modules', '.git', '.DS_Store', '__pycache__', '.venv', 'dist', '.cache']);
+    const SKIP = new Set(['node_modules', '.git', '.DS_Store', '__pycache__', '.venv', 'dist', '.cache', '.panel']);
     const walk = (abs: string, rel: string, depth: number) => {
       if (depth > 6 || entries.length >= 2000) return;
       let names: string[] = [];
@@ -385,6 +400,8 @@ export function registerWorkspace(app: FastifyInstance): void {
         if (content.length > 2 * 1024 * 1024) return reply.code(413).send({ error: 'слишком большой файл' });
         mkdirSync(dirname(abs), { recursive: true });
         writeFileSync(abs, content, 'utf8');
+        // Логи агента в .panel/ не должны попадать в git status проекта.
+        if (rel.startsWith('.panel/')) ignorePanelInGit(dir);
         return { ok: true, path: rel, bytes: Buffer.byteLength(content) };
       }
       if (op === 'mkdir') {

@@ -233,6 +233,164 @@ export async function summarizeDropped(
   return { text: ok ? summary : '', calls };
 }
 
+/** Доля окна, при которой старую часть истории пора сжимать в контрольную точку. */
+export const CHECKPOINT_TRIGGER = 0.75;
+/** Доля окна, которую после сжатия оставляем под свежие сообщения. */
+export const CHECKPOINT_KEEP_RATIO = 0.45;
+/** Системная подсказка суммаризатору контрольной точки. */
+export const CHECKPOINT_SYSTEM =
+  'Ты сжимаешь длинную переписку ИИ-агента в контрольную точку (сжатый контекст). ' +
+  'Агент продолжит работу по ней, не видя старых сообщений, поэтому сохрани всё важное: что просил пользователь, ' +
+  'что уже сделано (файлы и пути, доски, команды и результат), важные факты, ссылки, ограничения и договорённости, что осталось. ' +
+  'Пиши по-русски, коротко, пунктами, только факты из текста. Не вызывай инструменты. Отвечай только контрольной точкой.';
+
+function messageHasToolResult(m: FitMessageLike): boolean {
+  if (!Array.isArray(m.content)) return false;
+  return m.content.some((b) => b && typeof b === 'object' && (b as { type?: string }).type === 'tool_result');
+}
+
+/** Граница, с которой историю можно резать, не оторвав результат инструмента от вызова. */
+function checkpointCleanStart(m: FitMessageLike): boolean {
+  if (m.role === 'assistant') return true;
+  return m.role === 'user' && !messageHasToolResult(m);
+}
+
+export interface CheckpointPlan {
+  /** Окно приблизилось к порогу — старую часть пора сжимать. */
+  needed: boolean;
+  /** Сколько окна занято сейчас: 0..1+ (система + инструменты + история). */
+  ratio: number;
+  usedTokens: number;
+  windowTokens: number;
+  /** Индекс сообщения, с которого начинается свежая часть (её оставляем как есть). */
+  cutIndex: number;
+  /** Сколько сообщений уйдёт в контрольную точку. */
+  compressCount: number;
+  /** Сколько токенов в сжимаемой части. */
+  compressTokens: number;
+  /** В начале истории уже есть контрольная точка. */
+  hasCheckpoint: boolean;
+}
+
+/**
+ * План контрольной точки: если окно занято на порог (по умолчанию 75%), первые
+ * сообщения истории уходят в резюме, а свежая часть (около 45% окна) остаётся.
+ */
+export function planCheckpoint(
+  messages: FitMessageLike[],
+  opts: { system?: string; tools?: FitToolLike[]; windowTokens: number; trigger?: number; keepRatio?: number }
+): CheckpointPlan {
+  const win = Math.max(2000, Number(opts.windowTokens) || DEFAULT_LOCAL_CTX);
+  const fixed = estimateTokens(String(opts.system ?? '')) + estimateToolsTokens(opts.tools ?? []);
+  const usedTokens = fixed + estimateMessagesTokens(messages);
+  const ratio = usedTokens / win;
+  const trigger = opts.trigger && opts.trigger > 0 && opts.trigger < 1 ? opts.trigger : CHECKPOINT_TRIGGER;
+  const hasCheckpoint = !!messages.length && isSummaryMessage(messages[0]);
+  const empty: CheckpointPlan = {
+    needed: false,
+    ratio,
+    usedTokens,
+    windowTokens: win,
+    cutIndex: 0,
+    compressCount: 0,
+    compressTokens: 0,
+    hasCheckpoint
+  };
+  if (ratio < trigger) return empty;
+  const start = hasCheckpoint ? 1 : 0;
+  const hist = messages.slice(start);
+  if (hist.length < 4) return empty;
+  const keepRatio = opts.keepRatio && opts.keepRatio > 0.1 && opts.keepRatio < 1 ? opts.keepRatio : CHECKPOINT_KEEP_RATIO;
+  const keepTokens = Math.max(400, Math.round(win * keepRatio) - fixed);
+  let rel = findCutIndex(hist, keepTokens);
+  // findCutIndex умеет остановиться на реплике с tool_result — дочищаем до границы шага.
+  while (rel < hist.length && !checkpointCleanStart(hist[rel])) rel++;
+  if (rel <= 0 || rel >= hist.length) return empty;
+  const compress = hist.slice(0, rel);
+  if (compress.length < 2) return empty;
+  return {
+    needed: true,
+    ratio,
+    usedTokens,
+    windowTokens: win,
+    cutIndex: start + rel,
+    compressCount: compress.length,
+    compressTokens: estimateMessagesTokens(compress),
+    hasCheckpoint
+  };
+}
+
+/** Подсказка суммаризатору: прежняя контрольная точка + стенограмма сжимаемой части. */
+export function checkpointPrompt(prev: string, transcript: string, maxWords = 350): string {
+  return (
+    'Обнови контрольную точку работы ИИ-агента.' +
+    (prev ? '\n\nПрежняя контрольная точка:\n' + prev : '') +
+    '\n\nЧто нужно сжать (старые сообщения агента):\n' +
+    transcript +
+    '\n\nНапиши одну обновлённую контрольную точку до ' +
+    maxWords +
+    ' слов, пунктами: 1) что просил пользователь и что решено; 2) что уже сделано (файлы и пути, доски, команды, результат); ' +
+    '3) важные факты, ссылки, ограничения и договорённости; 4) что осталось и следующий шаг. Только факты из текста.'
+  );
+}
+
+export interface CheckpointOptions {
+  windowTokens: number;
+  /** Система и схемы инструментов — чтобы точно измерить занятое окно. */
+  system?: string;
+  tools?: FitToolLike[];
+  trigger?: number;
+  keepRatio?: number;
+  /** Чем сжать: та же модель без инструментов. Возвращает текст контрольной точки. */
+  summarize: (prompt: string, system: string) => Promise<string>;
+  maxWords?: number;
+  /** Предел знаков стенограммы за один заход суммаризатора. */
+  maxTranscriptChars?: number;
+  signal?: AbortSignal;
+}
+
+export interface CheckpointResult {
+  plan: CheckpointPlan;
+  /** Новая история: [контрольная точка, ...свежие сообщения] (без системного сообщения). */
+  messages: FitMessageLike[];
+  checkpoint: string;
+  changed: boolean;
+}
+
+/**
+ * Сжимает старую часть истории в контрольную точку. Если суммаризатор не ответил,
+ * история остаётся как была (changed=false) — дальше сработает обычная обрезка окна.
+ */
+export async function buildCheckpoint(messages: FitMessageLike[], opts: CheckpointOptions): Promise<CheckpointResult> {
+  const plan = planCheckpoint(messages, opts);
+  const prev = plan.hasCheckpoint ? summaryBody(messages[0]) : '';
+  if (!plan.needed || plan.compressCount <= 0) {
+    return { plan, messages, checkpoint: prev, changed: false };
+  }
+  if (opts.signal?.aborted) return { plan, messages, checkpoint: prev, changed: false };
+  const start = plan.hasCheckpoint ? 1 : 0;
+  const compress = messages.slice(start, plan.cutIndex);
+  let transcript = summaryTranscript(compress, 700);
+  const maxChars = Math.max(2000, Number(opts.maxTranscriptChars) || 12000);
+  if (transcript.length > maxChars) transcript = truncateMiddle(transcript, maxChars);
+  let text = '';
+  try {
+    text = String((await opts.summarize(checkpointPrompt(prev, transcript, opts.maxWords ?? 350), CHECKPOINT_SYSTEM)) ?? '').trim();
+  } catch {
+    text = '';
+  }
+  if (!text) return { plan, messages, checkpoint: prev, changed: false };
+  let next = messages.slice(plan.cutIndex);
+  const summaryMsg = buildSummaryMessage(text) as FitMessageLike;
+  if (next.length && next[0].role === 'user' && typeof next[0].content === 'string' && !messageHasToolResult(next[0])) {
+    // Реплика пользователя идёт сразу за сводкой — склеиваем, чтобы роли чередовались.
+    next = [{ role: 'user', content: String(summaryMsg.content) + '\n\n' + next[0].content }, ...next.slice(1)];
+  } else {
+    next = [summaryMsg, ...next];
+  }
+  return { plan, messages: next, checkpoint: text, changed: true };
+}
+
 export interface PackInput {
   /** Контекстное окно модели, токенов. */
   ctx: number;

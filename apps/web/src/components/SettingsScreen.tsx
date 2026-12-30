@@ -1391,6 +1391,41 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               </p>
             </section>
 
+            <section className="st-card" style={{ marginTop: 10 }} data-setting="branching">
+              <div className="st-row-between">
+                <span className="st-label">Ветвление контекста</span>
+                <span className={'st-badge' + (cloud.branching !== 'off' ? ' is-on' : '')}>
+                  {cloud.branching === 'off' ? 'выкл' : cloud.branching === 'linear' ? 'линейно' : 'веер'}
+                </span>
+              </div>
+              <div className="st-row" data-branching-modes>
+                {(
+                  [
+                    ['off', 'Выкл'],
+                    ['linear', 'Линейно'],
+                    ['fanout', 'Линейно + веер']
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={'st-btn' + (cloud.branching === id ? '' : ' ghost')}
+                    data-branching={id}
+                    aria-pressed={cloud.branching === id}
+                    onClick={() => cloud.setBranching(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p className="st-note">
+                Ветка — отдельная короткая сессия с тем же системным промптом и инструментами, но без копии переписки:
+                родителю возвращается только итог (и патч файлов, если задан scope), а шаги и токены видны в карточке
+                «Ветка …». «Линейно» — ветки идут по очереди; «Линейно + веер» — ещё и несколько research-веток
+                одним шагом параллельно. Выключено — инструмента branch нет, агент работает одним контекстом.
+              </p>
+            </section>
+
             <section className="st-card" style={{ marginTop: 10 }}>
               <div className="st-row-between">
                 <span className="st-label">Локальные модели</span>

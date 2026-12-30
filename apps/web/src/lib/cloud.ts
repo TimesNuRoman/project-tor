@@ -69,6 +69,8 @@ interface CloudState {
   models: string[];
   /** Мультитаск: основной агент (окно 80k) запускает сабагентов (окно 200k) с тем же контекстом. */
   multitask: boolean;
+  /** Ветвление контекста: выкл | линейно (по одной ветке) | линейно + веер research. */
+  branching: 'off' | 'linear' | 'fanout';
   /** Сила мышления модели агента. */
   reasoning: ReasoningLevel;
   localKey: string;
@@ -90,6 +92,7 @@ interface CloudState {
   setStatus(s: string): void;
   setModel(m: string): void;
   setMultitask(on: boolean): void;
+  setBranching(mode: 'off' | 'linear' | 'fanout'): void;
   setReasoning(level: ReasoningLevel): void;
   loadModels(): Promise<void>;
 }
@@ -108,6 +111,10 @@ export const useCloud = create<CloudState>((set, get) => ({
     (getLocalKey() ? 'MiniMax-M3.1-Flash' : 'pollinations/openai-fast'),
   models: buildModels(getLocalKey()),
   multitask: localStorage.getItem('panel.multitask') !== '0',
+  branching: ((): 'off' | 'linear' | 'fanout' => {
+    const v = localStorage.getItem('panel.branching');
+    return v === 'off' || v === 'linear' ? v : 'fanout';
+  })(),
   reasoning: normalizeReasoning(localStorage.getItem('panel.reasoning')),
   status: '',
   error: null,
@@ -275,6 +282,11 @@ export const useCloud = create<CloudState>((set, get) => ({
   setMultitask: (on) => {
     localStorage.setItem('panel.multitask', on ? '1' : '0');
     set({ multitask: !!on });
+  },
+  setBranching: (mode) => {
+    const v = mode === 'off' || mode === 'linear' ? mode : 'fanout';
+    localStorage.setItem('panel.branching', v);
+    set({ branching: v });
   },
 
   open: async (id) => {

@@ -328,6 +328,7 @@ export default function AgentPanel({
       ? [...cloudModels, chatModel]
       : cloudModels;
   const multitask = useCloud((s) => s.multitask);
+  const branching = useCloud((s) => s.branching);
   const setMultitask = useCloud((s) => s.setMultitask);
   const setModel = useCloud((s) => s.setModel);
   const reasoning = useCloud((s) => s.reasoning);
@@ -359,6 +360,15 @@ export default function AgentPanel({
   const [, setLiveState] = useState<{ agent: string; action: string } | null>(null);
   const pausedRef = useRef<Record<string, boolean>>({});
   const stopRef = useRef<Record<string, boolean>>({});
+  /** Кнопки «остановить» у активных веток в карточках чата. */
+  const branchStops = useRef<Record<string, () => void>>({});
+  const stopBranch = (id: string): void => {
+    try {
+      branchStops.current[id]?.();
+    } catch {
+      /* ветка уже закончилась */
+    }
+  };
   const queueRef = useRef<string[]>([]);
   const queuesRef = useRef<Record<string, string[]>>({});
   const runningRef = useRef<Record<string, boolean>>({});
@@ -791,6 +801,7 @@ export default function AgentPanel({
         model: chatModel,
         personas: activePersonas,
         multitask,
+        branching,
         reasoning,
         signal: controller.signal,
         shouldStop: () => !!stopRef.current[chatId],
@@ -827,6 +838,56 @@ export default function AgentPanel({
               return { ...c, messages: copy };
             })
           );
+        },
+        onBranch: (ev) => {
+          if (abortedBySwitchRef.current[chatId]) return;
+          if (ev.phase === 'start') {
+            if (ev.stop) branchStops.current[ev.id] = ev.stop;
+          } else {
+            delete branchStops.current[ev.id];
+          }
+          const tokens = ev.tokens ?? 0;
+          const tokText = tokens >= 1000 ? Math.round(tokens / 1000) + ' тыс. ток.' : tokens + ' ток.';
+          const detail =
+            ev.phase === 'start'
+              ? (ev.mode === 'research' ? 'research' : 'ветка ' + ev.depth) + ' · работает…'
+              : ev.steps + ' ' + pluralStep(ev.steps ?? 0) + ' · ' + tokText + (ev.ok ? '' : ' · не справилась');
+          inRun((list) =>
+            list.map((c) => {
+              if (c.id !== chatId) return c;
+              const targetId = turnMsgIds.current[chatId + ':Дизайнер'];
+              const idx = c.messages.findIndex(
+                (m) => m.role === 'agent' && m.error === undefined && !m.ops && (targetId ? m.id === targetId : true)
+              );
+              if (idx < 0) return c;
+              const copy = c.messages.slice();
+              const events = [...(copy[idx].events ?? [])];
+              if (ev.phase === 'start') {
+                events.push({
+                  kind: 'branch' as const,
+                  branchId: ev.id,
+                  text: ev.label,
+                  detail,
+                  status: 'run' as const
+                });
+              } else {
+                const j = events.findIndex((e) => e.branchId === ev.id);
+                const done = {
+                  kind: 'branch' as const,
+                  branchId: ev.id,
+                  text: ev.label,
+                  detail,
+                  more: ev.log || '',
+                  status: 'done' as const
+                };
+                if (j >= 0) events[j] = { ...events[j], ...done };
+                else events.push(done);
+              }
+              copy[idx] = { ...copy[idx], events, status: 'working' as const };
+              return { ...c, messages: copy };
+            })
+          );
+          bumpWait();
         },
         captureShot: (region) => {
           if (abortedBySwitchRef.current[chatId]) return Promise.resolve(null);
@@ -2357,6 +2418,34 @@ export default function AgentPanel({
                             </span>
                           </summary>
                           <div className="agent-think-text">{ev.text}</div>
+                        </details>
+                      ) : ev.kind === 'branch' ? (
+                        <details key={'br' + j} className={'agent-step agent-step-term agent-branch ' + (ev.status ?? 'done')}>
+                          <summary className="agent-step-head">
+                            <span className="agent-step-dot">
+                              <Icon name={ev.status === 'run' ? 'sparkles' : 'layers'} size={12} />
+                            </span>
+                            <span className="agent-step-label">Ветка «{ev.text}»</span>
+                            {ev.detail ? <span className="agent-step-detail">{ev.detail}</span> : null}
+                            {ev.status === 'run' && ev.branchId ? (
+                              <button
+                                type="button"
+                                className="agent-branch-stop"
+                                title="Остановить только эту ветку"
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  if (ev.branchId) stopBranch(ev.branchId);
+                                }}
+                              >
+                                остановить
+                              </button>
+                            ) : null}
+                            <span className="agent-step-chev">
+                              <Icon name="chevronDown" size={12} />
+                            </span>
+                          </summary>
+                          <pre className="agent-term-out">{ev.more || 'Ветка ещё работает…'}</pre>
                         </details>
                       ) : ev.kind === 'note' ? (
                         <div key={'note' + j} className="agent-note">

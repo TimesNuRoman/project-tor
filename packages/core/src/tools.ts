@@ -1253,7 +1253,7 @@ export interface ToolSchema {
   description: string;
   input_schema: {
     type: 'object';
-    properties: Record<string, { type: string; items?: { type: string }; description?: string }>;
+    properties: Record<string, { type: string; items?: { type: string }; description?: string; enum?: string[] }>;
     required?: string[];
   };
 }

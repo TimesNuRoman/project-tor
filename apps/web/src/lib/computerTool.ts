@@ -7,6 +7,7 @@
  */
 import type { ShownFile, ToolSchema } from '@panel/core';
 import { computerAction, computerStatus } from './wsApi';
+import { digestConsoleSummary } from './consoleLog';
 
 export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
   name: 'computer',
@@ -262,7 +263,8 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
       const head = r.timedOut
         ? 'Терминал: ' + label + where + ' — не уложилась в отведённое время и остановлена'
         : 'Терминал: ' + label + where + (failed ? ' — ОШИБКА' : '') + ', код ' + (code === null || code === undefined ? '—' : String(code)) + ', за ' + (dur / 1000).toFixed(1) + ' с';
-      return { summary: head + (out ? ':\n' + out.slice(0, 6000) : ' — вывода нет') };
+      if (!out) return { summary: head + ' — вывода нет' };
+      return { summary: head + ':\n' + (await digestConsoleSummary('computer-exec', out)) };
     }
     if (action === 'status') {
       const r = await computerStatus();

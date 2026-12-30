@@ -19,6 +19,7 @@ import {
 } from '@panel/core';
 import { awaitDevPush, useDevStudio } from './devStudio';
 import { wsServerExec, wsServerFs, wsServerGit, wsServerProc, wsServerTest, wsServerTree } from './wsApi';
+import { digestConsoleSummary } from './consoleLog';
 
 export const DEV_TOOL_SCHEMA: ToolSchema = {
   name: 'dev',
@@ -95,6 +96,11 @@ async function ensureServer(): Promise<string | null> {
     'Сервер не подключён: ' +
     (st.serverMsg || 'терминал, тесты и git работают через локальный сервер Project Tor (на компьютере он поднимается сам, для веба — npm start в папке server).')
   );
+}
+
+/** Подключиться к серверу, если ещё не подключены (нужно веткам для чтения scope с диска). */
+export async function ensureDevServer(): Promise<string | null> {
+  return ensureServer();
 }
 
 /** Серверный режим: в папке проекта на диске сервера уже есть файлы. */
@@ -572,7 +578,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
       if (r.stderr.trim()) out.push('[stderr] ' + r.stderr.trimEnd());
       if (r.timedOut) out.push('Команда не уложилась в лимит и была остановлена (лимит ' + timeoutMs + ' мс, можно поднять timeoutMs до 120000).');
       if (r.issues && r.issues.length) out.push('Замечания:\n' + r.issues.slice(0, 20).map((i) => i.path + (i.line ? ':' + i.line : '') + ' — ' + i.message).join('\n'));
-      return clip(out.join('\n'), 6000);
+      return await digestConsoleSummary('dev-exec', out.join('\n'));
     }
 
     case 'test': {
@@ -587,7 +593,7 @@ export async function runDevAction(input: Record<string, unknown>): Promise<stri
         if (r.stderr.trim()) out.push('[stderr] ' + r.stderr.trimEnd());
       }
       if (r.timedOut) out.push('Прогон остановлен по лимиту времени.');
-      return clip(out.join('\n'), 5000);
+      return await digestConsoleSummary('dev-test', out.join('\n'));
     }
 
     case 'git': {
@@ -623,6 +629,7 @@ export function devDigestForAgent(): string {
       '\n\nСреда разработки (инструмент dev): где — ' + mode + '; файлов в редакторе ' + files + ', шагов истории ' + st.history.steps.length + '. ' +
       'dev: where, files, read, write, replace, mkdir, delete, move, search, refs, def, map, lint, history, undo, redo, rollback, preview, exec, test, git (clone тоже), proc, reload. ' +
       'Если в папке проекта на сервере есть файлы, dev read/write/search/exec работают прямо с диском (папка — cwd команд). ' +
+      'Длинный вывод exec/test (свыше 4000 знаков) не уходит в контекст целиком: в ответе начало, ошибки и конец, а полный лог лежит в .panel/logs/ — дочитаешь dev read или поручишь ветке (branch mode=research). ' +
       'Песочница (sandbox) — отдельная пустая папка, компьютер (computer exec) — домашняя папка пользователя; не путай их с проектом.'
     ).slice(0, 700);
   } catch {

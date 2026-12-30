@@ -45,6 +45,12 @@ export function estimateTokens(text: string): number {
 
 /** Текстовое содержимое сообщения (картинки заменяются пометкой). */
 export function contentText(content: string | null | unknown[] | undefined): string {
+  return contentTextDepth(content, 0);
+}
+
+/** Текст блоков сообщения: текст, вызовы инструментов и их результаты (Anthropic-формат). */
+function contentTextDepth(content: string | null | unknown[] | undefined, depth: number): string {
+  if (depth > 4) return '';
   if (typeof content === 'string') return content;
   if (!content) return '';
   if (!Array.isArray(content)) return String(content);
@@ -55,7 +61,22 @@ export function contentText(content: string | null | unknown[] | undefined): str
       continue;
     }
     if (!item || typeof item !== 'object') continue;
-    const obj = item as { type?: string; text?: string };
+    const obj = item as { type?: string; text?: string; name?: string; input?: unknown; content?: unknown };
+    if (obj.type === 'tool_use') {
+      let args = '';
+      try {
+        args = obj.input === undefined ? '' : JSON.stringify(obj.input);
+      } catch {
+        args = '';
+      }
+      parts.push('[вызов ' + String(obj.name ?? '') + (args ? ' ' + args : '') + ']');
+      continue;
+    }
+    if (obj.type === 'tool_result') {
+      const inner = typeof obj.content === 'string' ? obj.content : contentTextDepth(obj.content as unknown[] | undefined, depth + 1);
+      if (inner) parts.push(inner);
+      continue;
+    }
     if (obj.type === 'text' || typeof obj.text === 'string') {
       if (obj.text) parts.push(obj.text);
     } else if (obj.type === 'image' || obj.type === 'image_url') {
