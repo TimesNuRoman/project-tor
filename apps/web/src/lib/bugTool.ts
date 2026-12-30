@@ -12,9 +12,6 @@ import { ghApi, GH_NEED_SETUP } from './github';
 import { isDesktopShell } from './desktopWin';
 
 const REPO = UPDATE_GITHUB_REPO;
-const MAX_PER_DAY = 6;
-const DAY_MS = 24 * 60 * 60 * 1000;
-const LS_CREATED = 'panel.bugreport.created.v1';
 
 export const BUG_TOOL_SCHEMA: ToolSchema = {
   name: 'bugreport',
@@ -149,35 +146,7 @@ function buildBody(input: Record<string, unknown>, footer: string): string {
   return buildSections(input) + '\n\n### Среда\n' + envBlock() + '\n\n_' + footer + '_';
 }
 
-/* ---------------- история и дубли ---------------- */
-
-interface CreatedBug {
-  at: number;
-  number?: number;
-  url?: string;
-  title: string;
-}
-
-function loadCreated(): CreatedBug[] {
-  try {
-    const arr = JSON.parse(localStorage.getItem(LS_CREATED) || '[]') as unknown;
-    if (!Array.isArray(arr)) return [];
-    return arr.filter(
-      (x): x is CreatedBug =>
-        !!x && typeof x === 'object' && typeof (x as CreatedBug).at === 'number' && typeof (x as CreatedBug).title === 'string'
-    );
-  } catch {
-    return [];
-  }
-}
-
-function saveCreated(list: CreatedBug[]): void {
-  try {
-    localStorage.setItem(LS_CREATED, JSON.stringify(list.slice(-50)));
-  } catch {
-    /* хранилище недоступно */
-  }
-}
+/* ---------------- дубли ---------------- */
 
 const STOP = new Set([
   'это', 'как', 'при', 'для', 'или', 'если', 'уже', 'нет', 'все', 'еще', 'ещё', 'что', 'чтобы', 'тоже',
@@ -271,27 +240,6 @@ async function reportBug(input: Record<string, unknown>): Promise<string> {
   if (!title) return 'Укажи title — коротко, что не работает, и details — что случилось.';
   if (!detailsRaw) return 'Опиши в details, что случилось: что делал агент или пользователь и что пошло не так.';
 
-  const created = loadCreated();
-  const now = Date.now();
-  const recent = created.filter((c) => now - c.at < DAY_MS);
-  const sameDay = recent.find((c) => titleSimilarity(c.title, title) >= 0.7);
-  if (sameDay) {
-    return (
-      'Такой баг уже заводился сегодня' +
-      (sameDay.number ? ': #' + sameDay.number + (sameDay.url ? ' — ' + sameDay.url : '') : '') +
-      '. Новую issue не создаю — если появились новые детали, допиши их: action=comment, issue=' +
-      (sameDay.number ?? '') +
-      '.'
-    );
-  }
-  if (recent.length >= MAX_PER_DAY) {
-    return (
-      'За последние сутки уже заведено ' + recent.length + ' issue — больше не завожу, чтобы не спамить. ' +
-      'Скажи пользователю, что багов набралось много и стоит разобрать уже заведённые: ' +
-      recent.slice(-3).map((c) => c.url || c.title).join(', ') + '.'
-    );
-  }
-
   const listed = await listOpenIssues(true);
   if (listed.needSetup) return GH_NEED_SETUP;
   if (listed.error) return 'Не удалось проверить, есть ли уже такая issue: ' + listed.error;
@@ -328,8 +276,6 @@ async function reportBug(input: Record<string, unknown>): Promise<string> {
   const data = (r.data ?? {}) as { number?: number; html_url?: string };
   const num = Number(data.number) || 0;
   const url = String(data.html_url || (num ? 'https://github.com/' + REPO + '/issues/' + num : ''));
-  recent.push({ at: now, ...(num ? { number: num } : {}), ...(url ? { url } : {}), title });
-  saveCreated(recent);
   if (issueCache && num) {
     issueCache.list = [{ number: num, title, state: 'open', ...(url ? { html_url: url } : {}) }, ...issueCache.list];
   }
