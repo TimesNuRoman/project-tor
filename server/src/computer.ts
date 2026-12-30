@@ -1381,6 +1381,218 @@ export function execShell(cmdRaw: string, timeoutMsRaw?: number, cwdRaw?: string
   });
 }
 
+/* ---------------- фоновые процессы терминала ---------------- */
+
+interface BgProc {
+  id: string;
+  cmd: string;
+  cwd: string;
+  status: 'running' | 'exited' | 'stopped';
+  exitCode: number | null;
+  pid: number | null;
+  startedAt: number;
+  logs: string[];
+  child: ReturnType<typeof spawn> | null;
+}
+
+const BG_PROCS = new Map<string, BgProc>();
+let bgSeq = 1;
+const BG_MAX = 40;
+const BG_LOG_MAX = 600;
+
+function stripAnsiText(s: string): string {
+  // eslint-disable-next-line no-control-regex
+  return s.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '');
+}
+
+function bgPush(rec: BgProc, chunk: Buffer | string, isErr: boolean, winDecode: boolean): void {
+  const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+  const text = winDecode ? decodeWinOutput(b) : b.toString('utf8');
+  for (const line of stripAnsiText(text).split(/\r?\n/)) {
+    const t = line.trimEnd();
+    if (!t) continue;
+    rec.logs.push((isErr ? '[err] ' : '') + t.slice(0, 400));
+  }
+  if (rec.logs.length > BG_LOG_MAX) rec.logs.splice(0, rec.logs.length - BG_LOG_MAX);
+}
+
+function bgInfo(p: BgProc): Record<string, unknown> {
+  return {
+    id: p.id,
+    cmd: p.cmd.slice(0, 200),
+    cwd: p.cwd,
+    status: p.status,
+    exitCode: p.exitCode,
+    pid: p.pid,
+    startedAt: p.startedAt,
+    lines: p.logs.length
+  };
+}
+
+function resolveBgCwd(cwdRaw: string): { cwd: string } | { error: string } {
+  const wantCwd = String(cwdRaw ?? '').trim();
+  if (!wantCwd) return { cwd: homedir() };
+  const abs = resolve(wantCwd.replace(/^~(?=$|[\\/])/, homedir()));
+  let st: ReturnType<typeof statSync> | null = null;
+  try {
+    st = statSync(abs);
+  } catch {
+    st = null;
+  }
+  if (!st || !st.isDirectory()) return { error: 'папка не найдена: ' + wantCwd.slice(0, 200) };
+  return { cwd: abs };
+}
+
+function findBgProc(idRaw: string): BgProc | null {
+  const id = String(idRaw ?? '').trim();
+  if (id) return BG_PROCS.get(id) ?? null;
+  const all = [...BG_PROCS.values()];
+  return all.length ? all[all.length - 1] : null;
+}
+
+/**
+ * Запустить команду в фоне (долгий процесс: бот, dev-сервер, watch).
+ * Возвращает id — процесс живёт сам по себе, логи копятся в памяти (до 600 строк),
+ * пока работает сервер Project Tor; останавливать через bgProcStop.
+ */
+export interface BgStartResult {
+  ok: boolean;
+  id?: string;
+  pid?: number | null;
+  cwd?: string;
+  cmd?: string;
+  error?: string;
+}
+
+export function execShellBackground(cmdRaw: string, cwdRaw?: string): BgStartResult {
+  const cmd = String(cmdRaw ?? '').trim();
+  if (!cmd) return { ok: false, error: 'пустая команда' };
+  if (cmd.length > EXEC_CMD_LIMIT) {
+    return { ok: false, error: 'слишком длинная команда (до ' + EXEC_CMD_LIMIT + ' знаков) — большой скрипт запиши файлом и запусти его' };
+  }
+  const cwdRes = resolveBgCwd(String(cwdRaw ?? ''));
+  if ('error' in cwdRes) return { ok: false, error: cwdRes.error };
+  const cwd = cwdRes.cwd;
+  const win = process.platform === 'win32';
+  let child: ReturnType<typeof spawn>;
+  try {
+    if (win) {
+      const bat = join(computerDir(), 'bg-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex') + '.cmd');
+      writeFileSync(bat, '@echo off\r\nchcp 65001>nul\r\n' + cmd + '\r\n', 'utf8');
+      child = spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + bat + '"'], {
+        cwd,
+        env: { ...process.env, ...githubConsoleEnv() },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
+        windowsVerbatimArguments: true
+      });
+    } else {
+      child = spawn('/bin/sh', ['-lc', cmd], {
+        cwd,
+        env: { ...process.env, ...githubConsoleEnv() },
+        stdio: ['ignore', 'pipe', 'pipe'],
+        detached: true
+      });
+    }
+  } catch (e) {
+    return { ok: false, error: String((e as Error)?.message || e).slice(0, 300) };
+  }
+  const id = 'bg' + bgSeq++;
+  const rec: BgProc = {
+    id,
+    cmd,
+    cwd,
+    status: 'running',
+    exitCode: null,
+    pid: child.pid ?? null,
+    startedAt: Date.now(),
+    logs: [],
+    child
+  };
+  child.stdout?.on('data', (d: Buffer | string) => bgPush(rec, d, false, win));
+  child.stderr?.on('data', (d: Buffer | string) => bgPush(rec, d, true, win));
+  child.on('error', (e: Error) => {
+    if (rec.status === 'running') rec.status = 'exited';
+    bgPush(rec, String(e?.message || e), true, false);
+  });
+  child.on('close', (code: number | null) => {
+    if (rec.status === 'running') {
+      rec.status = 'exited';
+      rec.exitCode = code ?? null;
+    }
+  });
+  try {
+    child.unref();
+  } catch {
+    /* не критично */
+  }
+  BG_PROCS.set(id, rec);
+  while (BG_PROCS.size > BG_MAX) {
+    const first = BG_PROCS.keys().next().value;
+    if (first === undefined) break;
+    const old = BG_PROCS.get(first);
+    if (old && old.status === 'running') break;
+    BG_PROCS.delete(first);
+  }
+  return { ok: true, id, pid: rec.pid, cwd, cmd: cmd.slice(0, 200) };
+}
+
+export function bgProcsList(): { ok: true; procs: Record<string, unknown>[] } {
+  return { ok: true, procs: [...BG_PROCS.values()].map(bgInfo) };
+}
+
+export function bgProcLogs(idRaw: string, linesRaw?: number): Record<string, unknown> {
+  const rec = findBgProc(idRaw);
+  if (!rec) return { ok: false, error: 'фоновый процесс не найден' + (idRaw ? ': ' + String(idRaw).slice(0, 40) : '') };
+  const limit = Math.max(1, Math.min(500, Number(linesRaw) || 120));
+  return {
+    ok: true,
+    id: rec.id,
+    status: rec.status,
+    exitCode: rec.exitCode,
+    cmd: rec.cmd.slice(0, 200),
+    cwd: rec.cwd,
+    lines: rec.logs.slice(-limit)
+  };
+}
+
+export function bgProcStop(idRaw: string): Record<string, unknown> {
+  const rec = findBgProc(idRaw);
+  if (!rec) return { ok: false, error: 'фоновый процесс не найден' + (idRaw ? ': ' + String(idRaw).slice(0, 40) : '') };
+  const win = process.platform === 'win32';
+  const pid = rec.pid;
+  try {
+    if (win && pid) {
+      // На Windows убиваем всё дерево процесса (cmd.exe → python и т.п.).
+      execFile('taskkill', ['/pid', String(pid), '/T', '/F'], { windowsHide: true }, () => undefined);
+      try {
+        rec.child?.kill('SIGTERM');
+      } catch {
+        /* уже вышел */
+      }
+    } else if (pid) {
+      try {
+        process.kill(-pid, 'SIGTERM');
+      } catch {
+        rec.child?.kill('SIGTERM');
+      }
+      setTimeout(() => {
+        try {
+          process.kill(-pid, 'SIGKILL');
+        } catch {
+          /* уже убит */
+        }
+      }, 1500).unref?.();
+    } else {
+      rec.child?.kill('SIGTERM');
+    }
+  } catch {
+    /* уже вышел */
+  }
+  rec.status = 'stopped';
+  return { ok: true, id: rec.id };
+}
+
 /* ---------------- маршруты ---------------- */
 
 async function computerGuard(req: any, reply: any): Promise<void> {
@@ -1644,7 +1856,14 @@ export function registerComputer(app: any): void {
         return { ok: true, apps: await findApps(q, limit) };
       }
       if (action === 'windows') return await listWindows();
-      if (action === 'exec') return await execShell(String(body.cmd ?? ''), Number(body.timeoutMs) || undefined, body.cwd ? String(body.cwd) : undefined);
+      if (action === 'exec') {
+        const bg = body.background === true || body.background === 1 || body.background === '1' || body.background === 'true' || body.detach === true || body.bg === true;
+        if (bg) return execShellBackground(String(body.cmd ?? ''), body.cwd ? String(body.cwd) : undefined);
+        return await execShell(String(body.cmd ?? ''), Number(body.timeoutMs) || undefined, body.cwd ? String(body.cwd) : undefined);
+      }
+      if (action === 'procs' || action === 'proc_list') return bgProcsList();
+      if (action === 'proc_logs') return bgProcLogs(String(body.id ?? ''), Number(body.lines) || undefined);
+      if (action === 'proc_stop') return bgProcStop(String(body.id ?? ''));
       return reply.code(400).send({ ok: false, error: 'неизвестное действие: ' + action });
     } catch (e) {
       return reply.code(500).send({ ok: false, error: String((e as Error)?.message || e).slice(0, 300) });

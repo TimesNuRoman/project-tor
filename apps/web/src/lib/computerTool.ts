@@ -13,17 +13,18 @@ import { mapNoteCommand, scheduleMapSync } from './projectMap';
 export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
   name: 'computer',
   description:
-    'Компьютер пользователя. batch — несколько действий подряд одним вызовом: steps: [{action:"launch",app:"…"},{action:"wait",ms:800},{action:"click",x,y},{action:"type",text:"…"},{action:"key",key:"enter"},{action:"screenshot"}] — выполнит по порядку и вернёт сводку и последний снимок; ' +
+'Компьютер пользователя. batch — несколько действий подряд одним вызовом: steps: [{action:"launch",app:"…"},{action:"wait",ms:800},{action:"click",x,y},{action:"type",text:"…"},{action:"key",key:"enter"},{action:"screenshot"}] — выполнит по порядку и вернёт сводку и последний снимок; ' +
+    'exec — команда в терминале (cmd, cwd — папка, по умолчанию домашняя); exec с background:true — запустить долгую команду (бот, сервер, watch) в фоне: сразу вернёт id, процесс работает сам; procs — список фоновых процессов, proc_logs (id, lines) — логи, proc_stop (id) — остановить; ' +
     'launch — открыть программу, сайт или файл по названию («хром», «телеграм», «калькулятор», «ютуб», путь, ссылка); ' +
     'args — аргументы программы; apps — найти программы по слову (q); screenshot — снимок экрана; ' +
     'click/move/scroll/type/key — мышь и клавиатура (key: "ctrl+c", "enter"); wait (ms) — пауза; ' +
-    'windows — окна; exec — команда в терминале (cmd, cwd — папка, по умолчанию домашняя); steps — только ввод подряд.',
+    'windows — окна; steps — только ввод подряд.',
   input_schema: {
     type: 'object',
     properties: {
       action: {
         type: 'string',
-        description: 'launch | batch | wait | apps | screenshot | click | move | scroll | type | key | steps | windows | exec'
+        description: 'launch | batch | wait | apps | screenshot | click | move | scroll | type | key | steps | windows | exec | procs | proc_logs | proc_stop'
       },
       x: { type: 'number', description: 'Координата X по снимку экрана' },
       y: { type: 'number', description: 'Координата Y по снимку экрана' },
@@ -39,6 +40,9 @@ export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
       cmd: { type: 'string', description: 'Команда терминала (exec)' },
       cwd: { type: 'string', description: 'Папка, где выполнить команду (exec): путь на компьютере, по умолчанию домашняя папка' },
       timeoutMs: { type: 'number', description: 'Лимит времени, мс (exec)' },
+      background: { type: 'boolean', description: 'true — запустить в фоне, не ждать конца (exec)' },
+      id: { type: 'string', description: 'Id фонового процесса (proc_logs, proc_stop)' },
+      lines: { type: 'number', description: 'Строк логов (proc_logs, по умолчанию 120)' },
       steps: {
         type: 'array',
         description: 'Действия подряд: [{action:"click",x,y}]',
@@ -94,7 +98,10 @@ function normAct(a: string): string {
   if (s === 'key' || s === 'press' || s === 'hotkey') return 'key';
   if (s === 'open' || s === 'start' || s === 'run' || s === 'program' || s === 'launchapp' || s === 'launch_app' || s === 'quickopen' || s === 'quick_open') return 'launch';
   if (s === 'apps' || s === 'applications' || s === 'programs' || s === 'installed' || s === 'find' || s === 'find_apps' || s === 'findapps' || s === 'search_apps' || s === 'list_apps' || s === 'listapps') return 'apps';
-  if (s === 'cmd' || s === 'terminal' || s === 'shell') return 'exec';
+  if (s === 'cmd' || s === 'terminal' || s === 'shell' || s === 'exec_bg' || s === 'execbg' || s === 'bg' || s === 'background' || s === 'run_bg' || s === 'runbg' || s === 'detach') return 'exec';
+  if (s === 'procs' || s === 'proc_list' || s === 'processes' || s === 'bg_procs' || s === 'proc' || s === 'list_procs') return 'procs';
+  if (s === 'proc_logs' || s === 'proclogs' || s === 'bg_logs' || s === 'logs') return 'proc_logs';
+  if (s === 'proc_stop' || s === 'procstop' || s === 'bg_stop' || s === 'stop' || s === 'kill') return 'proc_stop';
   if (s === 'shot' || s === 'screen') return 'screenshot';
   return s;
 }
@@ -299,6 +306,32 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
       const cmd = String(input.cmd ?? input.command ?? '').trim();
       if (!cmd) return { summary: 'Пустая команда: передай cmd — что выполнить в терминале.' };
       const cwd = String(input.cwd ?? input.dirname ?? '').trim();
+      const rawAct = String(input.action ?? '').toLowerCase();
+      const wantBg =
+        input.background === true ||
+        input.background === 1 ||
+        input.background === 'true' ||
+        input.background === '1' ||
+        input.detach === true ||
+        ['bg', 'background', 'exec_bg', 'execbg', 'run_bg', 'runbg', 'detach'].includes(rawAct);
+      if (wantBg) {
+        const b = await computerAction({ action: 'exec', cmd, ...(cwd ? { cwd } : {}), background: true });
+        if (b.ok === false) return { summary: 'Не удалось запустить в фоне: ' + String(b.error ?? 'ошибка') };
+        try {
+          mapNoteCommand(cmd, String(b.cwd ?? cwd ?? ''), 'computer');
+        } catch {
+          /* журнал карты не должен ломать терминал */
+        }
+        scheduleMapSync(900);
+        const label = cmd.length > 90 ? cmd.slice(0, 90) + '…' : cmd;
+        const id = String(b.id ?? '');
+        return {
+          summary:
+            'Запущено в фоне: процесс ' + id + ' — ' + label + ' (папка: ' + String(b.cwd ?? cwd ?? 'домашняя') + ').\n' +
+            'Команда не ждёт завершения: процесс работает сам. Логи — computer action=proc_logs id=' + id +
+            '; список — computer action=procs; остановить — computer action=proc_stop id=' + id + '.'
+        };
+      }
       const r = await computerAction({ action: 'exec', cmd, ...(cwd ? { cwd } : {}), ...(input.timeoutMs ? { timeoutMs: Number(input.timeoutMs) } : {}) });
       try {
         if (r.ok !== false) mapNoteCommand(cmd, String(r.cwd ?? cwd ?? ''), 'computer');
@@ -318,6 +351,36 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
       if (!out) return { summary: head + ' — вывода нет' };
       return { summary: head + ':\n' + (await digestConsoleSummary('computer-exec', out)) };
     }
+    if (action === 'procs') {
+      const r = await computerAction({ action: 'procs' });
+      if (r.ok === false) return { summary: 'Список фоновых процессов не получен: ' + String(r.error ?? 'ошибка') };
+      const list = Array.isArray(r.procs) ? (r.procs as Record<string, unknown>[]) : [];
+      if (!list.length) return { summary: 'Фоновых процессов на компьютере нет.' };
+      const lines = list.slice(-20).map((p) => {
+        const st = String(p.status ?? '') + (p.exitCode !== null && p.exitCode !== undefined ? ', код ' + String(p.exitCode) : '');
+        return '- ' + String(p.id ?? '?') + ' [' + st + '] ' + String(p.cmd ?? '') + ' (папка: ' + String(p.cwd ?? '') + ', строк логов: ' + String(p.lines ?? 0) + ')';
+      });
+      return { summary: 'Фоновые процессы на компьютере (' + list.length + '):\n' + lines.join('\n') };
+    }
+    if (action === 'proc_logs') {
+      const id = String(input.id ?? input.proc ?? input.procId ?? '').trim();
+      const lines = Math.max(1, Math.min(500, Number(input.lines) || 120));
+      const r = await computerAction({ action: 'proc_logs', ...(id ? { id } : {}), lines });
+      if (r.ok === false) return { summary: 'Логи не получены: ' + String(r.error ?? 'ошибка') };
+      const out = Array.isArray(r.lines) ? (r.lines as unknown[]).map((l) => String(l)).join('\n') : '';
+      const head =
+        'Фоновый процесс ' + String(r.id ?? id ?? '') + ' [' + String(r.status ?? '') +
+        (r.exitCode !== null && r.exitCode !== undefined ? ', код ' + String(r.exitCode) : '') + '] — ' +
+        String(r.cmd ?? '') + ' (папка: ' + String(r.cwd ?? '') + ')';
+      if (!out) return { summary: head + ' — вывода пока нет.' };
+      return { summary: head + ':\n' + (await digestConsoleSummary('computer-proc', out)) };
+    }
+    if (action === 'proc_stop') {
+      const id = String(input.id ?? input.proc ?? input.procId ?? '').trim();
+      const r = await computerAction({ action: 'proc_stop', ...(id ? { id } : {}) });
+      if (r.ok === false) return { summary: 'Не удалось остановить: ' + String(r.error ?? 'ошибка') };
+      return { summary: 'Фоновый процесс ' + String(r.id ?? id ?? '') + ' остановлен.' };
+    }
     if (action === 'status') {
       const r = await computerStatus();
       return { summary: 'Компьютер на связи: ' + JSON.stringify(r) };
@@ -326,7 +389,7 @@ export async function runComputerAction(input: Record<string, unknown>, hooks?: 
       summary:
         'Неизвестное действие computer: ' +
         action +
-        '. Доступно: launch, batch, wait, apps, screenshot, click, move, scroll, type, key, steps, windows, exec.'
+        '. Доступно: launch, batch, wait, apps, screenshot, click, move, scroll, type, key, steps, windows, exec (background:true — в фоне), procs, proc_logs, proc_stop.'
     };
   } catch (e) {
     const msg = String((e as Error)?.message ?? e);
