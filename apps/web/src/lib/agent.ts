@@ -238,6 +238,8 @@ export interface AgentRunOptions {
   maxSteps?: number;
   /** Не сворачивать короткие реплики («Привет…») в болтовню без инструментов. */
   noChitChat?: boolean;
+  /** Ветка или исполнитель: если модель не написала итог (упёрлась в лимит шагов), попросить его по шагам. */
+  finalSummary?: boolean;
   /** Мультитаск: основной агент держит окно 80k и может запускать сабагентов (окно 200k). */
   multitask?: boolean;
   /** Предел окна контекста в токенах (по умолчанию 200k). */
@@ -832,6 +834,7 @@ function makeBranchRunner(
       multitask: false,
       forkDepth: nextDepth,
       signal: branchAbort.signal,
+      finalSummary: true,
       windowTokens: research ? FORK_RESEARCH_CONTEXT_TOKENS : FORK_CONTEXT_TOKENS,
       systemOverride: branchSystem,
       schemasOverride: branchSchemas,
@@ -962,6 +965,7 @@ function makeWorkerRunner(
       forkDepth: (opts.forkDepth ?? 0) + 1,
       windowTokens: WORKER_CONTEXT_TOKENS,
       systemOverride: WORKER_SYSTEM,
+      finalSummary: true,
       schemasOverride: picked,
       onDelta: undefined,
       onReasoning: undefined,
@@ -989,7 +993,8 @@ function makeWorkerRunner(
     const report = (res?.text ?? '').replace(/\s+/g, ' ').trim();
     const steps = res?.steps.length ?? 0;
     const head = 'Исполнитель (' + steps + ' шаг(ов)): ';
-    const body = report || 'без текста — смотри журнал шагов (vmemory scope=steps)';
+    const body =
+      report || (res?.steps?.length ? stepsDigest(res.steps, WORKER_RESULT_CHARS) : 'без текста — смотри журнал шагов (vmemory scope=steps)');
     const summary = (head + body).slice(0, WORKER_RESULT_CHARS) + (head.length + body.length > WORKER_RESULT_CHARS ? ' … (сокращено)' : '');
     return { doc: nextDoc, summary };
   };
@@ -1688,6 +1693,39 @@ async function runOne(
 
   // Цикл упёрся в лимит шагов без итоговой реплики — покажем последний ответ модели.
   if (!text && lastRaw) text = stripToolBlocks(lastRaw);
+  // Ветка или исполнитель упёрлись в лимит шагов: просим модель подвести итог по шагам,
+  // а если не вышло — отдаём структурную выжимку шагов (факты, пути, ссылки уже в ней).
+  if (!text && opts.finalSummary && steps.length) {
+    const digest = stepsDigest(steps, 5000);
+    try {
+      const sumConvo = [
+        {
+          role: 'system',
+          content:
+            'Ты — исполнитель задачи. Ниже ход работы и результаты шагов. Напиши краткий связный итог для вызывающего агента: ' +
+            'что сделано, ключевые факты, пути файлов и ссылки, что осталось или не вышло. Только текст, без вызова инструментов.'
+        },
+        {
+          role: 'user',
+          content: 'Задача: ' + String(taskQuery ?? '').slice(0, 1500) + '\n\nХод работы:\n' + digest
+        }
+      ];
+      const sumRaw = await callModel(
+        sumConvo,
+        opts.model,
+        () => {},
+        () => {},
+        opts.reasoning,
+        opts.signal,
+        persona.name
+      );
+      const sumText = stripToolBlocks(sumRaw).trim();
+      if (sumText) text = sumText;
+    } catch {
+      /* ниже — выжимка шагов */
+    }
+    if (!text) text = 'Итог не получен, выжимка шагов:\n' + digest;
+  }
   return { name: persona.name, text, steps, doc };
 }
 
@@ -3077,6 +3115,20 @@ type AgentRun = {
   fallback?: string | null;
   trace?: { role: string; content: string | AnthropicBlock[] }[];
 };
+
+/** Короткая выжимка шагов агента: что делал и что получил — запасной итог ветки и исполнителя. */
+function stepsDigest(steps: AgentStep[], limit = 4000): string {
+  const lines = steps.map((s, i) => {
+    const a = (s.args ?? {}) as Record<string, unknown>;
+    const label = String(a.label ?? '').replace(/\s+/g, ' ').trim();
+    const hint = String(a.query ?? a.url ?? a.path ?? a.task ?? a.cmd ?? a.command ?? '').replace(/\s+/g, ' ').trim();
+    const head = label || s.tool + (hint ? ': ' + hint.slice(0, 90) : '');
+    const body = String(s.summary ?? '').replace(/\s+/g, ' ').trim().slice(0, 320);
+    return i + 1 + '. ' + head + (body ? ' → ' + body : '');
+  });
+  const out = lines.join('\n');
+  return out.length > limit ? out.slice(0, limit - 1).trimEnd() + '…' : out;
+}
 
 /** Лестница протоколов одного агента: Anthropic → MiniMax tools → текст → Pollinations. */
 async function runPersonaLadder(

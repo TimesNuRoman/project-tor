@@ -247,12 +247,19 @@ export default function VMemoryScreen({
     refresh();
   };
 
-  const forget = (id: string) => {
+  const reloadOpen = (id: string) => {
+    if (openId !== id) return;
+    void vmItem(id).then((f) => {
+      if (f) setOpenFull(f);
+    });
+  };
+
+  const forget = async (id: string) => {
     if (confirmId !== id) {
       setConfirmId(id);
       return;
     }
-    const res = vmForget(id);
+    const res = await vmForget(id);
     setConfirmId(null);
     setOpenId(null);
     setOpenFull(null);
@@ -260,18 +267,20 @@ export default function VMemoryScreen({
     refresh();
   };
 
-  const addLine = (id: string) => {
-    const res = vmAddLine(id, lineDraft);
+  const addLine = async (id: string) => {
+    const line = lineDraft.trim();
+    if (!line) return;
+    const res = await vmAddLine(id, line);
     setNote({ text: res.message, err: !res.ok });
     if (res.ok) setLineDraft('');
-    if (res.ok) void vmItem(id).then((f) => { if (f) setOpenFull(f); });
+    if (res.ok) reloadOpen(id);
     refresh();
   };
 
-  const removeLine = (id: string, target: string | number) => {
-    const res = vmRemoveLine(id, target);
+  const removeLine = async (id: string, target: string | number) => {
+    const res = await vmRemoveLine(id, target);
     setNote({ text: res.message, err: !res.ok });
-    if (res.ok) void vmItem(id).then((f) => { if (f) setOpenFull(f); });
+    if (res.ok) reloadOpen(id);
     refresh();
   };
 
@@ -322,6 +331,9 @@ export default function VMemoryScreen({
             </span>
             <span className="vr-stat">
               Записи: <b>{counts?.facts ?? 0}</b>
+            </span>
+            <span className="vr-stat">
+              Задачи: <b>{counts?.tasks ?? 0}</b>
             </span>
             <span className="vr-stat">
               Шаги: <b>{counts?.steps ?? 0}</b>
@@ -531,9 +543,12 @@ export default function VMemoryScreen({
                     </button>
                     {open ? (
                       <div className="vm-card-body">
-                        {it.scope === 'facts' ? (
+                        {it.editKind ? (
                           <div className="vm-lines">
-                            {(full?.text || it.text || '')
+                            {(full?.head ?? it.head) ? (
+                              <pre className="vm-card-head">{full?.head ?? it.head}</pre>
+                            ) : null}
+                            {(full?.editText ?? it.editText ?? '')
                               .split(/\r?\n/)
                               .map((l) => l.trim())
                               .filter(Boolean)
@@ -542,7 +557,7 @@ export default function VMemoryScreen({
                                   <span className="vm-line-text">{l}</span>
                                   <button
                                     className="vm-line-del"
-                                    onClick={() => removeLine(it.id, i + 1)}
+                                    onClick={() => void removeLine(it.id, i + 1)}
                                     title="Удалить строку"
                                     aria-label={'Удалить строку: ' + l}
                                   >
@@ -556,9 +571,9 @@ export default function VMemoryScreen({
                                 value={lineDraft}
                                 placeholder="Добавить строку…"
                                 onChange={(e) => setLineDraft(e.target.value)}
-                                onKeyDown={(e) => { if (e.key === 'Enter') addLine(it.id); }}
+                                onKeyDown={(e) => { if (e.key === 'Enter') void addLine(it.id); }}
                               />
-                              <button className="vm-line-btn" onClick={() => addLine(it.id)}>
+                              <button className="vm-line-btn" onClick={() => void addLine(it.id)}>
                                 Добавить
                               </button>
                             </div>
@@ -575,13 +590,19 @@ export default function VMemoryScreen({
                             ))}
                           </div>
                         ) : null}
-                        {it.scope === 'facts' ? (
+                        {it.editKind ? (
                           <button
                             className={'vm-danger' + (confirmId === it.id ? ' is-confirm' : '')}
-                            onClick={() => forget(it.id)}
+                            onClick={() => void forget(it.id)}
                           >
                             <Icon name="trash" size={15} />
-                            {confirmId === it.id ? 'Точно забыть?' : 'Забыть запись'}
+                            {confirmId === it.id
+                              ? it.editKind === 'fact'
+                                ? 'Точно забыть?'
+                                : 'Точно удалить?'
+                              : it.editKind === 'fact'
+                                ? 'Забыть запись'
+                                : 'Удалить запись'}
                           </button>
                         ) : null}
                       </div>

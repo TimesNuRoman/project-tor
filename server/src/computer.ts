@@ -1030,6 +1030,79 @@ function normalizePsScript(raw: string): string {
  * её скрипт: такой скрипт выполняется через EncodedCommand, и кавычки с
  * кириллицей больше не ломаются о cmd.exe.
  */
+/** Разбор простой команды на исполняемый файл и аргументы (без операторов cmd). */
+function parseWinArgv(cmdRaw: string): string[] | null {
+  const s = String(cmdRaw ?? '').replace(/\r\n/g, '\n');
+  const args: string[] = [];
+  let i = 0;
+  while (i < s.length) {
+    while (i < s.length && /\s/.test(s[i])) i++;
+    if (i >= s.length) break;
+    let tok = '';
+    let quoted = false;
+    while (i < s.length) {
+      const ch = s[i];
+      if (ch === '"') {
+        if (quoted && s[i + 1] === '"') {
+          tok += '"';
+          i += 2;
+          continue;
+        }
+        quoted = !quoted;
+        i++;
+        continue;
+      }
+      if (!quoted && /\s/.test(ch)) break;
+      if (!quoted && '&|<>^%!'.includes(ch)) return null;
+      tok += ch;
+      i++;
+    }
+    if (quoted) return null;
+    args.push(tok);
+  }
+  return args.length ? args : null;
+}
+
+const WIN_BUILTINS = new Set([
+  'dir', 'echo', 'cd', 'chdir', 'set', 'setlocal', 'endlocal', 'copy', 'move', 'del', 'erase', 'ren', 'rename', 'type',
+  'more', 'start', 'call', 'prompt', 'title', 'cls', 'ver', 'vol', 'mkdir', 'md', 'rmdir', 'rd', 'pushd', 'popd', 'exit',
+  'goto', 'if', 'for', 'attrib', 'xcopy', 'robocopy', 'tasklist', 'taskkill', 'where', 'findstr', 'sort', 'fc', 'path', 'time', 'date'
+]);
+
+function psLiteral(s: string): string {
+  return "'" + String(s).replace(/'/g, "''") + "'";
+}
+
+/**
+ * Кириллица или переносы строк в команде на Windows: cmd.exe и временный .cmd
+ * искажают такие аргументы (UTF-8 превращается в кракозябры, тело обрезается по
+ * первой строке). Простую команду запускаем напрямую через PowerShell
+ * (EncodedCommand, UTF-16), где аргументы доходят как есть; если в команде есть
+ * операторы cmd — честно говорим, что так нельзя, и подсказываем файл.
+ */
+export function winUnicodePlan(cmdRaw: string): { script: string } | { error: string } | null {
+  const cmd = String(cmdRaw ?? '');
+  const risky = /[^\x00-\x7F]/.test(cmd) || /\n/.test(cmd);
+  if (!risky) return null;
+  const argv = parseWinArgv(cmd);
+  if (!argv) {
+    return {
+      error:
+        'В команде кириллица или переносы строк вместе с операторами cmd (|, &&, >, %). ' +
+        'Через cmd.exe такой текст исказится: запиши его в файл и передай файлом (например gh pr create --body-file body.md ' +
+        'или gh api -F body=@body.md), либо упрости команду или вызови PowerShell явно.'
+    };
+  }
+  const exe = argv[0];
+  if (WIN_BUILTINS.has(exe.toLowerCase())) return null;
+  return {
+    script:
+      '$ErrorActionPreference = "Continue"; & ' +
+      psLiteral(exe) +
+      (argv.length > 1 ? ' ' + argv.slice(1).map(psLiteral).join(' ') : '')
+  };
+}
+
 export function psCommandPlan(cmdRaw: string): { bin: 'powershell' | 'pwsh'; script: string } | null {
   const cmd = String(cmdRaw ?? '').trim();
   if (!cmd) return null;
@@ -1252,6 +1325,32 @@ export function execShell(cmdRaw: string, timeoutMsRaw?: number, cwdRaw?: string
     const enc = Buffer.from(script, 'utf16le').toString('base64');
     return spawnExec(
       plan.bin === 'pwsh' ? 'pwsh.exe' : 'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc],
+      ms,
+      LIMIT,
+      { winDecode: true, cwd }
+    );
+  }
+  // Кириллица и переносы строк: простую команду запускаем через PowerShell
+  // (EncodedCommand), небезопасную — не выполняем и объясняем, как сделать файлом.
+  const uni = winUnicodePlan(cmd);
+  if (uni && 'error' in uni) {
+    return Promise.resolve({
+      ok: false,
+      code: null,
+      stdout: '',
+      stderr: uni.error,
+      durationMs: 0,
+      timedOut: false,
+      truncated: false
+    });
+  }
+  if (uni) {
+    const script =
+      '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8;\n' + uni.script;
+    const enc = Buffer.from(script, 'utf16le').toString('base64');
+    return spawnExec(
+      'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', enc],
       ms,
       LIMIT,

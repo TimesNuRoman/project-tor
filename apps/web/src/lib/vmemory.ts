@@ -14,11 +14,12 @@
  * учёт заголовка, свежести и явных записей; в ответе — фрагмент, дата, источник и id,
  * полный текст берётся действием get.
  */
-import { projectBrief, type Document, type ProjectRef, type ToolSchema } from '@panel/core';
+import { projectBrief, writeNote, type Document, type ProjectRef, type ToolSchema } from '@panel/core';
 import { dbGet, dbKeys, STORE_CHATS } from './db';
 import { currentChatScope, useChats, type Chat, type ChatMessage } from './chat';
 import { useEditor } from '../state';
-import { localActiveId, localProjects } from './persist';
+import { localActiveId, localProjects, loadLocalProjectDoc, saveLocalProjectDoc } from './persist';
+import { plannerRun } from './planner';
 import { collectProjectRefs } from './projectTool';
 import { knowledgeNow, loadKnowledge } from './knowledge';
 import { VM_MANUALS } from './vmemoryManuals';
@@ -57,7 +58,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
       query: { type: 'string', description: 'Что найти: слова темы или вопроса' },
       scope: {
         type: 'string',
-        description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | notes (заметки) | projects (проекты) | facts (записи vMemory) | steps (журнал шагов) | manuals (мануалы и инструкции)'
+        description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | notes (заметки) | projects (проекты) | facts (записи vMemory) | steps (журнал шагов) | tasks (задачи vMemory, дела planner, kind=task) | manuals (мануалы и инструкции)'
       },
       limit: { type: 'number', description: 'Сколько результатов вернуть (по умолчанию 12)' },
       since: { type: 'string', description: 'Только свежее: 7d, 12h, 30d или дата' },
@@ -197,7 +198,16 @@ interface VmDoc {
   tags?: string[];
   /** Предыдущий вопрос пользователя — для ответов агента. */
   context?: string;
+  /** Запись можно править построчно: факт, задача, шаг, заметка, дело planner. */
+  editKind?: EditKind;
+  /** Редактируемый текст записи (у шага — только итог; у остальных — весь текст). */
+  editText?: string;
+  /** Постоянная шапка записи, не участвующая в построчном редактировании (шаг: метка, инструмент, аргументы). */
+  head?: string;
 }
+
+/** Чем правится запись при построчном управлении. */
+export type EditKind = 'fact' | 'task' | 'step' | 'note' | 'plan';
 
 interface Scored {
   doc: VmDoc;
@@ -282,15 +292,19 @@ function saveFacts(list: VmFact[]): void {
   }
 }
 
-function factDocs(): VmDoc[] {
-  return loadFacts().map((f) => ({
+function factDocs(onlyTask = false): VmDoc[] {
+  return loadFacts()
+    .filter((f) => (f.kind === 'task') === onlyTask)
+    .map((f) => ({
     id: f.id,
-    scope: 'facts' as const,
+    scope: (onlyTask ? 'tasks' : 'facts') as VmScope,
     title: f.title || 'Запись vMemory',
     text: f.text,
     at: Number(f.updatedAt || f.at) || 0,
     where: 'vMemory · ' + (f.kind || 'факт'),
     tags: f.tags ?? [],
+    editKind: 'fact' as const,
+    editText: f.text,
     ...(f.source ? { context: f.source } : {})
   }));
 }
@@ -389,15 +403,21 @@ function manualDocs(): VmDoc[] {
 }
 
 function stepDocs(): VmDoc[] {
-  return loadSteps().map((s) => ({
-    id: s.id,
-    scope: 'steps' as const,
-    title: s.label || s.tool,
-    text: [s.label, 'Инструмент: ' + s.tool, s.args ? 'Аргументы: ' + (typeof s.args === 'string' ? s.args : JSON.stringify(s.args)) : '', s.summary].filter(Boolean).join('\n'),
-    at: s.ts,
-    where: 'Журнал шагов · ' + s.tool,
-    role: 'Агент'
-  }));
+  return loadSteps().map((s) => {
+    const head = [s.label, 'Инструмент: ' + s.tool, s.args ? 'Аргументы: ' + (typeof s.args === 'string' ? s.args : JSON.stringify(s.args)) : ''].filter(Boolean).join('\n');
+    return {
+      id: s.id,
+      scope: 'steps' as const,
+      title: s.label || s.tool,
+      text: [head, s.summary].filter(Boolean).join('\n'),
+      at: s.ts,
+      where: 'Журнал шагов · ' + s.tool,
+      role: 'Агент',
+      editKind: 'step' as const,
+      editText: s.summary,
+      head
+    };
+  });
 }
 
 /* ---------------- задачи (менеджер задач vMemory) ---------------- */
@@ -413,29 +433,38 @@ export interface VmTask {
   doneAt?: number;
 }
 
-/** Задачи из localStorage: свежие сверху, выполненные — в конце. */
-export function vmTasks(): VmTask[] {
-  let list: VmTask[] = [];
+/** Задачи из localStorage как хранятся (без сортировки): текст может быть многострочным. */
+function readTasks(): VmTask[] {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_TASKS) || '[]') as unknown;
-    if (Array.isArray(raw)) {
-      list = raw
-        .filter((x) => x && typeof x === 'object')
-        .map((x) => {
-          const t = x as Record<string, unknown>;
-          return {
-            id: str(t.id) || 'vm_task_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-            text: oneLine(str(t.text)).slice(0, 240),
-            done: t.done === true,
-            at: Number(t.at) || 0,
-            ...(Number(t.doneAt) ? { doneAt: Number(t.doneAt) } : {})
-          };
-        })
-        .filter((t) => t.text);
-    }
+    if (!Array.isArray(raw)) return [];
+    return raw
+      .filter((x) => x && typeof x === 'object')
+      .map((x) => {
+        const t = x as Record<string, unknown>;
+        return {
+          id: str(t.id) || 'vm_task_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+          text: String(t.text ?? '')
+            .replace(/\r/g, '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+            .join('\n')
+            .slice(0, 1200),
+          done: t.done === true,
+          at: Number(t.at) || 0,
+          ...(Number(t.doneAt) ? { doneAt: Number(t.doneAt) } : {})
+        };
+      })
+      .filter((t) => t.text);
   } catch {
-    /* хранилище недоступно */
+    return [];
   }
+}
+
+/** Задачи из localStorage: свежие сверху, выполненные — в конце. */
+export function vmTasks(): VmTask[] {
+  const list = readTasks();
   return [...list.filter((t) => !t.done), ...list.filter((t) => t.done)];
 }
 
@@ -479,16 +508,57 @@ export function vmRemoveTask(id?: string): VmTask[] {
   return vmTasks();
 }
 
-function taskDocs(): VmDoc[] {
-  return vmTasks().map((t) => ({
+interface PlanTodoView {
+  id?: string;
+  text?: string;
+  done?: boolean;
+  due?: string;
+  priority?: string;
+  doneAt?: number;
+  createdAt?: number;
+}
+
+async function planTodos(): Promise<PlanTodoView[]> {
+  try {
+    const r = await plannerRun('list_todos', { filter: 'all' }, 8000);
+    return Array.isArray(r?.todos) ? (r.todos as PlanTodoView[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function taskDocs(): Promise<VmDoc[]> {
+  const out: VmDoc[] = vmTasks().map((t) => ({
     id: t.id,
     scope: 'tasks' as const,
-    title: t.text,
+    title: clip(oneLine(t.text), 90),
     text: (t.done ? '[готово] ' : '[в работе] ') + t.text,
     at: Number(t.doneAt || t.at) || 0,
     where: 'Задачи · ' + (t.done ? 'сделано' : 'в работе'),
-    tags: ['задача', t.done ? 'готово' : 'в работе']
+    tags: ['задача', t.done ? 'готово' : 'в работе'],
+    editKind: 'task' as const,
+    editText: t.text
   }));
+  // Записи vMemory с kind=task считаются задачами, а не фактами.
+  out.push(...factDocs(true));
+  // Дела из календаря и списка дел (planner).
+  for (const t of await planTodos()) {
+    if (!t || !t.id || !t.text) continue;
+    const due = t.due ? ' · срок ' + t.due : '';
+    const pr = t.priority === 'high' ? ' · важно' : t.priority === 'low' ? ' · не срочно' : '';
+    out.push({
+      id: 'plan:' + t.id,
+      scope: 'tasks',
+      title: clip(oneLine(t.text), 90),
+      text: String(t.text),
+      at: Number(t.doneAt || t.createdAt) || 0,
+      where: 'Дела planner · ' + (t.done ? 'сделано' : 'в работе') + due + pr,
+      tags: ['задача', 'planner', t.done ? 'готово' : 'в работе'],
+      editKind: 'plan',
+      editText: String(t.text)
+    });
+  }
+  return out;
 }
 
 /* ---------------- сбор контекста приложения ---------------- */
@@ -657,7 +727,9 @@ async function collectProjectContext(): Promise<{ notes: VmDoc[]; projects: VmDo
         at: Number(n.updatedAt || n.at) || 0,
         where: 'Заметки · ' + (ref.title || 'проект'),
         role: n.agent || 'Заметка',
-        tags: n.tags
+        tags: n.tags,
+        editKind: 'note' as const,
+        editText: n.text
       });
     }
   }
@@ -669,7 +741,7 @@ async function collectDocs(scope?: VmScope): Promise<VmDoc[]> {
   const out: VmDoc[] = [];
   if (want('facts')) out.push(...factDocs());
   if (want('steps')) out.push(...stepDocs());
-  if (want('tasks')) out.push(...taskDocs());
+  if (want('tasks')) out.push(...(await taskDocs()));
   if (want('manuals')) out.push(...manualDocs());
   if (want('chat')) out.push(...(await collectChatDocs()));
   if (want('mini')) out.push(...collectMiniDocs());
@@ -733,7 +805,7 @@ async function searchMemory(input: Record<string, unknown>): Promise<string> {
     return (
       'В памяти приложения по запросу «' + clip(oneLine(query), 80) + '» ничего не нашлось' +
       (scope ? ' (область: ' + scope + ')' : '') +
-      '. Попробуй другие слова или scope: all | chat | mini | memory | notes | projects | facts | steps | manuals.'
+      '. Попробуй другие слова или scope: all | chat | mini | memory | notes | projects | facts | steps | tasks | manuals.'
     );
   }
   const lines = top.map((h, i) => i + 1 + '. ' + docLine(h.doc, qTokens));
@@ -872,7 +944,7 @@ function rememberFact(input: Record<string, unknown>): string {
   return (
     'Запомнил в vMemory (id: ' + id + '): «' + title + '»' +
     (tags.length ? ' · теги: ' + tags.join(', ') : '') +
-    '. Найдёшь потом: vmemory action=search query="…" (scope=facts).'
+    '. Найдёшь потом: vmemory action=search query="…" (scope=' + (kind === 'task' ? 'tasks' : 'facts') + ').'
   );
 }
 
@@ -903,6 +975,129 @@ function factLines(text: string): string[] {
     .map((s) => s.trim())
     .filter(Boolean);
 }
+
+/** Чем правится запись по id: факт, задача, шаг, заметка или дело planner. */
+function editKindOf(id: string): EditKind | null {
+  if (id.startsWith('note:')) return 'note';
+  if (id.startsWith('vm_task_')) return 'task';
+  if (id.startsWith('vm_step_')) return 'step';
+  if (id.startsWith('plan:')) return 'plan';
+  if (id.startsWith('vm_')) return 'fact';
+  return null;
+}
+
+/** Выбрать строку для удаления: по тексту (line) или номеру (lineNo, с 1). */
+function pickLine(
+  lines: string[],
+  input: Record<string, unknown>,
+  who: string
+): { pos: number; listed: string } | { error: string } {
+  const listed = lines.map((l, i) => i + 1 + '. ' + clip(l, 160)).join('\n');
+  const wanted = oneLine(str(input.line ?? input.text ?? input.value)).trim();
+  const no = Number(input.lineNo ?? input.no ?? input.index);
+  let pos = -1;
+  if (wanted) {
+    pos = lines.findIndex((l) => norm(l) === norm(wanted));
+    if (pos < 0) pos = lines.findIndex((l) => norm(l).includes(norm(wanted)));
+    if (pos < 0) pos = lines.findIndex((l) => norm(wanted).includes(norm(l)));
+  } else if (Number.isFinite(no) && no > 0) {
+    pos = Math.floor(no) - 1;
+  } else {
+    return {
+      error: 'Скажи, какую строку удалить: line — текст или lineNo — номер (1 — первая). Строки' + who + ':\n' + listed
+    };
+  }
+  if (pos < 0 || pos >= lines.length) return { error: 'Такой строки' + who + ' нет. Сейчас там:\n' + listed };
+  return { pos, listed };
+}
+
+/* ---- заметки проекта: чтение и правка текста через документ проекта ---- */
+
+function parseNoteId(id: string): { projectId: string; noteId: string } | null {
+  const m = /^note:(.+):([^:]+)$/.exec(id);
+  return m ? { projectId: m[1], noteId: m[2] } : null;
+}
+
+interface NoteAccess {
+  text: string;
+  save: (next: string) => Promise<boolean>;
+  remove: () => Promise<boolean>;
+}
+
+function currentNoteAccess(noteId: string): NoteAccess | null {
+  const doc = useEditor.getState().doc;
+  const n = (doc.notes ?? []).find((x) => x.id === noteId);
+  if (!n) return null;
+  return {
+    text: n.text,
+    save: async (next) => {
+      const d0 = useEditor.getState().doc;
+      const res = writeNote(d0.notes, { id: noteId, text: next });
+      if (res.missing || !res.note) return false;
+      useEditor.setState({ doc: { ...d0, notes: res.notes } });
+      return true;
+    },
+    remove: async () => {
+      const d0 = useEditor.getState().doc;
+      const res = writeNote(d0.notes, { id: noteId, remove: true });
+      if (res.missing) return false;
+      useEditor.setState({ doc: { ...d0, notes: res.notes } });
+      return true;
+    }
+  };
+}
+
+async function noteAccess(id: string): Promise<NoteAccess | null> {
+  const p = parseNoteId(id);
+  if (!p) return null;
+  const { projectId, noteId } = p;
+  const aid = localActiveId();
+  const currentLike = projectId === 'current' || !projectId || (!!aid && projectId === aid);
+  if (currentLike) {
+    const a = currentNoteAccess(noteId);
+    if (a) return a;
+  }
+  if (projectId && projectId !== 'current') {
+    try {
+      const saved = await loadLocalProjectDoc(projectId);
+      const n = saved ? (saved.notes ?? []).find((x) => x.id === noteId) : null;
+      if (saved && n) {
+        return {
+          text: n.text,
+          save: async (next) => {
+            const res = writeNote(saved.notes, { id: noteId, text: next });
+            if (res.missing || !res.note) return false;
+            await saveLocalProjectDoc(projectId, { ...saved, notes: res.notes });
+            return true;
+          },
+          remove: async () => {
+            const res = writeNote(saved.notes, { id: noteId, remove: true });
+            if (res.missing) return false;
+            await saveLocalProjectDoc(projectId, { ...saved, notes: res.notes });
+            return true;
+          }
+        };
+      }
+    } catch {
+      /* проект не сохранён в браузере — пробуем текущий документ */
+    }
+  }
+  return currentNoteAccess(noteId);
+}
+
+/* ---- дела planner ---- */
+
+function planIdOf(id: string): string {
+  return id.startsWith('plan:') ? id.slice(5) : id;
+}
+
+async function planTodo(id: string): Promise<PlanTodoView | null> {
+  const raw = planIdOf(id);
+  const list = await planTodos();
+  return list.find((t) => t.id === raw) ?? null;
+}
+
+/* ---- факты vMemory ---- */
 
 /** Добавить строку в запись vMemory (addline). */
 function addFactLine(input: Record<string, unknown>): string {
@@ -938,26 +1133,10 @@ function removeFactLine(input: Record<string, unknown>): string {
   if (!hit) return 'Записи ' + id + ' в vMemory нет. Список: vmemory action=search scope=facts.';
   const lines = factLines(hit.text);
   if (!lines.length) return 'В записи «' + hit.title + '» нет строк для удаления.';
-  const listed = lines.map((l, i) => i + 1 + '. ' + clip(l, 160)).join('\n');
-  const wanted = oneLine(str(input.line ?? input.text ?? input.value)).trim();
-  const no = Number(input.lineNo ?? input.no ?? input.index);
-  let pos = -1;
-  if (wanted) {
-    pos = lines.findIndex((l) => norm(l) === norm(wanted));
-    if (pos < 0) pos = lines.findIndex((l) => norm(l).includes(norm(wanted)));
-    if (pos < 0) pos = lines.findIndex((l) => norm(wanted).includes(norm(l)));
-  } else if (Number.isFinite(no) && no > 0) {
-    pos = Math.floor(no) - 1;
-  } else {
-    return (
-      'Скажи, какую строку удалить: line — текст или lineNo — номер (1 — первая). Строки записи «' +
-      hit.title + '»:\n' + listed
-    );
-  }
-  if (pos < 0 || pos >= lines.length) {
-    return 'Такой строки в записи «' + hit.title + '» нет. Сейчас там:\n' + listed;
-  }
-  const removed = lines.splice(pos, 1)[0];
+  const picked = pickLine(lines, input, ' в записи «' + hit.title + '»');
+  if ('error' in picked) return picked.error;
+  const listed = picked.listed;
+  const removed = lines.splice(picked.pos, 1)[0];
   const nextText = clip(lines.join('\n'), 8000);
   const now = Date.now();
   saveFacts(facts.map((f) => (f.id === id ? { ...f, text: nextText, updatedAt: now } : f)));
@@ -967,7 +1146,186 @@ function removeFactLine(input: Record<string, unknown>): string {
       '». Запись осталась пустой — если больше не нужна, удали её: vmemory action=forget id=' + id
     );
   }
+  void listed;
   return 'Удалил строку из «' + hit.title + '» (' + id + '): «' + clip(removed, 120) + '». Осталось строк: ' + lines.length + '.';
+}
+
+/* ---- строки любых редактируемых записей ---- */
+
+async function addRecordLine(input: Record<string, unknown>): Promise<string> {
+  const id = str(input.id).trim();
+  if (!id) return 'Укажи id записи vMemory (из search/get).';
+  const line = oneLine(str(input.line ?? input.text ?? input.value)).trim();
+  if (!line) return 'Напиши line — какую строку добавить в запись.';
+  const kind = editKindOf(id);
+  if (!kind) {
+    return (
+      'Запись ' + id + ' только для чтения (чат, мини-чат, знания, проекты, мануалы). ' +
+      'Построчно правятся записи vMemory, задачи, шаги, заметки и дела planner.'
+    );
+  }
+  if (kind === 'fact') return addFactLine(input);
+  if (kind === 'task') {
+    const raw = readTasks();
+    const i = raw.findIndex((t) => t.id === id);
+    if (i < 0) return 'Задачи ' + id + ' в vMemory нет. Список: vmemory action=search scope=tasks.';
+    const lines = factLines(raw[i].text);
+    if (lines.some((l) => norm(l) === norm(line))) return 'Такая строка в задаче уже есть: «' + clip(line, 80) + '» (' + id + ').';
+    if (lines.length >= MAX_FACT_LINES) {
+      return 'В задаче уже ' + lines.length + ' строк — больше ' + MAX_FACT_LINES + ' не добавляю. Удали лишние: vmemory action=remline id=' + id + ' lineNo=…';
+    }
+    lines.push(line);
+    raw[i] = { ...raw[i], text: clip(lines.join('\n'), 1200) };
+    saveTasks(raw);
+    return 'Добавил строку в задачу «' + clip(oneLine(lines[0]), 60) + '» (' + id + '). Строк стало ' + lines.length + '.';
+  }
+  if (kind === 'step') {
+    const steps = loadSteps();
+    const i = steps.findIndex((s) => s.id === id);
+    if (i < 0) return 'Шага ' + id + ' в журнале нет. Список: vmemory action=search scope=steps.';
+    const lines = factLines(steps[i].summary);
+    if (lines.some((l) => norm(l) === norm(line))) return 'Такая строка в итоге шага уже есть: «' + clip(line, 80) + '» (' + id + ').';
+    if (lines.length >= MAX_FACT_LINES) return 'В итоге шага уже ' + lines.length + ' строк — больше ' + MAX_FACT_LINES + ' не добавляю.';
+    lines.push(line);
+    steps[i] = { ...steps[i], summary: clip(lines.join('\n'), 2400) };
+    saveSteps(steps);
+    return 'Добавил строку в шаг «' + clip(oneLine(steps[i].label || steps[i].tool), 60) + '» (' + id + '). Строк итога стало ' + lines.length + '.';
+  }
+  if (kind === 'note') {
+    const acc = await noteAccess(id);
+    if (!acc) return 'Заметка ' + id + ' не найдена или доступна только для чтения (облачный проект).';
+    const lines = factLines(acc.text);
+    if (lines.some((l) => norm(l) === norm(line))) return 'Такая строка в заметке уже есть: «' + clip(line, 80) + '» (' + id + ').';
+    if (lines.length >= MAX_FACT_LINES) return 'В заметке уже ' + lines.length + ' строк — больше ' + MAX_FACT_LINES + ' не добавляю.';
+    lines.push(line);
+    const ok = await acc.save(lines.join('\n'));
+    if (!ok) return 'Не получилось сохранить строку в заметке ' + id + '.';
+    return 'Добавил строку в заметку (' + id + '). Строк стало ' + lines.length + '.';
+  }
+  const todo = await planTodo(id);
+  if (!todo) return 'Дела ' + id + ' в planner нет (или сервер недоступен). Список: vmemory action=search scope=tasks.';
+  const lines = factLines(todo.text ?? '');
+  if (lines.some((l) => norm(l) === norm(line))) return 'Такая строка в деле уже есть: «' + clip(line, 80) + '» (' + id + ').';
+  if (lines.length >= MAX_FACT_LINES) return 'В деле уже ' + lines.length + ' строк — больше ' + MAX_FACT_LINES + ' не добавляю.';
+  lines.push(line);
+  const r = await plannerRun('update_todo', { id: String(todo.id ?? ''), text: lines.join('\n') }, 10000);
+  if (r?.ok === false) return 'planner не сохранил дело: ' + str(r?.error || 'ошибка');
+  return 'Добавил строку в дело planner «' + clip(oneLine(lines[0]), 60) + '» (' + id + '). Строк стало ' + lines.length + '.';
+}
+
+async function removeRecordLine(input: Record<string, unknown>): Promise<string> {
+  const id = str(input.id).trim();
+  if (!id) return 'Укажи id записи vMemory (из search/get).';
+  const kind = editKindOf(id);
+  if (!kind) {
+    return (
+      'Запись ' + id + ' только для чтения (чат, мини-чат, знания, проекты, мануалы). ' +
+      'Построчно правятся записи vMemory, задачи, шаги, заметки и дела planner.'
+    );
+  }
+  if (kind === 'fact') return removeFactLine(input);
+  if (kind === 'task') {
+    const raw = readTasks();
+    const i = raw.findIndex((t) => t.id === id);
+    if (i < 0) return 'Задачи ' + id + ' в vMemory нет. Список: vmemory action=search scope=tasks.';
+    const lines = factLines(raw[i].text);
+    if (!lines.length) return 'В задаче нет строк для удаления.';
+    const picked = pickLine(lines, input, ' в задаче');
+    if ('error' in picked) return picked.error;
+    const removed = lines.splice(picked.pos, 1)[0];
+    if (!lines.length) {
+      saveTasks(raw.filter((t) => t.id !== id));
+      return 'Удалил последнюю строку задачи и саму задачу (' + id + '): «' + clip(removed, 120) + '».';
+    }
+    raw[i] = { ...raw[i], text: clip(lines.join('\n'), 1200) };
+    saveTasks(raw);
+    return 'Удалил строку из задачи (' + id + '): «' + clip(removed, 120) + '». Осталось строк: ' + lines.length + '.';
+  }
+  if (kind === 'step') {
+    const steps = loadSteps();
+    const i = steps.findIndex((s) => s.id === id);
+    if (i < 0) return 'Шага ' + id + ' в журнале нет. Список: vmemory action=search scope=steps.';
+    const lines = factLines(steps[i].summary);
+    if (!lines.length) return 'В итоге шага нет строк для удаления.';
+    const picked = pickLine(lines, input, ' в итоге шага');
+    if ('error' in picked) return picked.error;
+    const removed = lines.splice(picked.pos, 1)[0];
+    steps[i] = { ...steps[i], summary: clip(lines.join('\n'), 2400) };
+    saveSteps(steps);
+    return 'Удалил строку из итога шага (' + id + '): «' + clip(removed, 120) + '». Осталось строк: ' + lines.length + '.';
+  }
+  if (kind === 'note') {
+    const acc = await noteAccess(id);
+    if (!acc) return 'Заметка ' + id + ' не найдена или доступна только для чтения (облачный проект).';
+    const lines = factLines(acc.text);
+    if (!lines.length) return 'В заметке нет строк для удаления.';
+    const picked = pickLine(lines, input, ' в заметке');
+    if ('error' in picked) return picked.error;
+    const removed = lines.splice(picked.pos, 1)[0];
+    if (!lines.length) {
+      const ok = await acc.remove();
+      return ok
+        ? 'Удалил последнюю строку и саму заметку (' + id + '): «' + clip(removed, 120) + '».'
+        : 'Не получилось удалить заметку ' + id + '.';
+    }
+    const ok = await acc.save(lines.join('\n'));
+    if (!ok) return 'Не получилось сохранить заметку ' + id + '.';
+    return 'Удалил строку из заметки (' + id + '): «' + clip(removed, 120) + '». Осталось строк: ' + lines.length + '.';
+  }
+  const todo = await planTodo(id);
+  if (!todo) return 'Дела ' + id + ' в planner нет (или сервер недоступен). Список: vmemory action=search scope=tasks.';
+  const lines = factLines(todo.text ?? '');
+  if (!lines.length) return 'В деле нет строк для удаления.';
+  const picked = pickLine(lines, input, ' в деле');
+  if ('error' in picked) return picked.error;
+  const removed = lines.splice(picked.pos, 1)[0];
+  if (!lines.length) {
+    const r = await plannerRun('delete_todo', { id: String(todo.id ?? '') }, 10000);
+    if (r?.ok === false) return 'planner не удалил дело: ' + str(r?.error || 'ошибка');
+    return 'Удалил последнюю строку дела и само дело planner (' + id + '): «' + clip(removed, 120) + '».';
+  }
+  const r = await plannerRun('update_todo', { id: String(todo.id ?? ''), text: lines.join('\n') }, 10000);
+  if (r?.ok === false) return 'planner не сохранил дело: ' + str(r?.error || 'ошибка');
+  return 'Удалил строку из дела planner (' + id + '): «' + clip(removed, 120) + '». Осталось строк: ' + lines.length + '.';
+}
+
+/** Удалить запись целиком (forget): факт, задачу, шаг, заметку или дело planner. */
+async function forgetRecord(input: Record<string, unknown>): Promise<string> {
+  const id = str(input.id).trim();
+  if (!id) return 'Укажи id записи vMemory (из search/get).';
+  const kind = editKindOf(id);
+  if (!kind) {
+    return (
+      'Запись ' + id + ' только для чтения. Удалять можно только собственные записи (id vm_…), задачи, шаги, заметки и дела planner ' +
+      '(vm_task_…, vm_step_…, note:…, plan:…); чаты, мини-чат, знания, проекты и мануалы не трогаем. Список: vmemory action=search.'
+    );
+  }
+  if (kind === 'fact') return forgetFact(input);
+  if (kind === 'task') {
+    const raw = readTasks();
+    const hit = raw.find((t) => t.id === id);
+    if (!hit) return 'Задачи ' + id + ' в vMemory нет. Список: vmemory action=search scope=tasks.';
+    saveTasks(raw.filter((t) => t.id !== id));
+    return 'Удалил задачу: «' + clip(oneLine(hit.text), 80) + '» (' + id + ').';
+  }
+  if (kind === 'step') {
+    const steps = loadSteps();
+    const hit = steps.find((s) => s.id === id);
+    if (!hit) return 'Шага ' + id + ' в журнале нет.';
+    saveSteps(steps.filter((s) => s.id !== id));
+    return 'Удалил шаг из журнала: «' + clip(oneLine(hit.label || hit.tool), 80) + '» (' + id + ').';
+  }
+  if (kind === 'note') {
+    const acc = await noteAccess(id);
+    if (!acc) return 'Заметка ' + id + ' не найдена или доступна только для чтения (облачный проект).';
+    const ok = await acc.remove();
+    return ok ? 'Удалил заметку (' + id + ').' : 'Не получилось удалить заметку ' + id + '.';
+  }
+  const todo = await planTodo(id);
+  if (!todo) return 'Дела ' + id + ' в planner нет (или сервер недоступен).';
+  const r = await plannerRun('delete_todo', { id: String(todo.id ?? '') }, 10000);
+  if (r?.ok === false) return 'planner не удалил дело: ' + str(r?.error || 'ошибка');
+  return 'Удалил дело planner: «' + clip(oneLine(todo.text ?? ''), 80) + '» (' + id + ').';
 }
 
 async function memoryStats(): Promise<string> {
@@ -992,9 +1350,9 @@ export async function runVmAction(action: string, input: Record<string, unknown>
     if (act === 'recent' || act === 'latest' || act === 'list') return await recentMemory(input);
     if (act === 'get' || act === 'open' || act === 'read') return await getMemoryItem(input);
     if (act === 'remember' || act === 'save' || act === 'add') return rememberFact(input);
-    if (act === 'addline' || act === 'appendline') return addFactLine(input);
-    if (act === 'remline' || act === 'delline' || act === 'deleteline' || act === 'removeline') return removeFactLine(input);
-    if (act === 'forget' || act === 'delete' || act === 'remove') return forgetFact(input);
+    if (act === 'addline' || act === 'appendline') return await addRecordLine(input);
+    if (act === 'remline' || act === 'delline' || act === 'deleteline' || act === 'removeline') return await removeRecordLine(input);
+    if (act === 'forget' || act === 'delete' || act === 'remove') return await forgetRecord(input);
     if (act === 'stats' || act === 'status') return await memoryStats();
     return 'Неизвестное действие vmemory: ' + act + ' (можно: search | recent | get | remember | addline | remline | forget | stats).';
   } catch (e) {
@@ -1015,6 +1373,12 @@ export interface VmItemView {
   snippet: string;
   text: string;
   tags?: string[];
+  /** Запись правится построчно (факт, задача, шаг, заметка, дело planner). */
+  editKind?: EditKind;
+  /** Редактируемый текст записи. */
+  editText?: string;
+  /** Постоянная шапка записи (шаг: метка, инструмент, аргументы). */
+  head?: string;
 }
 
 function viewOf(d: VmDoc, qTokens: string[]): VmItemView {
@@ -1028,7 +1392,8 @@ function viewOf(d: VmDoc, qTokens: string[]): VmItemView {
     at: d.at,
     snippet: snippet(d.text, qTokens, 220),
     text: d.text,
-    ...(d.tags && d.tags.length ? { tags: d.tags } : {})
+    ...(d.tags && d.tags.length ? { tags: d.tags } : {}),
+    ...(d.editKind ? { editKind: d.editKind, editText: d.editText ?? d.text, ...(d.head ? { head: d.head } : {}) } : {})
   };
 }
 
@@ -1098,24 +1463,25 @@ export function vmRemember(input: Record<string, unknown>): { ok: boolean; id: s
   return { ok, id, message };
 }
 
-/** Удалить свою запись из интерфейса (forget). */
-export function vmForget(id: string): { ok: boolean; message: string } {
-  const had = loadFacts().some((f) => f.id === id);
-  const message = forgetFact({ id });
-  return { ok: had, message };
+/** Удалить запись из интерфейса (forget): факт, задачу, шаг, заметку или дело planner. */
+export async function vmForget(id: string): Promise<{ ok: boolean; message: string }> {
+  const message = await forgetRecord({ id });
+  return { ok: /^Удалил/.test(message), message };
 }
 
-/** Добавить строку в свою запись из интерфейса (addline). */
-export function vmAddLine(id: string, line: string): { ok: boolean; message: string } {
-  const message = addFactLine({ id, line });
+/** Добавить строку в запись из интерфейса (addline). */
+export async function vmAddLine(id: string, line: string): Promise<{ ok: boolean; message: string }> {
+  const message = await addRecordLine({ id, line });
   return { ok: /^Добавил строку/.test(message), message };
 }
 
-/** Удалить строку из своей записи (remline): по номеру (с 1) или по тексту. */
-export function vmRemoveLine(id: string, target: string | number): { ok: boolean; message: string } {
-  const message =
-    typeof target === 'number' ? removeFactLine({ id, lineNo: target }) : removeFactLine({ id, line: target });
-  return { ok: /^(Удалил|Удалил последнюю)/.test(message), message };
+/** Удалить строку из записи (remline): по номеру (с 1) или по тексту. */
+export async function vmRemoveLine(
+  id: string,
+  target: string | number
+): Promise<{ ok: boolean; message: string }> {
+  const message = await removeRecordLine(typeof target === 'number' ? { id, lineNo: target } : { id, line: target });
+  return { ok: /^Удалил/.test(message), message };
 }
 
 /** Очистить журнал шагов целиком; возвращает, сколько записей удалено. */
