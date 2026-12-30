@@ -65,7 +65,7 @@ import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
 import { BUG_TOOL_SCHEMA, runBugAction } from './bugTool';
-import { VMEMORY_TOOL_SCHEMA, runVmAction } from './vmemory';
+import { VMEMORY_TOOL_SCHEMA, recordVmStep, runVmAction } from './vmemory';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
@@ -506,7 +506,7 @@ const MINI_AGENT_SYSTEM =
   ' Hoster.by API: DNS-записи и облачные серверы; Cloudflare: зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша), а если не настроен — скажи открыть Интеграции → Хостинг, выбрать платформу и авторизоваться;' +
   ' telegram — Telegram пользователя (его аккаунт: чаты, сообщения и поиск, отправка, пересылка, вложения), а если аккаунт не подключён — скажи открыть Интеграции → Телеграм и войти по api_id и api_hash с my.telegram.org; о новых входящих приходят уведомления, action inbox — недавние входящие, send с replyTo — ответить;' +
   ' bugreport — если во время работы нашёл воспроизводимый баг самого Project Tor (не проекта пользователя), заведи о нём issue в GitHub проекта; сначала report (он сам проверит дубли), детали — comment; без секретов и личных данных; GitHub не подключён — скажи пользователю;' +
-  ' vmemory — виртуальная память приложения: найди контекст, который уже был в Project Tor (прошлые переписки основного чата и мини-чата, знания, заметки проектов, сами проекты) действием search (query, scope, since); recent — что обсуждалось последним, get (id) — полный текст, remember — сохранить факт или договорённость, forget — удалить свою запись, stats — что есть в памяти; зови, когда пользователь ссылается на прошлый разговор или просит вспомнить, что уже обсуждали;' +
+  ' vmemory — виртуальная память приложения (включая журнал шагов scope=steps): найди контекст, который уже был в Project Tor (прошлые переписки основного чата и мини-чата, знания, заметки проектов, сами проекты) действием search (query, scope, since); recent — что обсуждалось последним, get (id) — полный текст, remember — сохранить факт или договорённость, forget — удалить свою запись, stats — что есть в памяти; зови, когда пользователь ссылается на прошлый разговор или просит вспомнить, что уже обсуждали;' +
   ' drive — облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV): список файлов и папок, скачивание и чтение, загрузка, создание папок, удаление, перемещение; если диск не подключён — скажи открыть Интеграции → Облачный диск и выбрать сервис;' +
   ' sandbox — изолированная песочница агента: отдельная пустая рабочая папка на сервере и команды только внутри неё, без доступа к системе (файлы, поиск, скрипты, тесты; токен GitHub для консоли — в GH_TOKEN); это НЕ папка проекта — сам пиши туда код и запускай, если нужно что-то проверить, посчитать или собрать на стороне без файлов проекта;' +
   ' Три места, где выполняются команды, не путай: computer exec — компьютер пользователя (по умолчанию домашняя папка, другую укажи в cwd), dev — папка проекта на сервере (cwd команд — она; где именно — действие where), sandbox — своя изолированная папка; в ответе каждого видно, в какой папке выполнилась команда;' +
@@ -531,6 +531,7 @@ const MINI_AGENT_SYSTEM =
   ' (web_search / weather / read_page), а не отвечай по памяти. В ответе коротко ссылайся на источник: название и ссылка.' +
   ' Если поиск не дал результатов — честно скажи это и предложи другой запрос, не выдумывай ссылки и факты.' +
   ' Несколько независимых вызовов (поиски, чтение страниц и файлов, проверки) делай одним вызовом batch: в calls перечисли инструменты с их args — ответы придут разом за один шаг.' +
+  ' Каждый вызов инструмента помечай полем label — коротко, что делаем («открываю калькулятор», «ищу курс валюты»): метка и результат пишутся в журнал vMemory (scope=steps), ищи там, что уже делал.' +
   ' После каждого вызова инструмента проверяй его результат: если инструмент вернул ошибку или пустой ответ,' +
   ' не говори «готово», а честно скажи, что не вышло, и попробуй другой способ.';
 
@@ -653,7 +654,7 @@ export async function miniAgentReply(
       ...agentToolSchemas(multitask, branching !== 'off')
         .filter((s) => MINI_AGENT_TOOLS.has(fitToolName(s)))
         .map((s) => (fitToolName(s) === 'computer' ? compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46) : s)),
-      compactSchema(APP_TOOL_SCHEMA, 580, 68)
+      withStepLabel(compactSchema(APP_TOOL_SCHEMA, 580, 68))
     ],
     strict
   );
@@ -1102,7 +1103,8 @@ const AGENT_ROLE =
   ' Всегда проверяй результат инструмента перед ответом: ошибка или пустой ответ — это не «готово»,' +
   ' а повод сказать, что не вышло, и попробовать иначе.' +
   ' Если во время работы ты встретил воспроизводимый баг самого Project Tor (интерфейс, редактор, сервер, инструменты агента, обновление, интеграции), а не ошибку в проекте пользователя, — заведи issue в GitHub проекта инструментом bugreport: title коротко что не работает, details, steps, expected, actual, logs. Инструмент сам проверит похожие открытые issues и не создаст дубль; повторно о том же баге не пиши (новые детали — action=comment). Без секретов и личных данных. Если GitHub не подключён — не повторяй попытки, а скажи пользователю подключить его в Интеграции → GitHub. Баги в проекте или на сайте пользователя исправляй сам — issues о них не заводи.' +
-  ' Виртуальная память приложения — инструмент vmemory: search находит по словам контекст, который уже был в Project Tor (прошлые переписки основного чата и мини-чата, знания, заметки и проекты), scope сужает область, since — свежесть (7d, 12h, 30d); recent показывает последнее обсуждавшееся, get (id) — полный текст записи или переписки, remember сохраняет факт, договорённость или предпочтение в vMemory, forget удаляет свою запись, stats — что есть в памяти. Зови его, когда пользователь ссылается на прошлый разговор («как мы решали…», «что я говорил про…», «найди, что обсуждали про…») или просит вспомнить деталь из истории, а не переспрашивай.' +
+  ' Виртуальная память приложения — инструмент vmemory (scope=steps — журнал твоих шагов с метками label): search находит по словам контекст, который уже был в Project Tor (прошлые переписки основного чата и мини-чата, знания, заметки и проекты), scope сужает область, since — свежесть (7d, 12h, 30d); recent показывает последнее обсуждавшееся, get (id) — полный текст записи или переписки, remember сохраняет факт, договорённость или предпочтение в vMemory, forget удаляет свою запись, stats — что есть в памяти. Зови его, когда пользователь ссылается на прошлый разговор («как мы решали…», «что я говорил про…», «найди, что обсуждали про…») или просит вспомнить деталь из истории, а не переспрашивай.' +
+  ' Каждый вызов инструмента помечай полем label — коротко, 3–8 слов, что делаем («запускаю тесты», «открываю сайт клиента»): метка, аргументы и краткий результат сами пишутся в журнал vMemory (scope=steps); прошлые действия ищи там через vmemory action=search scope=steps, а не пересказывай длинную историю.' +
   ' Несколько независимых вызовов (поиски, чтение страниц и файлов, заметки) делай одним вызовом batch: в calls перечисли инструменты с их args — все ответы придут разом за один шаг.';
 
 /** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */
@@ -1203,9 +1205,26 @@ const SUBAGENT_TOOL_SCHEMA: ToolSchema = {
   }
 };
 
+/** Добавляет каждому инструменту поле label — метку шага для журнала vMemory. */
+function withStepLabel<T>(schema: T): T {
+  const s = schema as { input_schema?: { properties?: Record<string, unknown>; [k: string]: unknown } };
+  const props = s?.input_schema?.properties;
+  if (!props || props.label) return schema;
+  return {
+    ...(schema as object),
+    input_schema: {
+      ...(s.input_schema as object),
+      properties: {
+        ...props,
+        label: { type: 'string', description: 'Метка действия для памяти: 3–8 слов, что делаем этим вызовом' }
+      }
+    }
+  } as T;
+}
+
 /** Все схемы инструментов агента (до отбора под задачу). */
 function agentToolSchemas(includeSubagent = true, includeBranch = true) {
-  return [
+  const all = [
     ...toolSchemasCompact(160, 36),
     ...customSchemas().map((s) => compactSchema(s, 160, 36)),
     compactSchema(LIVE_TOOL_SCHEMA, 160, 36),
@@ -1228,6 +1247,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(BATCH_TOOL_SCHEMA, 420, 40),
     ...(includeSubagent ? [compactSchema(SUBAGENT_TOOL_SCHEMA, 200, 56)] : [])
   ];
+  return all.map((s) => withStepLabel(s));
 }
 
 /**
@@ -1275,7 +1295,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/интернет|новост|погод|курс|валют|что такое|кто такой|кто такая|сколько стоит|стать[яи]|википед|справк|событ|факт|поищи|загугл/i, ['web_search', 'read_page', 'weather']],
   [/лист|страниц/i, ['list_sheets', 'switch_sheet']],
   [/заметк|запомни/i, ['write_note', 'list_notes', 'vmemory']],
-  [/vmemory|виртуальн\w* памят|вспомни|напомни|что (мы|я|ты) (обсуждал|говорил|просил|делал)|прошл\w* (разговор|чат|переписк|сесси)|раньше (говорил|обсуждал|просил)|из истории|в истории|по памяти|что было в приложении/i, ['vmemory']],
+  [/vmemory|виртуальн\w* памят|вспомни|напомни|что (мы|я|ты) (обсуждал|говорил|просил|делал|запускал)|прошл\w* (разговор|чат|переписк|сесси)|раньше (говорил|обсуждал|просил)|из истории|в истории|по памяти|что было в приложении|журнал|шаги|история действий/i, ['vmemory']],
   [/слой|узел|элемент|доск|дерев/i, ['read_canvas', 'list_nodes', 'get_node', 'view_canvas', 'update_node', 'delete_node', 'apply_ops']],
   [/удал|измен|подвин|передвин|раскладк|леяут|[фигур]|прямоугольник|стрелк|связ/i, ['add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
   [/картинк|изображен|нарисуй|нарисовать|сгенерир|иллюстрац|обложк|flux/i, ['add_image', 'replace_image']],
@@ -1789,8 +1809,23 @@ async function runBatchCalls(
   };
 }
 
-/** Применяет вызов инструмента: обычные операции, картинки и код. */
+/** Применяет вызов инструмента и записывает шаг с меткой в журнал vMemory. */
 async function applyCall(
+  doc: Document,
+  name: string,
+  input: Record<string, unknown>,
+  persona: Persona,
+  model: string,
+  getDoc?: () => Document,
+  hooks?: ShowHooks
+): Promise<{ doc: Document; summary: string; target?: { x: number; y: number }; nodeId?: string; image?: string }> {
+  const res = await applyCallRaw(doc, name, input, persona, model, getDoc, hooks);
+  recordVmStep(name, input ?? {}, res.summary);
+  return res;
+}
+
+/** Применяет вызов инструмента: обычные операции, картинки и код. */
+async function applyCallRaw(
   doc: Document,
   name: string,
   input: Record<string, unknown>,
