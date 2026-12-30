@@ -1352,6 +1352,24 @@ export default function AgentPanel({
     return '';
   };
   callSendRef.current = sendForCall;
+
+  // Кнопка «Ответить» в уведомлении (например, Telegram) подставляет запрос в поле ввода.
+  useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const text = String((e as CustomEvent).detail?.text ?? '').trim();
+      if (!text) return;
+      setInput((v) => (v.trim() ? v.replace(/\s+$/, '') + ' ' + text : text));
+      window.setTimeout(() => {
+        const el = composerInputRef.current;
+        if (el) {
+          el.focus();
+          el.selectionStart = el.selectionEnd = el.value.length;
+        }
+      }, 40);
+    };
+    window.addEventListener('panel:agent-prefill', onPrefill);
+    return () => window.removeEventListener('panel:agent-prefill', onPrefill);
+  }, []);
   const call = useVoiceCall({
     model: chatModel,
     send: (text) => callSendRef.current(text),

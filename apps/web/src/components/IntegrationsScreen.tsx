@@ -21,6 +21,7 @@ import {
   telegramRename,
   telegramReset,
   telegramSetDefault,
+  telegramSetWatch,
   telegramStatus,
   telegramTest,
   type TelegramLoginDone,
@@ -641,6 +642,21 @@ export default function IntegrationsScreen({
       setTgNote({ ok: true, text: 'Название аккаунта сохранено' });
     } catch (err) {
       setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось переименовать аккаунт' });
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
+  async function tgSetWatch(patch: { notify?: boolean; autoReply?: boolean }) {
+    if (tgBusy) return;
+    setTgBusy(true);
+    setTgNote(null);
+    try {
+      const st = await telegramSetWatch(patch);
+      setTg({ state: 'ready', st });
+      setTgNote({ ok: true, text: 'Настройки уведомлений Telegram сохранены' });
+    } catch (err) {
+      setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить настройки' });
     } finally {
       setTgBusy(false);
     }
@@ -1506,6 +1522,48 @@ export default function IntegrationsScreen({
                       @username или телефон). Сессия хранится на твоём личном сервере (data/telegram.json, права 0600) и не
                       попадает в запросы к ИИ.
                     </p>
+                    <div data-telegram="watch" style={{ marginTop: 10 }}>
+                      <button
+                        type="button"
+                        className="st-toggle"
+                        role="switch"
+                        data-telegram="notify"
+                        aria-checked={tg.st?.notify !== false}
+                        disabled={tgBusy}
+                        onClick={() => void tgSetWatch({ notify: !(tg.st?.notify !== false) })}
+                      >
+                        <span className="st-toggle-text">
+                          <span className="st-toggle-title">Уведомления о новых сообщениях</span>
+                          <span className="st-toggle-sub">
+                            Когда в Telegram пишут, приходит уведомление в окне и в браузере; кнопка «Ответить» в карточке
+                            подставит запрос агенту, и он ответит в чат через инструмент telegram.
+                          </span>
+                        </span>
+                        <span className="st-toggle-knob" />
+                      </button>
+                      <button
+                        type="button"
+                        className="st-toggle"
+                        role="switch"
+                        data-telegram="auto-reply"
+                        aria-checked={tg.st?.autoReply === true}
+                        disabled={tgBusy}
+                        onClick={() => void tgSetWatch({ autoReply: !(tg.st?.autoReply === true) })}
+                      >
+                        <span className="st-toggle-text">
+                          <span className="st-toggle-title">Агент отвечает сам</span>
+                          <span className="st-toggle-sub">
+                            На личные входящие сообщения агент сразу пишет ответ от твоего имени — коротко и по делу.
+                            Группы и каналы не трогает; выключи, если не хочешь автоматических ответов.
+                          </span>
+                        </span>
+                        <span className="st-toggle-knob" />
+                      </button>
+                      <p className="st-note" data-telegram="watch-hint">
+                        Уведомления работают, пока открыто окно Project Tor (в установленном приложении — и когда оно свёрнуто
+                        в трей). Агент также может сам проверить входящие действием inbox инструмента telegram.
+                      </p>
+                    </div>
                     {tgNote ? (
                       <p className={'st-note ' + (tgNote.ok ? 'gh-ok' : 'gh-err')} data-telegram="note">
                         {tgNote.text}

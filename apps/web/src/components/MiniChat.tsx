@@ -237,6 +237,24 @@ export default function MiniChat() {
   // Живой расход токенов текущего ответа: обновляется после каждого запроса к модели.
   const liveUsage = busy ? peekTurnUsage() : null;
 
+  // Кнопка «Ответить» в уведомлении подставляет запрос в поле ввода мини-чата.
+  useEffect(() => {
+    const onPrefill = (e: Event) => {
+      const text = String((e as CustomEvent).detail?.text ?? '').trim();
+      if (!text) return;
+      setInput((v) => (v.trim() ? v.replace(/\s+$/, '') + ' ' + text : text));
+      window.setTimeout(() => {
+        const el = inputRef.current;
+        if (el) {
+          el.focus();
+          el.selectionStart = el.selectionEnd = el.value.length;
+        }
+      }, 40);
+    };
+    window.addEventListener('panel:agent-prefill', onPrefill);
+    return () => window.removeEventListener('panel:agent-prefill', onPrefill);
+  }, []);
+
   // ── Голосовой звонок ────────────────────────────────────────────────
   const callSendRef = useRef<(text: string) => Promise<string>>(async () => '');
   const call = useVoiceCall({

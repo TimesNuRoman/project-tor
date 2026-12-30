@@ -140,6 +140,8 @@ export interface CallCardData {
   body: string;
   agent?: string;
   at: number;
+  /** Готовый запрос для агента: кнопка «Ответить» подставит его в поле ввода чата. */
+  replyPrompt?: string;
 }
 
 interface NotifyState {
@@ -328,6 +330,8 @@ export interface NotifyRequest {
   tag?: string;
   /** Показать карточку в окне даже при открытой вкладке. */
   card?: boolean;
+  /** Запрос агенту, который подставится в чат по кнопке «Ответить» (например, ответить в Telegram). */
+  replyPrompt?: string;
 }
 
 let browserNote: Notification | null = null;
@@ -343,7 +347,7 @@ export function notifyUser(req: NotifyRequest): void {
   const hidden = typeof document !== 'undefined' && document.hidden;
   const showCard = req.card === true || kind === 'call' || hidden;
   if (showCard) {
-    useNotify.getState().showCard({ kind, title, body, agent });
+    useNotify.getState().showCard({ kind, title, body, agent, ...(req.replyPrompt ? { replyPrompt: req.replyPrompt } : {}) });
     if (kind !== 'call') {
       window.setTimeout(() => {
         const cur = useNotify.getState().card;
@@ -397,6 +401,7 @@ export function notifyUser(req: NotifyRequest): void {
 
 /** Кнопка «Ответить»: закрыть звонок, открыть чат агента и поставить курсор в поле ввода. */
 export function answerNotify(): void {
+  const replyPrompt = useNotify.getState().card?.replyPrompt ?? '';
   useNotify.getState().dismissCard();
   stopSpeaking();
   window.dispatchEvent(new CustomEvent('panel:agent-focus'));
@@ -410,6 +415,11 @@ export function answerNotify(): void {
       input.focus();
     } else if (!mini && !location.hash.startsWith('#/app/editor')) {
       location.hash = '#/app/editor';
+    }
+    if (replyPrompt) {
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('panel:agent-prefill', { detail: { text: replyPrompt } }));
+      }, 90);
     }
   }, 60);
 }

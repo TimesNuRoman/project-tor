@@ -10,6 +10,7 @@ import { startHostSync } from './lib/hostSync';
 import { startAppControl } from './lib/appControl';
 import { startCloudFilesAutoSync } from './lib/cloudFiles';
 import { startScheduleRunner } from './lib/scheduleRunner';
+import { startTelegramNotifier } from './lib/tgNotifier';
 import { setServerUrl } from './lib/api';
 import { isDesktopShell } from './lib/desktopWin';
 import { installViewportSync } from './lib/viewportSync';
@@ -130,6 +131,7 @@ if (isLive) {
     // Файлы хранилища сами уходят в облако при входе в аккаунт (если автосинхронизация включена).
     startCloudFilesAutoSync();
     startScheduleRunner();
+    startTelegramNotifier();
     createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
         <App />

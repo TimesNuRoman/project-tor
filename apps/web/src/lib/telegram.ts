@@ -40,6 +40,38 @@ export interface TelegramStatus {
   me: TgMe | null;
   defaultId?: string;
   accounts?: TgAccountView[];
+  /** Уведомления о входящих сообщениях. */
+  notify?: boolean;
+  /** Агент сам отвечает на личные входящие. */
+  autoReply?: boolean;
+}
+
+/** Входящее сообщение Telegram, которое приложение забирает для уведомлений. */
+export interface TgIncomingEvent {
+  seq: number;
+  accountId: string;
+  accountLabel: string;
+  accountUsername?: string;
+  chatId: string;
+  chatTitle: string;
+  chatType: string;
+  chatUsername?: string;
+  messageId: number;
+  from: string;
+  text: string;
+  media?: string;
+  date: number;
+  receivedAt: number;
+}
+
+export interface TelegramInboxResponse {
+  ok: boolean;
+  events: TgIncomingEvent[];
+  cursor: number;
+  notify: boolean;
+  autoReply: boolean;
+  watching: boolean;
+  error?: string;
 }
 
 export interface TelegramLoginStart {
@@ -198,4 +230,24 @@ export async function telegramRename(account: string, label: string): Promise<Te
 
 export async function telegramRun(action: string, params: Record<string, unknown> = {}, timeoutMs = 60000): Promise<Record<string, unknown>> {
   return await needSrv('/api/telegram/run', jsonInit('POST', { ...params, action }), timeoutMs);
+}
+
+/** Включить/выключить уведомления о входящих и автоответ агента. */
+export async function telegramSetWatch(patch: { notify?: boolean; autoReply?: boolean }): Promise<TelegramStatus> {
+  const r = await needSrv('/api/telegram/settings', jsonInit('POST', patch), 15000);
+  return statusOrThrow(r, 'Не удалось сохранить настройки Telegram');
+}
+
+/**
+ * Long-poll входящих сообщений: after — курсор (номер последнего обработанного),
+ * wait — сколько сервер держит запрос в ожидании нового сообщения.
+ */
+export async function telegramInbox(after: number | null, waitMs = 20000): Promise<TelegramInboxResponse> {
+  const q = new URLSearchParams();
+  if (after !== null && Number.isFinite(after)) q.set('after', String(after));
+  if (waitMs > 0) q.set('wait', String(waitMs));
+  const r = await srv('/api/telegram/inbox' + (q.toString() ? '?' + q.toString() : ''), {}, waitMs + 15000);
+  if (!r) throw new Error('Сервер Project Tor не отвечает');
+  if (r.ok === false) throw new Error(String(r.error || 'Не удалось получить входящие Telegram'));
+  return r as unknown as TelegramInboxResponse;
 }
