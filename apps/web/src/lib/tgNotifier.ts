@@ -5,7 +5,7 @@
  * уведомление с кнопкой «Ответить» (она подставляет запрос агенту в чат), а если
  * включён автоответ — агент сам отвечает в Telegram через инструмент telegram.
  */
-import { telegramInbox, type TgIncomingEvent } from './telegram';
+import { telegramClaim, telegramInbox, type TgIncomingEvent } from './telegram';
 import { notifyUser } from './notify';
 import { miniAgentReply } from './agent';
 import { useCloud } from './cloud';
@@ -89,11 +89,11 @@ function replyPromptFor(ev: TgIncomingEvent): string {
 
 function autoPromptFor(ev: TgIncomingEvent): string {
   return (
-    'Это автоматический ответ на входящее личное сообщение в Telegram. ' +
+    'Это автоматический ответ на входящее личное сообщение в Telegram — отвечай сразу, одним действием. ' +
     'Аккаунт Telegram: ' + ev.accountLabel + '. Чат: «' + ev.chatTitle + '» (chat id: ' + ev.chatId + '). ' +
     'Написал(а) ' + ev.from + ': «' + ev.text.trim().slice(0, 1500) + '» (id сообщения ' + ev.messageId + '). ' +
-    'Напиши короткий естественный ответ от лица владельца и отправь его инструментом telegram: ' +
-    'action send, chat "' + ev.chatId + '", text "…", replyTo ' + ev.messageId + '. ' +
+    'Напиши короткий естественный ответ (1–3 предложения) от лица владельца и сразу отправь его инструментом telegram: ' +
+    'action send, chat "' + ev.chatId + '", text "…", replyTo ' + ev.messageId + '; затем отметь чат прочитанным: telegram action mark_read chat "' + ev.chatId + '". ' +
     'Ничего не спрашивай у пользователя и не вызывай notify/show — просто отправь ответ. ' +
     'Если это спам, реклама или отвечать не нужно — ничего не отправляй и коротко напиши почему.'
   );
@@ -106,7 +106,7 @@ async function pumpAutoReplies(): Promise<void> {
     while (autoQueue.length) {
       const job = autoQueue.shift()!;
       try {
-        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow());
+        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: true });
       } catch (e) {
         console.warn('[telegram] автоответ не удался:', (e as Error)?.message ?? e);
       }
@@ -130,8 +130,19 @@ function handleEvent(ev: TgIncomingEvent, notify: boolean, autoReply: boolean): 
     });
   }
   if (autoReply && ev.chatType === 'user' && ev.text && ev.text.trim()) {
-    autoQueue.push({ ev, prompt: autoPromptFor(ev) });
-    void pumpAutoReplies();
+    // Два открытых окна (приложение в трее и браузер) получат одно входящее — отвечает
+    // только то, которое первым застолбило сообщение на сервере.
+    void (async () => {
+      let mine = false;
+      try {
+        mine = await telegramClaim(ev.accountId || '', String(ev.chatId), Number(ev.messageId));
+      } catch {
+        mine = false;
+      }
+      if (!mine) return;
+      autoQueue.push({ ev, prompt: autoPromptFor(ev) });
+      void pumpAutoReplies();
+    })();
   }
 }
 

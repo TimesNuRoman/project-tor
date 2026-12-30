@@ -1546,22 +1546,24 @@ export default function IntegrationsScreen({
                         className="st-toggle"
                         role="switch"
                         data-telegram="auto-reply"
-                        aria-checked={tg.st?.autoReply === true}
+                        aria-checked={tg.st?.autoReply !== false}
                         disabled={tgBusy}
-                        onClick={() => void tgSetWatch({ autoReply: !(tg.st?.autoReply === true) })}
+                        onClick={() => void tgSetWatch({ autoReply: !(tg.st?.autoReply !== false) })}
                       >
                         <span className="st-toggle-text">
                           <span className="st-toggle-title">Агент отвечает сам</span>
                           <span className="st-toggle-sub">
-                            На личные входящие сообщения агент сразу пишет ответ от твоего имени — коротко и по делу.
-                            Группы и каналы не трогает; выключи, если не хочешь автоматических ответов.
+                            Личные входящие сообщения агент видит сразу и сам отвечает от твоего имени — коротко, за
+                            пару секунд. Включено по умолчанию; группы и каналы не трогает. Выключи, если не хочешь
+                            автоматических ответов.
                           </span>
                         </span>
                         <span className="st-toggle-knob" />
                       </button>
                       <p className="st-note" data-telegram="watch-hint">
-                        Уведомления работают, пока открыто окно Project Tor (в установленном приложении — и когда оно свёрнуто
-                        в трей). Агент также может сам проверить входящие действием inbox инструмента telegram.
+                        Входящие приходят мгновенно, пока открыто окно Project Tor (в установленном приложении — и когда оно
+                        свёрнуто в трей); если открыто два окна, на сообщение ответит только одно. Агент также может сам
+                        проверить входящие действием inbox инструмента telegram.
                       </p>
                     </div>
                     {tgNote ? (
