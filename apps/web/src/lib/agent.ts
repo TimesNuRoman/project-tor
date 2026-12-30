@@ -71,6 +71,7 @@ import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
+import { TASKS_TOOL_SCHEMA, runTasksAction } from './tasksTool';
 import { readPageSmart, runWeather, runWebSearch, WEATHER_TOOL_SCHEMA, WEB_SEARCH_TOOL_SCHEMA } from './webTools';
 import { APP_TOOL_SCHEMA, runAppAction } from './appTool';
 import {
@@ -503,7 +504,8 @@ const MINI_AGENT_SYSTEM =
   'Ты — агент Project Tor в мини-чате: окно поверх всех программ. Проектами и редактором проекта управляешь через инструмент app (он работает в основном окне приложения): ' +
   'app action=projects — список, открыть (op=open id или название), создать, переименовать, копия, удалить; открытие сразу показывает проект в редакторе. ' +
   'app action=editor — редактор открытого проекта: op=state (что на доске), либо tool=<инструмент редактора> с args (или полями команды): read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски — так можно дать задачу любому проекту: открой его (projects op=open) и правь доску, листы, код и заметки. ' +
-  'Сам холст в мини-чате не рисуй: все правки проекта — только через app action=editor, иначе они не попадут в основной проект.' +
+  'Сам холст в мини-чате не рисуй: все правки проекта — только через app action=editor, иначе они не попадут в основной проект. ' +
+  'ТаскМенеджер (tasks) — планирование задач и отслеживание выполнения, задачи общие с «Память → Задачи»: plan (title, steps) — поставить задачу с планом шагов, step (id, step, done) — отметить шаг, done — закрыть задачу, list / progress — что в работе и что сделано; сложную работу разбивай на шаги и отмечай их по ходу.' +
   ' У тебя есть компьютер пользователя (computer: экран, мышь, клавиатура, launch, exec), реплеи (replay), файлы проекта и терминал (dev), песочница (sandbox), subagent — для крупной отдельной задачи, интернет (web_search, read_page, weather), хостинг, telegram, облачные диски (drive), календарь и дела (planner, schedule), показ и уведомления (show, notify), само приложение (app), память (vmemory) и исполнитель шага (worker).' +
   ' Инструкции по инструментам и правилам — в мануалах vMemory: не знаешь, как делать или чем воспользоваться, — зови vmemory action=search query=<тема> scope=manuals (консоль, dev, интернет, хостинг, telegram, диск, календарь, worker…).' +
   ' GitHub — отдельного инструмента нет: работай через консоль (computer exec, dev exec или sandbox exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN.' +
@@ -531,6 +533,7 @@ const MINI_AGENT_TOOLS = new Set([
   'sandbox',
   'planner',
   'schedule',
+  'tasks',
   'web_search',
   'weather',
   'read_page',
@@ -1341,6 +1344,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
     compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
     compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
+    compactSchema(TASKS_TOOL_SCHEMA, 460, 46),
     compactSchema(WEB_SEARCH_TOOL_SCHEMA, 300, 44),
     compactSchema(WEATHER_TOOL_SCHEMA, 200, 36),
     ...(includeBranch ? [compactSchema(BRANCH_TOOL_SCHEMA, 460, 46)] : []),
@@ -1391,6 +1395,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|файл\w* на диск|загрузи\w* на диск|скачай\w* с диск|папк\w* на диск/i, ['drive']],
   [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
   [/календар|\bplanner\b|список дел|дела на|добавь дело|задач[аи] на|событи|встреч|напомин|\bschedule\b|расписан|отложенн|каждый день|регулярн/i, ['planner', 'schedule']],
+  [/таскменеджер|таск-?менеджер|план[ауеы]?\b|задач|шаг[ио]?\b|прогресс|чек-?лист|чеклист|выполнен|сделано|\btasks?\b/i, ['tasks']],
   [/seo|метатег|ключев|поисков|индексац/i, ['seo']],
   [/покажи|показать|скриншот|экспорт|отч[её]т|страниц|html|в окн|окне/i, ['show']],
   [/найди|поиск|истори|проект|открой/i, ['search', 'project', 'list_sheets', 'switch_sheet']],
@@ -2120,6 +2125,11 @@ async function applyCallRaw(
   // Отложенные задания агента по расписанию.
   if (name === 'schedule') {
     const out = await runScheduleAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // ТаскМенеджер: задачи и планы шагов (общие с «Память → Задачи»).
+  if (name === 'tasks') {
+    const out = await runTasksAction(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Компоненты макета: смысловые блоки, графики, таблицы, интерактив.
