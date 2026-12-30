@@ -927,8 +927,11 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'read_page',
     description:
-      'Прочитать страницу сайта: заголовок и текст. Чтобы понять контент референса.',
-    args: [{ name: 'url', type: 'string', desc: 'Ссылка на страницу', required: true }],
+      'Прочитать страницу сайта: заголовок и текст. Можно одну (url) или несколько сразу (urls, до 5) — батчем, параллельно.',
+    args: [
+      { name: 'url', type: 'string', desc: 'Ссылка на страницу' },
+      { name: 'urls', type: 'array', desc: 'Несколько ссылок за один вызов (до 5)' }
+    ],
     example: '{"tool":"read_page","args":{"url":"https://example.com"}}'
   },
   {
@@ -1345,6 +1348,8 @@ export interface ToolResult {
   needsPage?: boolean;
   /** Только прочитать страницу (без разбора в блоки). */
   readPage?: boolean;
+  /** Прочитать несколько страниц батчем. */
+  readPages?: string[];
   /** Нужен снимок доски — приложение сделает PNG и отдаст модели. */
   needsShot?: boolean;
   /** Нужен разбор референса: приложение прочитает пиксели картинки. */
@@ -3244,9 +3249,22 @@ function runToolInner(doc: Document, call: ToolCall): ToolResult {
       return { doc, summary: 'Загружаю страницу ' + url + '…', needsPage: true };
     }
     case 'read_page': {
-      const url = str(args.url);
-      if (!url.trim()) return { doc, summary: 'Нет ссылки.' };
-      return { doc, summary: 'Читаю страницу ' + url + '…', readPage: true };
+      let rawList: unknown = args.urls;
+      if (typeof rawList === 'string' && rawList.trim().startsWith('[')) {
+        try {
+          rawList = JSON.parse(rawList) as unknown;
+        } catch {
+          /* не JSON — считаем одной ссылкой */
+        }
+      }
+      const arr: unknown[] = Array.isArray(rawList) ? rawList : rawList ? [rawList] : [];
+      const list = arr.map((u) => str(u).trim()).filter(Boolean);
+      const one = str(args.url).trim();
+      if (one && !list.includes(one)) list.unshift(one);
+      if (!list.length) return { doc, summary: 'Нет ссылки.' };
+      if (list.length === 1) return { doc, summary: 'Читаю страницу ' + list[0] + '…', readPage: true };
+      const urls = [...new Set(list)].slice(0, 5);
+      return { doc, summary: 'Читаю страниц: ' + urls.length + ' (' + urls.join(', ') + ')…', readPages: urls };
     }
     case 'switch_sheet': {
       const key = str(args.sheet);

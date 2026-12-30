@@ -16,12 +16,15 @@ export const WEB_SEARCH_TOOL_SCHEMA: ToolSchema = {
   description:
     'Поиск информации в интернете: факты, новости, ответы, цены, сайты и статьи. Возвращает заголовки, ссылки и выдержки. ' +
     'fresh=true — свежее и новости за последние дни; site — искать только на этом сайте (например habr.com). ' +
-    'Найденную страницу можно дочитать инструментом read_page. О свежих событиях, погоде, курсах и незнакомых фактах сначала ищи здесь, а не отвечай по памяти.',
+    'queries — сразу несколько запросов (до 8) одним вызовом, выполняются параллельно и склеиваются в один ответ: удобно собирать данные батчем (разные формулировки, русская и английская, смежные вопросы). ' +
+    'Запрос из 2–5 ключевых слов точнее длинного: длинные движки хуже понимают, свежий поиск сам пробует короткий и латинский варианты. ' +
+    'Найденные страницы можно дочитать инструментом read_page (url или urls — до 5 страниц батчем). О свежих событиях, погоде, курсах и незнакомых фактах сначала ищи здесь, а не отвечай по памяти.',
   input_schema: {
     type: 'object',
     properties: {
       query: { type: 'string', description: 'Поисковый запрос обычными словами: «курс доллара сегодня», «как работает WebGPU»' },
-      count: { type: 'number', description: 'Сколько результатов (1–10, по умолчанию 6)' },
+      queries: { type: 'array', items: { type: 'string' }, description: 'Несколько запросов сразу (до 8) — батчем, параллельно' },
+      count: { type: 'number', description: 'Сколько результатов на запрос (1–10, по умолчанию 6)' },
       fresh: { type: 'boolean', description: 'true — новости и свежие материалы' },
       site: { type: 'string', description: 'Искать только на сайте: habr.com, wikipedia.org…' }
     },
@@ -152,20 +155,20 @@ async function browserSearch(q: string, count: number): Promise<{ engine: string
   return { engine: 'Википедия и DuckDuckGo', results: out.slice(0, count) };
 }
 
-export async function runWebSearch(input: Record<string, unknown>): Promise<string> {
-  const q = clip(text(input.query ?? input.q ?? input.text), 300);
-  if (!q) return 'Укажи запрос: web_search (query). Можно fresh=true для новостей и site=домен для поиска по сайту.';
-  const count = Math.min(10, Math.max(1, Math.round(Number(input.count ?? 6) || 6)));
-  const fresh = input.fresh === true || input.fresh === 'true' || input.fresh === '1';
-  const site = clip(text(input.site), 80);
-  const key = [q, count, fresh ? 1 : 0, site].join('|');
-  const cached = searchCache.get(key);
-  if (cached && Date.now() - cached.at < SEARCH_CACHE_MS) return cached.body;
+interface OneSearch {
+  engine: string;
+  results: Hit[];
+  viaServer: boolean;
+  fallback?: boolean;
+}
 
+/** Один запрос: сервер (движки и варианты запроса) или браузерный запасной. */
+async function searchOne(q: string, count: number, fresh: boolean, site: string): Promise<OneSearch> {
   const base = getServerUrl();
   let engine = '';
   let results: Hit[] = [];
   let viaServer = false;
+  let fallback = false;
   if (base) {
     const params =
       '?q=' +
@@ -174,7 +177,7 @@ export async function runWebSearch(input: Record<string, unknown>): Promise<stri
       count +
       (fresh ? '&fresh=1' : '') +
       (site ? '&site=' + encodeURIComponent(site) : '');
-    const data = (await getJson(base + '/api/web/search' + params, 12000)) as SearchPayload | null;
+    const data = (await getJson(base + '/api/web/search' + params, 16000)) as (SearchPayload & { fallback?: boolean }) | null;
     if (data && Array.isArray(data.results) && data.results.length) {
       engine = String(data.engine ?? 'поиск');
       results = data.results
@@ -182,6 +185,7 @@ export async function runWebSearch(input: Record<string, unknown>): Promise<stri
         .map((r) => ({ title: clip(String(r.title ?? r.url), 140), url: String(r.url), snippet: clip(String(r.snippet ?? ''), 240) }))
         .slice(0, count);
       viaServer = results.length > 0;
+      fallback = !!data.fallback;
     }
   }
   if (!results.length) {
@@ -193,23 +197,76 @@ export async function runWebSearch(input: Record<string, unknown>): Promise<stri
       /* сеть недоступна */
     }
   }
-  if (!results.length) {
-    return (
-      'Поиск в интернете не дал результатов по запросу «' +
-      q +
-      '». Попробуй переформулировать (короче, другими словами) или дай другую тему.'
-    );
-  }
-  const lines: string[] = [];
-  lines.push('Результаты поиска: «' + q + '»' + (fresh ? ' (свежее/новости)' : '') + (site ? ' · сайт ' + site : '') + ' · ' + engine + (viaServer ? '' : ' · без сервера'));
+  return { engine, results, viaServer, fallback };
+}
+
+function showHits(lines: string[], results: Hit[], seen: Set<string>): void {
   results.forEach((r, i) => {
-    lines.push(i + 1 + '. ' + r.title + ' — ' + r.url);
-    if (r.snippet) lines.push('   ' + r.snippet);
+    const dup = seen.has(r.url);
+    if (!dup) seen.add(r.url);
+    lines.push(i + 1 + '. ' + r.title + ' — ' + r.url + (dup ? ' · уже выше' : ''));
+    if (!dup && r.snippet) lines.push('   ' + r.snippet);
   });
-  lines.push('Чтобы прочитать страницу целиком — read_page (url). В ответе пользователю указывай ссылки на источники.');
-  const body = lines.join('\n');
-  searchCache.set(key, { at: Date.now(), body });
-  if (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value as string);
+}
+
+export async function runWebSearch(input: Record<string, unknown>): Promise<string> {
+  const rawList = Array.isArray(input.queries)
+    ? (input.queries as unknown[]).map((x) => clip(text(x), 300)).filter(Boolean)
+    : [];
+  const q0 = clip(text(input.query ?? input.q ?? input.text), 300);
+  const list = rawList.length ? [...new Set(rawList)].slice(0, 8) : q0 ? [q0] : [];
+  if (!list.length) {
+    return 'Укажи запрос: web_search (query) или несколько сразу (queries). Можно fresh=true для новостей, site=домен для поиска по сайту.';
+  }
+  const count = Math.min(10, Math.max(1, Math.round(Number(input.count ?? (list.length > 1 ? 5 : 6)) || 6)));
+  const fresh = input.fresh === true || input.fresh === 'true' || input.fresh === '1';
+  const site = clip(text(input.site), 80);
+
+  if (list.length === 1) {
+    const q = list[0];
+    const key = [q, count, fresh ? 1 : 0, site].join('|');
+    const cached = searchCache.get(key);
+    if (cached && Date.now() - cached.at < SEARCH_CACHE_MS) return cached.body;
+    const one = await searchOne(q, count, fresh, site);
+    if (!one.results.length) {
+      return (
+        'Поиск в интернете не дал результатов по запросу «' +
+        q +
+        '». Движки уже пробовали короткий вариант и латиницу. Сделай запрос короче — 2–4 ключевых слова (без «новости», «свежие», «сегодня»), либо без fresh, либо на английском.'
+      );
+    }
+    const lines: string[] = [];
+    lines.push(
+      'Результаты поиска: «' + q + '»' + (fresh ? ' (свежее/новости)' : '') + (site ? ' · сайт ' + site : '') + ' · ' + one.engine +
+        (one.fallback ? ' (новостей нет — обычный поиск)' : '') + (one.viaServer ? '' : ' · без сервера')
+    );
+    showHits(lines, one.results, new Set<string>());
+    lines.push('Чтобы прочитать страницу целиком — read_page (url) или батчем read_page (urls: […], до 5). В ответе пользователю указывай ссылки на источники.');
+    const body = lines.join('\n');
+    searchCache.set(key, { at: Date.now(), body });
+    if (searchCache.size > 60) searchCache.delete(searchCache.keys().next().value as string);
+    return body;
+  }
+
+  // Батч: все запросы параллельно, результаты — одним ответом, повторы URL не дублируем.
+  const ones = await Promise.all(list.map((q) => searchOne(q, count, fresh, site)));
+  const lines: string[] = [];
+  lines.push('Поиск батчем: запросов ' + list.length + ' · fresh=' + (fresh ? 'да' : 'нет') + (site ? ' · сайт ' + site : '') + '.');
+  const seen = new Set<string>();
+  list.forEach((q, idx) => {
+    const one = ones[idx];
+    lines.push('');
+    lines.push('=== ' + (idx + 1) + '. «' + q + '»' + (one.results.length ? ' · ' + one.engine + (one.fallback ? ' (обычный поиск)' : '') : ' · пусто') + ' ===');
+    if (!one.results.length) {
+      lines.push('   Ничего не нашлось — попробуй короче или другими словами.');
+      return;
+    }
+    showHits(lines, one.results, seen);
+  });
+  lines.push('');
+  lines.push('Чтобы прочитать страницы целиком — read_page (url) или батчем read_page (urls: […], до 5). В ответе пользователю указывай ссылки на источники.');
+  let body = lines.join('\n');
+  if (body.length > 16000) body = body.slice(0, 15800).trimEnd() + '\n… (вывод батча сокращён — уменьши count или число запросов)';
   return body;
 }
 

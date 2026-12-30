@@ -20,6 +20,10 @@ export interface WebSearchResult {
   results: WebHit[];
   fresh?: boolean;
   site?: string;
+  /** Свежий поиск не дал новостей и сработал обычный (fallback). */
+  fallback?: boolean;
+  /** Варианты запроса, по которым нашлась выдача. */
+  variants?: string[];
 }
 
 export interface WebPageResult {
@@ -138,23 +142,49 @@ function parseRss(xml: string, max: number): WebHit[] {
   return out;
 }
 
+/** Рынок Bing по доле латиницы: технические запросы на английском ищутся в en-US. */
+function latinShare(q: string): number {
+  const letters = String(q ?? '').replace(/[^A-Za-zА-Яа-яЁё]/g, '');
+  if (!letters) return 0;
+  const lat = (letters.match(/[A-Za-z]/g) ?? []).length;
+  return lat / letters.length;
+}
+function bingMarket(q: string): { setlang: string; mkt: string } {
+  return latinShare(q) >= 0.6 ? { setlang: 'en', mkt: 'en-US' } : { setlang: 'ru', mkt: 'ru-RU' };
+}
+
 async function searchBingHtml(q: string, max: number): Promise<WebHit[]> {
+  const m = bingMarket(q);
   const url =
     'https://www.bing.com/search?q=' +
     encodeURIComponent(q) +
-    '&setlang=ru&mkt=ru-RU&count=' +
+    '&setlang=' + m.setlang +
+    '&mkt=' + m.mkt +
+    '&count=' +
     Math.max(10, max + 4) +
     '&form=QBLH';
   return parseBingHtml(await fetchText(url), max);
 }
 
 async function searchBingRss(q: string, max: number): Promise<WebHit[]> {
-  const url = 'https://www.bing.com/search?format=rss&q=' + encodeURIComponent(q) + '&setlang=ru&mkt=ru-RU&count=' + Math.max(10, max + 4);
+  const m = bingMarket(q);
+  const url =
+    'https://www.bing.com/search?format=rss&q=' +
+    encodeURIComponent(q) +
+    '&setlang=' + m.setlang +
+    '&mkt=' + m.mkt +
+    '&count=' +
+    Math.max(10, max + 4);
   return parseRss(await fetchText(url), max);
 }
 
-async function searchBingNews(q: string, max: number): Promise<WebHit[]> {
-  const url = 'https://www.bing.com/news/search?q=' + encodeURIComponent(q) + '&format=rss&setlang=ru&mkt=ru-RU';
+async function searchBingNews(q: string, max: number, lang?: 'ru' | 'en'): Promise<WebHit[]> {
+  const m = lang ? (lang === 'en' ? { setlang: 'en', mkt: 'en-US' } : { setlang: 'ru', mkt: 'ru-RU' }) : bingMarket(q);
+  const url =
+    'https://www.bing.com/news/search?q=' +
+    encodeURIComponent(q) +
+    '&format=rss&setlang=' + m.setlang +
+    '&mkt=' + m.mkt;
   return parseRss(await fetchText(url), max);
 }
 
@@ -192,6 +222,79 @@ async function searchDdg(q: string, max: number): Promise<WebHit[]> {
   return parseDdgHtml(html, max);
 }
 
+/** Лёгкая версия DuckDuckGo: другие классы в разметке, выручает, когда html-выдача пустая. */
+function parseDdgLite(html: string, max: number): WebHit[] {
+  const out: WebHit[] = [];
+  const re = /<a[^>]+href="([^"]+)"[^>]*class=['"]result-link['"][^>]*>([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) && out.length < max) {
+    let url = decodeEntities(m[1]);
+    const ud = url.match(/[?&]uddg=([^&]+)/);
+    if (ud) {
+      try {
+        url = decodeURIComponent(ud[1]);
+      } catch {
+        /* оставляем как есть */
+      }
+    }
+    if (!/^https?:\/\//i.test(url)) continue;
+    const title = stripTags(m[2]);
+    if (!title) continue;
+    const after = html.slice(re.lastIndex, re.lastIndex + 2500);
+    const sn = after.match(/class=['"]result-snippet['"][^>]*>([\s\S]*?)<\/td>/i);
+    const snippet = clip(sn ? stripTags(sn[1]) : '', 260);
+    if (out.some((x) => x.url === url)) continue;
+    out.push({ title: clip(title, 140), url, snippet });
+  }
+  return out;
+}
+
+async function searchDdgLite(q: string, max: number): Promise<WebHit[]> {
+  const html = await fetchText('https://lite.duckduckgo.com/lite/?q=' + encodeURIComponent(q));
+  if (/anomaly|challenge|captcha/i.test(html) && !/result-link/.test(html)) return [];
+  return parseDdgLite(html, max);
+}
+
+/** Google News RSS: заголовок, источник и дата. Ссылка ведёт на news.google.com. */
+function parseGoogleNews(xml: string, max: number): WebHit[] {
+  const out: WebHit[] = [];
+  for (const item of xml.split(/<item>/i).slice(1)) {
+    if (out.length >= max) break;
+    const titleRaw = item.match(/<title>([\s\S]*?)<\/title>/i)?.[1] ?? '';
+    const link = item.match(/<link>([\s\S]*?)<\/link>/i)?.[1] ?? '';
+    const date = item.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] ?? '';
+    const source = item.match(/<source[^>]*>([\s\S]*?)<\/source>/i)?.[1] ?? '';
+    let title = stripTags(titleRaw);
+    let src = stripTags(source);
+    if (!src) {
+      const idx = title.lastIndexOf(' - ');
+      if (idx > 10) {
+        src = title.slice(idx + 3).trim();
+        title = title.slice(0, idx).trim();
+      }
+    }
+    const url = decodeEntities(oneLine(link));
+    if (!title || !/^https?:\/\//i.test(url)) continue;
+    let when = '';
+    try {
+      if (date) when = new Date(date).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' });
+    } catch {
+      when = '';
+    }
+    const snippet = [src, when].filter(Boolean).join(' · ') + (src || when ? ' — новость' : '');
+    if (out.some((x) => x.url === url)) continue;
+    out.push({ title: clip(title, 140), url, snippet: clip(snippet, 240) });
+  }
+  return out;
+}
+
+async function searchGoogleNews(q: string, max: number): Promise<WebHit[]> {
+  const en = latinShare(q) >= 0.5;
+  const params = en ? 'hl=en-US&gl=US&ceid=US:en' : 'hl=ru&gl=RU&ceid=RU:ru';
+  const xml = await fetchText('https://news.google.com/rss/search?q=' + encodeURIComponent(q) + '&' + params);
+  return parseGoogleNews(xml, max);
+}
+
 interface WikiSearchItem {
   title?: string;
   snippet?: string;
@@ -216,67 +319,198 @@ export async function wikiHits(q: string, max: number, lang = 'ru'): Promise<Web
     }));
 }
 
-/** Поиск в интернете: движки по очереди, пока не появится выдача. */
+function oneLine(s: string): string {
+  return String(s ?? '').replace(/\s+/g, ' ').trim();
+}
+
+/** Служебные слова, которые поисковикам не нужны (особенно в свежих новостях). */
+const QUERY_STOP = new Set([
+  'и', 'в', 'во', 'на', 'с', 'со', 'по', 'для', 'про', 'о', 'об', 'от', 'до', 'из', 'за', 'к', 'ко', 'у',
+  'а', 'но', 'или', 'же', 'ли', 'бы', 'не', 'что', 'как', 'где', 'когда', 'почему', 'зачем', 'кто',
+  'какой', 'какая', 'какое', 'какие', 'это', 'этот', 'эта', 'эти', 'тот', 'та', 'те', 'все', 'всё', 'вся',
+  'его', 'её', 'их', 'мы', 'вы', 'они', 'я', 'ты', 'он', 'она', 'оно', 'мне', 'нас', 'вам', 'вас',
+  'уже', 'ещё', 'еще', 'просто', 'новости', 'новость', 'свежие', 'свежее', 'свежих', 'сейчас',
+  'последние', 'сегодня', 'обзор', 'такое', 'такой', 'такая', 'также', 'если', 'чтобы', 'при', 'над', 'под', 'между',
+  'the', 'a', 'an', 'of', 'for', 'and', 'or', 'to', 'in', 'on', 'at', 'is', 'are', 'was', 'were', 'be', 'by',
+  'with', 'from', 'about', 'as', 'that', 'this', 'it', 'what', 'who', 'how', 'why', 'when', 'where', 'which',
+  'news', 'latest', 'today', 'recent', 'new'
+]);
+
+/** Поисковые варианты запроса: исходный, короткий без служебных слов и латиница-only для смешанных. */
+export function queryVariants(raw: string, fresh = false): string[] {
+  const out: string[] = [];
+  const add = (s: string) => {
+    const t = oneLine(s).replace(/^["'«»]+|["'«»]+$/g, '').trim().slice(0, 180);
+    if (t.length >= 2 && !out.includes(t)) out.push(t);
+  };
+  const q = oneLine(raw).slice(0, 300);
+  add(q);
+  const ws = q.replace(/[«»"'\`()\[\]{}:,.;!?]/g, ' ').split(/\s+/).filter(Boolean);
+  const significant = ws.filter((w) => !QUERY_STOP.has(w.toLowerCase()) && !/^\d{4}$/.test(w));
+  const base = significant.length ? significant : ws;
+  const maxWords = fresh ? 6 : 8;
+  add(base.slice(0, maxWords).join(' '));
+  const latin = significant.filter((w) => /^[A-Za-z0-9+#._-]+$/.test(w) && /[A-Za-z]/.test(w));
+  if (latin.length >= 2 && latin.length < significant.length) add(latin.slice(0, maxWords).join(' '));
+  const names = significant.filter((w) => (/^[A-Za-z0-9+#._-]+$/.test(w) && /[A-Za-z]/.test(w)) || /^[A-ZА-ЯЁ]/.test(w));
+  if (names.length >= 2 && names.length < significant.length) add(names.slice(0, maxWords).join(' '));
+  return out.slice(0, 4);
+}
+
+/** Основы слов запроса для проверки, что выдача вообще про это. */
+function relevanceStems(q: string): string[] {
+  const ws = String(q ?? '').toLowerCase().replace(/ё/g, 'е').replace(/[^a-zа-я0-9]+/gi, ' ').split(/\s+/).filter(Boolean);
+  const out: string[] = [];
+  for (const w of ws) {
+    if (w.length < 3 || QUERY_STOP.has(w)) continue;
+    const st = w.slice(0, Math.min(w.length, 5));
+    if (!out.includes(st)) out.push(st);
+  }
+  return out;
+}
+
+function relevantHit(hit: WebHit, stems: string[]): boolean {
+  if (!stems.length) return true;
+  const hay = (hit.title + ' ' + hit.snippet + ' ' + hit.url).toLowerCase().replace(/ё/g, 'е');
+  return stems.some((st) => hay.includes(st));
+}
+
+interface Attempt {
+  engine: string;
+  run: (q: string, max: number) => Promise<WebHit[]>;
+}
+
+/** Прогоняет движки по вариантам запроса, отбрасывает мусор и перемешивает источники. */
+async function gatherHits(
+  attempts: Attempt[],
+  variants: string[],
+  max: number,
+  stems: string[]
+): Promise<{ hits: WebHit[]; engines: string[]; usedVariants: string[] }> {
+  const merged: WebHit[] = [];
+  const seen = new Set<string>();
+  const engines: string[] = [];
+  const usedVariants: string[] = [];
+  for (const v of variants) {
+    if (merged.length >= max) break;
+    const settled = await Promise.allSettled(
+      attempts.map(async (a) => ({ engine: a.engine, hits: (await a.run(v, max)).filter((h) => relevantHit(h, stems)) }))
+    );
+    const lists = settled
+      .map((s) => (s.status === 'fulfilled' ? s.value : null))
+      .filter((x): x is { engine: string; hits: WebHit[] } => !!x && x.hits.length > 0);
+    if (!lists.length) continue;
+    usedVariants.push(v);
+    for (let i = 0; merged.length < max; i++) {
+      let added = 0;
+      for (const l of lists) {
+        const h = l.hits[i];
+        if (!h) continue;
+        added++;
+        if (seen.has(h.url)) continue;
+        seen.add(h.url);
+        merged.push(h);
+        if (!engines.includes(l.engine)) engines.push(l.engine);
+        if (merged.length >= max) break;
+      }
+      if (!added) break;
+    }
+  }
+  return { hits: merged.slice(0, max), engines, usedVariants };
+}
+
+/**
+ * Поиск в интернете: варианты запроса (короткий, латиница-only), движки параллельно,
+ * фильтр релевантности и слияние источников. Свежий поиск сначала по новостям
+ * (Bing News, Google News), а если они пусты — обычный поиск с пометкой fallback.
+ */
 export async function searchWeb(
   query: string,
   opts: { count?: number; fresh?: boolean; site?: string } = {}
 ): Promise<WebSearchResult> {
-  const q = query.replace(/\s+/g, ' ').trim().slice(0, 300);
+  const q = oneLine(query).slice(0, 300);
   const max = Math.min(10, Math.max(1, Math.round(opts.count ?? 6)));
-  const site = (opts.site ?? '').trim().slice(0, 80);
+  const site = oneLine(opts.site ?? '').slice(0, 80);
   const fresh = !!opts.fresh;
   const key = [q, max, fresh ? '1' : '0', site].join('|');
   const hit = cache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.value;
   const qq = site ? q + ' site:' + site : q;
-  const order: Array<[string, () => Promise<WebHit[]>]> = fresh
-    ? [
-        ['Bing News', () => searchBingNews(qq, max)],
-        ['Bing', () => searchBingHtml(qq, max)],
-        ['Bing RSS', () => searchBingRss(qq, max)],
-        ['Википедия', () => wikiHits(qq, max)]
-      ]
-    : [
-        ['DuckDuckGo', () => searchDdg(qq, max)],
-        ['Bing', () => searchBingHtml(qq, max)],
-        ['Bing RSS', () => searchBingRss(qq, max)],
-        ['Википедия', () => wikiHits(qq, max)]
-      ];
+  const variants = queryVariants(qq, fresh);
+  const stems = relevanceStems(qq);
   const errors: string[] = [];
-  for (const [engine, run] of order) {
+  const finish = (value: WebSearchResult): WebSearchResult => {
+    cache.set(key, { at: Date.now(), value });
+    if (cache.size > 100) cache.delete(cache.keys().next().value as string);
+    return value;
+  };
+
+  if (fresh) {
+    const newsAttempts: Attempt[] = [
+      { engine: 'Bing News', run: (v, m) => searchBingNews(v, m) },
+      { engine: 'Bing News EN', run: (v, m) => searchBingNews(v, m, 'en') },
+      { engine: 'Google News', run: searchGoogleNews }
+    ];
+    const g = await gatherHits(newsAttempts, variants, max, stems);
+    if (g.hits.length) {
+      return finish({
+        query: q,
+        engine: g.engines.join(' + ') || 'новости',
+        results: g.hits,
+        fresh: true,
+        ...(site ? { site } : {}),
+        variants: g.usedVariants
+      });
+    }
+    errors.push('новости: пусто');
+  }
+
+  const generalAttempts: Attempt[] = [
+    { engine: 'DuckDuckGo', run: searchDdg },
+    { engine: 'Bing RSS', run: searchBingRss },
+    { engine: 'Bing', run: searchBingHtml },
+    { engine: 'DuckDuckGo Lite', run: searchDdgLite }
+  ];
+  const gen = await gatherHits(generalAttempts, variants, max, stems);
+  if (gen.hits.length) {
+    return finish({
+      query: q,
+      engine: gen.engines.join(' + ') || 'поиск',
+      results: gen.hits,
+      ...(fresh ? { fresh: true, fallback: true } : {}),
+      ...(site ? { site } : {}),
+      variants: gen.usedVariants
+    });
+  }
+
+  for (const variant of variants) {
     try {
-      let results = await run();
-      let label = engine;
-      if (results.length < Math.min(3, max)) {
-        try {
-          let extra = await wikiHits(qq, max - results.length, 'ru');
-          if (!extra.length) extra = await wikiHits(qq, max - results.length, 'en');
-          const known = new Set(results.map((r) => r.url));
-          const merged = extra.filter((r) => !known.has(r.url));
-          if (!results.length && merged.length) label = 'Википедия';
-          results = [...results, ...merged].slice(0, max);
-        } catch {
-          /* википедия не ответила — не страшно */
-        }
+      let extra = await wikiHits(variant, max, 'ru');
+      let used = 'Википедия';
+      if (!extra.length) {
+        extra = await wikiHits(variant, max, 'en');
+        if (extra.length) used = 'Википедия (en)';
       }
-      if (results.length) {
-        const value: WebSearchResult = {
+      const rel = extra.filter((h) => relevantHit(h, stems));
+      if (rel.length) {
+        return finish({
           query: q,
-          engine: label,
-          results: results.slice(0, max),
-          ...(fresh ? { fresh: true } : {}),
-          ...(site ? { site } : {})
-        };
-        cache.set(key, { at: Date.now(), value });
-        if (cache.size > 100) cache.delete(cache.keys().next().value as string);
-        return value;
+          engine: used,
+          results: rel.slice(0, max),
+          ...(fresh ? { fresh: true, fallback: true } : {}),
+          ...(site ? { site } : {}),
+          variants: [variant]
+        });
       }
-      errors.push(engine + ': пусто');
     } catch (err) {
-      errors.push(engine + ': ' + String((err as Error)?.message ?? err).slice(0, 60));
+      errors.push('Википедия: ' + String((err as Error)?.message ?? err).slice(0, 60));
     }
   }
-  throw new Error('ни один поисковик не ответил (' + errors.join('; ') + ')');
+  throw new Error(
+    'ни один поисковик не дал подходящих результатов (' +
+      (errors.join('; ') || 'пусто') +
+      '). Попробуй запрос короче — 2–4 ключевых слова, или без fresh.'
+  );
 }
 
 function privateHost(host: string): boolean {

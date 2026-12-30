@@ -579,6 +579,7 @@ const MINI_AGENT_SYSTEM =
   ' Несколько независимых вызовов (поиски, чтение страниц и файлов, проверки) делай одним batch.' +
   ' Повторяющиеся задачи на компьютере («каждое утро открыть почту…») сохраняй реплеем (replay save) и запускай replay run, сверяя снимок экрана с целью.' +
   ' О свежих событиях, ценах, курсах, погоде и фактах, которых не знаешь наверняка, сначала ищи (web_search, read_page, weather), в ответе ссылайся на источник, не выдумывай ссылки и факты.' +
+  ' Собирай данные батчем, а не по одному запросу: web_search queries: […] (до 8 запросов за раз — разные формулировки, русский и английский, смежные вопросы), read_page urls: […] (до 5 страниц), vmemory search queries: […] — всё идёт параллельно и приходит одним ответом.' +
   ' Если просят открыть, создать или переименовать проект, перейти в раздел приложения или нажать кнопку в самом Project Tor — делай это инструментом app, а не компьютером.' +
   ' Если во время работы нашёл воспроизводимый баг самого Project Tor — заведи issue через bugreport (без секретов и личных данных; GitHub не подключён — скажи пользователю).';
 
@@ -2328,9 +2329,23 @@ async function applyCallRaw(
     }
   }
 
-  if (res.needsPage || res.readPage) {
+  if (res.needsPage || res.readPage || res.readPages) {
     try {
-      if (res.readPage) {
+      if (res.readPages && res.readPages.length) {
+        const urls = res.readPages.slice(0, 5);
+        const settled = await Promise.allSettled(urls.map((u) => readPageSmart(u, 5000)));
+        const parts: string[] = [];
+        settled.forEach((s, i) => {
+          if (s.status === 'fulfilled') {
+            const page = s.value;
+            parts.push('### ' + (page.title || page.url) + ' (' + page.url + ')\n' + page.text);
+          } else {
+            parts.push('### ' + urls[i] + '\nНе прочиталось: ' + String((s.reason as Error)?.message ?? 'ошибка').slice(0, 160));
+          }
+        });
+        const all = 'Страницы батчем (' + urls.length + '):\n\n' + parts.join('\n\n');
+        summary = all.length > 16000 ? all.slice(0, 15800).trimEnd() + '\n… (сокращено)' : all;
+      } else if (res.readPage) {
         const page = await readPageSmart(String(input.url ?? ''), 6000);
         summary =
           'Страница «' +

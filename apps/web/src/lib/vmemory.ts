@@ -43,7 +43,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
   description:
     'Виртуальная память приложения: найди контекст, который уже был в Project Tor — прошлые переписки основного чата и мини-чата, ' +
     'знания, заметки проектов, сами проекты и сохранённые факты. ' +
-    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|tasks|manuals, limit, since) — поиск по словам; ' +
+    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|tasks|manuals, limit, since) — поиск по словам с весом редких слов; queries: […] — несколько запросов батчем; ' +
     'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
     'remember (text, title, tags, kind) — сохранить факт, договорённость или предпочтение в vMemory; ' +
     'addline (id, line) — добавить отдельную строку в запись vMemory; remline (id, line | lineNo) — удалить строку из записи; ' +
@@ -56,6 +56,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
     properties: {
       action: { type: 'string', description: 'search | recent | get | remember | addline | remline | forget | stats' },
       query: { type: 'string', description: 'Что найти: слова темы или вопроса' },
+      queries: { type: 'array', items: { type: 'string' }, description: 'Несколько запросов сразу (search, до 6) — батчем' },
       scope: {
         type: 'string',
         description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | notes (заметки) | projects (проекты) | facts (записи vMemory) | steps (журнал шагов) | tasks (задачи vMemory, дела planner, kind=task) | manuals (мануалы и инструкции)'
@@ -215,27 +216,116 @@ interface Scored {
   matched: number;
 }
 
-function scoreDoc(qTokens: string[], qNorm: string, doc: VmDoc): Scored {
-  const titleWords = wordsOf(doc.title);
-  const textWords = wordsOf(doc.text + ' ' + (doc.tags?.join(' ') ?? '') + ' ' + doc.where + ' ' + (doc.context ?? ''));
-  let matched = 0;
-  let titleHits = 0;
-  for (const t of qTokens) {
-    const inTitle = titleWords.some((w) => matchWord(t, w));
-    const inText = textWords.some((w) => matchWord(t, w));
-    if (!inTitle && !inText) continue;
-    matched++;
-    if (inTitle) titleHits++;
+interface DocFields {
+  doc: VmDoc;
+  titleWords: string[];
+  tagWords: string[];
+  textWords: string[];
+  whereWords: string[];
+}
+
+function fieldsOf(doc: VmDoc): DocFields {
+  return {
+    doc,
+    titleWords: wordsOf(doc.title),
+    tagWords: wordsOf((doc.tags ?? []).join(' ') + ' ' + doc.where),
+    textWords: wordsOf(doc.text + ' ' + (doc.context ?? '')),
+    whereWords: wordsOf(doc.where)
+  };
+}
+
+/** Качество совпадения слова запроса со словами поля: 1 — точное, 0.7 — по корню, 0 — нет. */
+function matchQuality(q: string, words: string[]): number {
+  let best = 0;
+  for (const w of words) {
+    if (w === q) return 1;
+    const minLen = Math.min(q.length, w.length);
+    if (minLen < 3) continue;
+    const n = Math.min(minLen, 5);
+    if (q.slice(0, n) !== w.slice(0, n)) continue;
+    if (n <= 3) {
+      // короткие слова («чат», «баг») — только если совпадает короткое слово целиком как префикс
+      if (q.length <= 4 || w.length <= 4) best = Math.max(best, 0.55);
+    } else {
+      best = Math.max(best, 0.7);
+    }
   }
-  if (!matched) return { doc, score: 0, matched: 0 };
-  const coverage = matched / qTokens.length;
-  let score = coverage * 10 + titleHits * 2.5;
-  if (qNorm.length >= 4 && norm(doc.title + ' ' + doc.text).includes(qNorm)) score += 6;
-  // Свежесть: лёгкий бонус за последние недели, но старый контекст тоже находится.
-  const ageDays = doc.at ? (Date.now() - doc.at) / 86400000 : 365;
-  score += Math.max(0, 3 - Math.min(3, ageDays / 15));
-  if (doc.scope === 'facts') score += 1.5;
-  return { doc, score, matched };
+  return best;
+}
+
+/**
+ * Ранжирование по IDF: редкие для выдачи слова («hermes») весят больше общих
+ * («агент», «github»), поле заголовка/тегов — больше текста. Если в запросе есть
+ * особые слова, результат без них считается шумом и отбрасывается. Журнал шагов
+ * и прочие шумные области получают понижающий коэффициент.
+ */
+function rankDocs(qTokens: string[], qNormRaw: string, docs: VmDoc[]): { hits: Scored[]; qTokens: string[]; qNorm: string } {
+  const qNorm = oneLine(norm(qNormRaw));
+  const fields = docs.map(fieldsOf);
+  const N = fields.length || 1;
+  const df = new Map<string, number>();
+  for (const t of qTokens) {
+    let c = 0;
+    for (const f of fields) {
+      if (
+        matchQuality(t, f.titleWords) ||
+        matchQuality(t, f.tagWords) ||
+        matchQuality(t, f.textWords) ||
+        matchQuality(t, f.whereWords)
+      ) {
+        c++;
+      }
+    }
+    df.set(t, c);
+  }
+  const info = qTokens.map((t) => {
+    const d = df.get(t) || 0;
+    const idf = Math.log(1 + N / (1 + Math.max(0, d - 0.5)));
+    return { t, d, w: Math.max(0.3, idf) };
+  });
+  const totalW = info.reduce((s, x) => s + x.w, 0) || 1;
+  const positive = info.filter((x) => x.d > 0);
+  const minDf = positive.length ? Math.min(...positive.map((x) => x.d)) : 0;
+  const special = positive.filter((x) => x.d <= Math.max(minDf, 1) && x.d <= Math.max(2, Math.floor(N * 0.35)));
+  const needSpecific = special.some((x) => x.d <= Math.max(2, Math.floor(N * 0.2)));
+  const hits: Scored[] = [];
+  for (const f of fields) {
+    const doc = f.doc;
+    let matchedW = 0;
+    let matched = 0;
+    let specialHit = 0;
+    let score = 0;
+    for (const x of info) {
+      const tq = matchQuality(x.t, f.titleWords);
+      const gq = matchQuality(x.t, f.tagWords);
+      const xq = matchQuality(x.t, f.textWords);
+      const wq = matchQuality(x.t, f.whereWords) * 0.4;
+      const best = Math.max(tq, gq, xq, wq);
+      if (!best) continue;
+      matched++;
+      matchedW += x.w;
+      if (special.some((s) => s.t === x.t)) specialHit++;
+      score += x.w * (4.2 * tq + 2.2 * gq + 1.5 * xq + 0.5 * wq);
+      if (tq === 1 || gq === 1) score += 1.2;
+    }
+    if (!matched) continue;
+    const coverage = matchedW / totalW;
+    const phraseHit =
+      qNorm.length >= 4 && norm(doc.title + ' ' + doc.text + ' ' + (doc.tags?.join(' ') ?? '')).includes(qNorm);
+    if (phraseHit) score += 5;
+    if (needSpecific && specialHit === 0) continue;
+    if (qTokens.length > 1 && coverage < 0.4 && !phraseHit) continue;
+    score += coverage * 4;
+    const ageDays = doc.at ? (Date.now() - doc.at) / 86400000 : 365;
+    score += Math.max(0, 2.2 - Math.min(2.2, ageDays / 20));
+    const scopeBoost: Partial<Record<VmScope, number>> = {
+      facts: 1.4, memory: 1.15, notes: 1.05, projects: 1.0, tasks: 1.0, chat: 0.95, mini: 0.9, manuals: 0.85, steps: 0.78
+    };
+    score *= scopeBoost[doc.scope] ?? 1;
+    hits.push({ doc, score, matched });
+  }
+  hits.sort((a, b) => b.score - a.score);
+  return { hits, qTokens, qNorm };
 }
 
 function snippet(text: string, qTokens: string[], maxLen = 230): string {
@@ -801,40 +891,50 @@ function docLine(d: VmDoc, qTokens: string[]): string {
 }
 
 async function searchMemory(input: Record<string, unknown>): Promise<string> {
+  const batchRaw = Array.isArray(input.queries)
+    ? (input.queries as unknown[]).map((x) => oneLine(str(x))).filter(Boolean)
+    : [];
+  if (batchRaw.length) {
+    const list = [...new Set(batchRaw)].slice(0, 6);
+    const parts: string[] = ['Поиск по памяти батчем: запросов ' + list.length + '.'];
+    for (let i = 0; i < list.length; i++) {
+      const rest: Record<string, unknown> = { ...input, query: list[i] };
+      delete rest.queries;
+      const one = await searchMemory(rest);
+      parts.push('\n=== ' + (i + 1) + '. «' + clip(list[i], 100) + '» ===\n' + one);
+    }
+    return clip(parts.join('\n'), 16000);
+  }
   const query = str(input.query ?? input.q ?? input.text).trim();
-  if (!query) return 'Напиши query — что вспомнить из памяти приложения (слова темы или вопроса).';
+  if (!query) return 'Напиши query — что вспомнить из памяти приложения (слова темы или вопроса). Можно queries: […] — несколько запросов батчем.';
   const scope = parseScope(input.scope);
   const limit = clamp(Number(input.limit) || 12, 1, 30);
   const qTokens = tokens(query);
-  const qNorm = oneLine(norm(query));
   if (!qTokens.length) return await recentMemory({ ...input, limit });
   const since = parseSince(input.since);
-  const docs = await collectDocs(scope);
-  const hits: Scored[] = [];
-  for (const d of docs) {
-    if (since && d.at && d.at < since) continue;
-    const sc = scoreDoc(qTokens, qNorm, d);
-    if (!sc.matched) continue;
-    const coverage = sc.matched / qTokens.length;
-    const phraseHit = qNorm.length >= 4 && norm(d.title + ' ' + d.text).includes(qNorm);
-    if (qTokens.length > 2 && coverage < 0.34 && !phraseHit) continue;
-    hits.push(sc);
-  }
-  hits.sort((a, b) => b.score - a.score);
+  const docs = (await collectDocs(scope)).filter((d) => !(since && d.at && d.at < since));
+  const ranked = rankDocs(qTokens, query, docs);
+  const hits = ranked.hits;
   const top = hits.slice(0, limit);
   if (!top.length) {
     return (
       'В памяти приложения по запросу «' + clip(oneLine(query), 80) + '» ничего не нашлось' +
       (scope ? ' (область: ' + scope + ')' : '') +
-      '. Попробуй другие слова или scope: all | chat | mini | memory | notes | projects | facts | steps | tasks | manuals.'
+      '. Попробуй 1–2 ключевых слова (редких или на английском), другие синонимы, либо scope: all | chat | mini | memory | notes | projects | facts | steps | tasks | manuals.'
     );
   }
-  const lines = top.map((h, i) => i + 1 + '. ' + docLine(h.doc, qTokens));
+  const dist: Record<string, number> = {};
+  for (const h of top) {
+    const k = SCOPE_LABEL[h.doc.scope];
+    dist[k] = (dist[k] || 0) + 1;
+  }
+  const distLine = Object.entries(dist).map(([k, v]) => k + ' ' + v).join(', ');
+  const lines = top.map((h, i) => i + 1 + '. ' + docLine(h.doc, ranked.qTokens));
   return clip(
-    'Виртуальная память: найдено ' + hits.length + ' (показано ' + top.length + '):\n' +
+    'Виртуальная память: найдено ' + hits.length + ' (показано ' + top.length + ' · ' + distLine + '):\n' +
     lines.join('\n') +
-    '\nПолный текст: vmemory action=get id="…". Фильтр по источнику: scope=chat|mini|memory|notes|projects|facts|steps|tasks|manuals.',
-    7000
+    '\nРедкие слова запроса весят больше общих; журнал шагов — в последнюю очередь (scope=steps — только он). Полный текст: vmemory action=get id="…". Фильтр по источнику — scope; несколько запросов сразу — queries: […].',
+    8000
   );
 }
 
@@ -1439,18 +1539,9 @@ export async function vmBrowse(
   const fresh = since ? docs.filter((d) => !d.at || d.at >= since) : docs.slice();
   if (query) {
     const qTokens = tokens(query);
-    const qNorm = oneLine(norm(query));
     if (qTokens.length) {
-      const hits = fresh
-        .map((d) => scoreDoc(qTokens, qNorm, d))
-        .filter((s) => s.matched)
-        .filter((s) => {
-          const coverage = s.matched / qTokens.length;
-          const phrase = qNorm.length >= 4 && norm(s.doc.title + ' ' + s.doc.text).includes(qNorm);
-          return !(qTokens.length > 2 && coverage < 0.34 && !phrase);
-        })
-        .sort((a, b) => b.score - a.score);
-      return { total: hits.length, items: hits.slice(0, limit).map((h) => viewOf(h.doc, qTokens)) };
+      const ranked = rankDocs(qTokens, query, fresh);
+      return { total: ranked.hits.length, items: ranked.hits.slice(0, limit).map((h) => viewOf(h.doc, ranked.qTokens)) };
     }
   }
   const list = fresh.sort((a, b) => (b.at || 0) - (a.at || 0));
