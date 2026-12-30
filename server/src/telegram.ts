@@ -40,6 +40,10 @@ export interface TgCfg {
   accounts: Record<string, TgAccount>;
   defaultId: string;
   updatedAt?: number;
+  /** Присылать уведомления о входящих сообщениях (по умолчанию включено). */
+  notify?: boolean;
+  /** Агент сам отвечает на личные входящие сообщения (по умолчанию выключено). */
+  autoReply?: boolean;
 }
 
 export interface TgDialog {
@@ -91,6 +95,28 @@ export interface TgAuthResult {
 
 export type TgCodeResult = { ok: true; auth: TgAuthResult } | { ok: false; needPassword: true };
 
+/** Входящее сообщение от бэкенда Telegram (ещё без учёта аккаунта и очереди). */
+export interface TgIncomingRaw {
+  chatId: string;
+  chatTitle: string;
+  chatType: string;
+  chatUsername?: string;
+  messageId: number;
+  from: string;
+  text: string;
+  media?: string;
+  date: number;
+}
+
+/** Входящее сообщение в очереди сервера — его забирает приложение для уведомлений. */
+export interface TgIncomingEvent extends TgIncomingRaw {
+  seq: number;
+  accountId: string;
+  accountLabel: string;
+  accountUsername?: string;
+  receivedAt: number;
+}
+
 export interface TgBackend {
   sendCode(apiId: number, apiHash: string, phone: string): Promise<{ phoneCodeHash: string; maskedPhone: string; viaApp: boolean }>;
   signInCode(pending: TgLoginPending, code: string): Promise<TgCodeResult>;
@@ -109,6 +135,10 @@ export interface TgBackend {
   deleteMessages(ref: string, ids: number[]): Promise<{ chat: TgDialog; deleted: number }>;
   markRead(ref: string, maxId?: number): Promise<{ chat: TgDialog }>;
   downloadMedia(ref: string, id: number): Promise<{ path: string; name: string; kind: string; size: number; mime?: string }>;
+  /** Подписаться на входящие сообщения; бэкенд зовёт cb на каждое новое входящее. */
+  onIncoming(cb: (msg: TgIncomingRaw) => void): void;
+  /** Тестовый бэкенд: вызвать cb, будто пришло сообщение. */
+  simulateIncoming?(msg: TgIncomingRaw): void;
   disconnect(): Promise<void>;
 }
 
@@ -166,7 +196,13 @@ export function loadConfig(): TgCfg {
     }
     const ids = Object.keys(accounts);
     const def = str(raw.defaultId) && accounts[str(raw.defaultId)] ? str(raw.defaultId) : ids[0] ?? '';
-    return { accounts, defaultId: def, ...(Number(raw.updatedAt) ? { updatedAt: Number(raw.updatedAt) } : {}) };
+    return {
+      accounts,
+      defaultId: def,
+      ...(Number(raw.updatedAt) ? { updatedAt: Number(raw.updatedAt) } : {}),
+      ...(raw.notify === false ? { notify: false } : {}),
+      ...(raw.autoReply === true ? { autoReply: true } : {})
+    };
   }
   // Старый одиночный формат: { apiId, apiHash, phone, session, me }
   if (raw.apiId || raw.apiHash || raw.phone || raw.session || raw.me) {
@@ -328,6 +364,170 @@ async function ensureConnected(acct: TgAccount): Promise<TgBackend> {
   return e.be;
 }
 
+/* ---------------- входящие сообщения и наблюдение ---------------- */
+
+const INBOX_MAX = 200;
+const inbox: TgIncomingEvent[] = [];
+let inboxSeq = 0;
+const watchedBackends = new WeakSet<TgBackend>();
+const inboxWaiters = new Set<() => void>();
+let watchTimer: ReturnType<typeof setInterval> | null = null;
+let watchSyncing = false;
+
+function watchEnabled(cfg: TgCfg): boolean {
+  return cfg.notify !== false || cfg.autoReply === true;
+}
+
+function wakeInbox(): void {
+  for (const fn of [...inboxWaiters]) {
+    try {
+      fn();
+    } catch {
+      /* слушатель уже закрыт */
+    }
+  }
+  inboxWaiters.clear();
+}
+
+/** Положить входящее сообщение в очередь для приложения (с дедупликацией по чату и id). */
+function pushIncoming(accountId: string, raw: TgIncomingRaw): void {
+  if (!raw || raw.chatType === 'channel' || !raw.chatId) return;
+  const cfg = loadConfig();
+  if (!watchEnabled(cfg)) return;
+  const acct = cfg.accounts[accountId];
+  if (!acct) return;
+  if (inbox.some((e) => e.accountId === accountId && e.chatId === raw.chatId && e.messageId === raw.messageId)) return;
+  const ev: TgIncomingEvent = {
+    seq: ++inboxSeq,
+    accountId,
+    accountLabel: acct.label || accountId,
+    ...(acct.me?.username ? { accountUsername: acct.me.username } : {}),
+    ...raw,
+    receivedAt: Date.now()
+  };
+  inbox.push(ev);
+  while (inbox.length > INBOX_MAX) inbox.shift();
+  wakeInbox();
+}
+
+function attachWatch(accountId: string, be: TgBackend): void {
+  if (watchedBackends.has(be)) return;
+  watchedBackends.add(be);
+  try {
+    be.onIncoming((m) => pushIncoming(accountId, m));
+  } catch {
+    /* бэкенд без наблюдения — не критично */
+  }
+}
+
+/**
+ * Подключить наблюдателей за входящими для всех авторизованных аккаунтов.
+ * Повторяется по таймеру: после перезапуска сервера, нового входа или обрыва связи
+ * соединение восстанавливается, и на него снова вешается обработчик сообщений.
+ */
+async function syncWatch(): Promise<void> {
+  if (watchSyncing) return;
+  watchSyncing = true;
+  try {
+    const cfg = loadConfig();
+    if (!watchEnabled(cfg)) return;
+    for (const acct of Object.values(cfg.accounts)) {
+      if (!authorized(acct)) continue;
+      try {
+        const be = await ensureConnected(acct);
+        attachWatch(acct.id, be);
+      } catch {
+        /* нет связи с Telegram — попробуем на следующем тике */
+      }
+    }
+  } finally {
+    watchSyncing = false;
+  }
+}
+
+/** Запустить фоновое наблюдение за входящими (вызывается при старте сервера). */
+export function startTelegramWatch(): void {
+  if (watchTimer) return;
+  void syncWatch();
+  watchTimer = setInterval(() => void syncWatch(), 30000);
+  try {
+    watchTimer.unref?.();
+  } catch {
+    /* не Node-таймер */
+  }
+}
+
+export interface TgInboxPoll {
+  ok: true;
+  events: TgIncomingEvent[];
+  cursor: number;
+  notify: boolean;
+  autoReply: boolean;
+  watching: boolean;
+}
+
+/**
+ * Отдать новые входящие сообщения после cursor. Если after не задан — только
+ * запомнить текущую позицию (старые сообщения не прилетают при первом запуске).
+ * wait — сколько миллисекунд держать long-poll в ожидании нового сообщения.
+ */
+export async function pollTelegramInbox(afterRaw?: unknown, waitRaw?: unknown): Promise<TgInboxPoll> {
+  const waitMs = Math.min(25000, Math.max(0, Number(waitRaw) || 0));
+  const afterNum = afterRaw === undefined || afterRaw === null || afterRaw === '' ? NaN : Number(afterRaw);
+  const hasAfter = Number.isFinite(afterNum);
+  // Сервер мог перезапуститься (нумерация началась заново) — тогда отдаём то, что есть.
+  let baseline = !hasAfter ? inboxSeq : afterNum > inboxSeq ? 0 : afterNum;
+  const snapshot = () => inbox.filter((e) => e.seq > baseline).slice(0, 50);
+  let events = snapshot();
+  if (!events.length && waitMs > 0) {
+    await new Promise<void>((resolveWait) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(t);
+        inboxWaiters.delete(finish);
+        resolveWait();
+      };
+      const t = setTimeout(finish, waitMs);
+      try {
+        t.unref?.();
+      } catch {
+        /* не Node-таймер */
+      }
+      inboxWaiters.add(finish);
+    });
+    events = snapshot();
+  }
+  const cfg = loadConfig();
+  return {
+    ok: true,
+    events,
+    cursor: events.length ? events[events.length - 1].seq : baseline,
+    notify: cfg.notify !== false,
+    autoReply: cfg.autoReply === true,
+    watching: watchTimer !== null
+  };
+}
+
+/** Настройки уведомлений и автоответа агента. */
+export function setTelegramWatch(patch: { notify?: unknown; autoReply?: unknown }): TelegramStatus {
+  const cfg = loadConfig();
+  if (patch.notify !== undefined) {
+    const off = patch.notify === false || patch.notify === 'false' || patch.notify === 0 || patch.notify === '0';
+    if (off) cfg.notify = false;
+    else delete cfg.notify;
+  }
+  if (patch.autoReply !== undefined) {
+    const on = patch.autoReply === true || patch.autoReply === 'true' || patch.autoReply === 1 || patch.autoReply === '1';
+    if (on) cfg.autoReply = true;
+    else delete cfg.autoReply;
+  }
+  saveConfig(cfg);
+  void syncWatch();
+  return telegramStatus();
+}
+
 /* ---------------- статус ---------------- */
 
 export interface TgAccountView {
@@ -355,6 +555,10 @@ export interface TelegramStatus {
   me: TgMe | null;
   defaultId: string;
   accounts: TgAccountView[];
+  /** Уведомления о входящих (по умолчанию true). */
+  notify: boolean;
+  /** Агент сам отвечает на личные входящие (по умолчанию false). */
+  autoReply: boolean;
 }
 
 function maskMe(me: TgMe | undefined): TgMe | null {
@@ -393,7 +597,9 @@ export function telegramStatus(): TelegramStatus {
     phone: maskPhone(String(main?.phone ?? '')),
     me: maskMe(main?.me),
     defaultId: cfg.defaultId,
-    accounts
+    accounts,
+    notify: cfg.notify !== false,
+    autoReply: cfg.autoReply === true
   };
 }
 
@@ -500,6 +706,8 @@ function saveLogin(p: PendingEntry, auth: TgAuthResult, cfg: TgCfg): TgAccount {
   saveConfig(cfg);
   const e = pool.get(acct.id);
   if (e) e.connKey = '';
+  // Вход завершён — сразу подключаем наблюдение за входящими сообщениями.
+  void syncWatch();
   return acct;
 }
 
@@ -643,6 +851,7 @@ export async function resetTelegram(accountRef?: unknown): Promise<TelegramStatu
       if (!cfg.accounts[cfg.defaultId]) cfg.defaultId = ids[0];
       saveConfig(cfg);
     }
+    void syncWatch();
     return telegramStatus();
   }
   pendings.clear();
@@ -687,7 +896,8 @@ export function normalizeTelegramAction(a: string): string {
     forward: 'forward', forward_messages: 'forward', переслать: 'forward',
     delete: 'delete', delete_messages: 'delete', remove: 'delete', удалить: 'delete',
     read_mark: 'mark_read', mark_as_read: 'mark_read', seen: 'mark_read', mark: 'mark_read',
-    download: 'download', download_media: 'download', media: 'download', file: 'download', скачать: 'download'
+    download: 'download', download_media: 'download', media: 'download', file: 'download', скачать: 'download',
+    inbox: 'inbox', incoming: 'inbox', unread_messages: 'inbox', новые: 'inbox', входящие: 'inbox'
   };
   return map[s] ?? s;
 }
@@ -723,9 +933,23 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       }))
     };
   }
+  if (action === 'inbox') {
+    const cfg0 = loadConfig();
+    const limit = Math.min(50, Math.max(1, Number(input.limit) || 20));
+    const sinceRaw = input.since ?? input.after;
+    const since = sinceRaw !== undefined && sinceRaw !== null && sinceRaw !== '' ? Number(sinceRaw) : NaN;
+    const list = Number.isFinite(since) ? inbox.filter((e) => e.seq > since) : inbox;
+    return {
+      ok: true,
+      events: list.slice(-limit),
+      cursor: inboxSeq,
+      notify: cfg0.notify !== false,
+      autoReply: cfg0.autoReply === true
+    };
+  }
   if (action === 'test') return await testTelegram(requestedAccount(input));
   if (!action) {
-    return { ok: false, error: 'Укажи действие: status | accounts | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' };
+    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' };
   }
 
   const cfg = loadConfig();
@@ -740,6 +964,23 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
   const tag = accountTag(acct);
   try {
     const be = await ensureConnected(acct);
+    if (action === 'test_incoming') {
+      if (process.env.PANEL_TELEGRAM_FAKE !== '1') return { ok: false, error: 'Только для тестов' };
+      attachWatch(acct.id, be);
+      const chat = String(input.chat ?? '1');
+      const raw: TgIncomingRaw = {
+        chatId: chat,
+        chatTitle: String(input.chatTitle ?? input.title ?? 'Анна'),
+        chatType: String(input.chatType ?? 'user'),
+        messageId: Number(input.messageId ?? input.id ?? (Date.now() % 1000000)),
+        from: String(input.from ?? 'Анна'),
+        text: String(input.text ?? 'Привет! Это тестовое входящее сообщение'),
+        date: Math.floor(Date.now() / 1000)
+      };
+      if (typeof be.simulateIncoming === 'function') be.simulateIncoming(raw);
+      else pushIncoming(acct.id, raw);
+      return { ok: true, account: tag, chatId: chat, messageId: raw.messageId, queued: inbox.length };
+    }
     if (action === 'chats') {
       const filterRaw = String(input.filter ?? 'all').trim().toLowerCase();
       const filter = filterRaw === 'unread' || filterRaw === 'archive' ? filterRaw : 'all';
@@ -822,7 +1063,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const r = await be.downloadMedia(chat, id);
       return { ok: true, account: tag, chat, messageId: id, ...r };
     }
-    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, accounts, chats, chat_info, members, read, search, send, forward, delete, mark_read, download)' };
+    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, accounts, inbox, chats, chat_info, members, read, search, send, forward, delete, mark_read, download)' };
   } catch (e) {
     if (String((e as Error)?.message) === 'TELEGRAM_NEEDS_LOGIN') {
       return { ok: false, error: 'Аккаунт «' + (acct.label || acct.id) + '» не подключён: войди в него в Интеграции → Телеграм' };
@@ -836,7 +1077,22 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
 type Guard = (req: any, reply: any) => Promise<void>;
 
 export function registerTelegram(app: any, guard: Guard): void {
+  // Фон наблюдает за входящими сообщениями всех авторизованных аккаунтов.
+  startTelegramWatch();
   app.get('/api/telegram/status', { preHandler: guard }, async () => telegramStatus());
+
+  app.get('/api/telegram/inbox', { preHandler: guard }, async (req: any) => {
+    try {
+      return await pollTelegramInbox(req.query?.after, req.query?.wait);
+    } catch (e) {
+      return { ok: false, error: tgErrorText(e), events: [], cursor: 0, notify: false, autoReply: false, watching: false };
+    }
+  });
+
+  app.post('/api/telegram/settings', { preHandler: guard }, async (req: any) => {
+    const b = req.body ?? {};
+    return setTelegramWatch({ notify: b.notify, autoReply: b.autoReply });
+  });
 
   app.post('/api/telegram/config', { preHandler: guard }, async (req: any, reply: any) => {
     const b = req.body ?? {};

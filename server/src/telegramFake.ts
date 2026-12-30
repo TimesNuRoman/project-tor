@@ -6,7 +6,7 @@
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { TgBackend, TgDialog, TgMessage } from './telegram';
+import type { TgBackend, TgDialog, TgIncomingRaw, TgMessage } from './telegram';
 
 const API_ID = 12345;
 const API_HASH = '0123456789abcdef0123456789abcdef';
@@ -61,6 +61,7 @@ export function createTelegramBackend(): TgBackend {
   let currentPhone = PHONE;
   let pending: { phone: string; phoneCodeHash: string; apiId: number; apiHash: string } | null = null;
   let nextId = 1000;
+  let incomingCb: ((msg: TgIncomingRaw) => void) | null = null;
 
   function filesRoot(): string {
     return join(process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data'), 'telegram', 'files');
@@ -231,6 +232,12 @@ export function createTelegramBackend(): TgBackend {
       const buf = m.media === 'photo' ? Buffer.from('fake-jpeg-bytes:' + id) : Buffer.from('fake-document-bytes:' + id);
       writeFileSync(path, buf);
       return { path, name, kind: m.media, size: buf.length, ...(m.media === 'photo' ? { mime: 'image/jpeg' } : {}) };
+    },
+    onIncoming(cb: (msg: TgIncomingRaw) => void) {
+      incomingCb = cb;
+    },
+    simulateIncoming(msg: TgIncomingRaw) {
+      if (incomingCb) incomingCb(msg);
     },
     async disconnect() {
       connected = false;
