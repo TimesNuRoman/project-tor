@@ -310,6 +310,69 @@
   align-items: center;
 }
 .vm-card-body .vm-danger { margin-left: 0; }
+
+/* Построчное управление записью vMemory */
+.vm-lines {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.vm-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  border: 1px solid transparent;
+}
+.vm-line:hover { border-color: var(--line-strong); }
+.vm-line-text {
+  flex: 1;
+  min-width: 0;
+  font-size: calc(13.5px * var(--ui-fs, 1));
+  line-height: 1.5;
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.vm-line-del {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-soft), color var(--dur-1) var(--ease-soft);
+}
+.vm-line-del:hover { background: #e23a18; color: #fff; }
+.vm-line-add {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+  margin-top: 2px;
+  width: 100%;
+}
+.vm-line-btn {
+  flex: none;
+  padding: 0 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(13px * var(--ui-fs, 1));
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--dur-1) var(--ease-soft);
+}
+.vm-line-btn:hover { background: var(--panel-2); }
 .vm-empty {
   margin: 6px 16px 16px;
   max-width: 1088px;
