@@ -536,16 +536,17 @@
   gap: 4px;
   padding: 6px;
   border-radius: 30px;
-  background: color-mix(in srgb, var(--panel) 84%, transparent);
-  -webkit-backdrop-filter: blur(22px) saturate(1.5);
-  backdrop-filter: blur(22px) saturate(1.5);
-  border: 1px solid color-mix(in srgb, var(--ink) 10%, transparent);
-  box-shadow: 0 14px 30px -16px rgba(18, 22, 28, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+  /* Только стекло: подложки почти нет, видно содержимое под навбаром */
+  background: rgba(255, 255, 255, 0.14);
+  -webkit-backdrop-filter: blur(20px) saturate(1.6);
+  backdrop-filter: blur(20px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.3);
+  box-shadow: 0 12px 26px -18px rgba(18, 22, 28, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.38);
 }
 :root[data-theme="dark"] .pm-nav-pill {
-  background: rgba(40, 42, 48, 0.9);
+  background: rgba(40, 42, 48, 0.2);
   border-color: rgba(255, 255, 255, 0.1);
-  box-shadow: 0 16px 34px -14px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  box-shadow: 0 14px 30px -18px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 .pm-nav-desktop { display: none; }
 .pm-nav-sep { display: none; }
@@ -560,7 +561,7 @@
   padding: 8px 0 7px;
   box-sizing: border-box;
   background: transparent;
-  color: var(--gray);
+  color: var(--ink);
   font: inherit;
   display: flex;
   flex-direction: column;
@@ -596,19 +597,22 @@
 }
 .pm-nav-btn:hover { color: var(--ink); }
 .pm-nav-btn:active { transform: scale(0.96); opacity: 0.85; }
+/* Активный раздел: без цветной плашки — только оранжевая иконка, текст остаётся ink */
 .pm-nav-btn.is-current {
-  color: var(--mnav-blue);
-  background: color-mix(in srgb, var(--mnav-blue) 11%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mnav-blue) 16%, transparent);
+  color: var(--ink);
+  background: transparent;
+  box-shadow: none;
 }
-.pm-nav-btn.is-current span { font-weight: 700; }
-:root[data-theme="dark"] .pm-nav-btn { color: rgba(255, 255, 255, 0.78); }
-:root[data-theme="dark"] .pm-nav-btn:hover { color: #fff; }
+.pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff4d2e); }
+.pm-nav-btn.is-current span { font-weight: 700; color: var(--ink); }
+:root[data-theme="dark"] .pm-nav-btn { color: var(--ink); }
+:root[data-theme="dark"] .pm-nav-btn:hover { color: var(--ink); }
 :root[data-theme="dark"] .pm-nav-btn.is-current {
-  color: var(--mnav-blue);
-  background: rgba(16, 18, 22, 0.55);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+  color: var(--ink);
+  background: transparent;
+  box-shadow: none;
 }
+:root[data-theme="dark"] .pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff5c3f); }
 .pm-nav-btn.is-accent { color: #ff4d2e; }
 .pm-nav-btn.is-accent:hover { color: #e23a18; }
 
