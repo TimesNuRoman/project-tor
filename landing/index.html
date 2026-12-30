@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Project Tor — агент, который живёт на вашем компьютере</title>
+<meta name="description" content="Project Tor — ИИ-агент на вашем компьютере: окна, браузер, файлы, терминал, Telegram, хостинг. Скачать для Windows.">
+<meta property="og:title" content="Project Tor">
+<meta property="og:description" content="ИИ-агент, который живёт на вашем компьютере. Окна, браузер, файлы, терминал, мессенджеры, хостинг.">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Ccircle cx='256' cy='256' r='120' fill='%2312161C'/%3E%3Ccircle cx='256' cy='256' r='108' fill='%23fff'/%3E%3Cpath d='M256 172 L340 256 L256 340 L172 256 Z' fill='%23FF4D2E'/%3E%3Ccircle cx='256' cy='256' r='34' fill='%23fff'/%3E%3Ccircle cx='256' cy='256' r='16' fill='%2312161C'/%3E%3C/svg%3E">
+<style>
+  :root{
+    color-scheme:dark;
+    --bg:#0b0c10; --bg2:#12141b; --card:#151821; --line:#232734;
+    --fg:#eef0f5; --dim:#9aa0b0; --accent:#FF4D2E; --accent2:#ff7d5c;
+    --ok:#4ade80; --warn:#fbbf24;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Manrope",Arial,sans-serif;
+    background:var(--bg);color:var(--fg);line-height:1.6;overflow-x:hidden;
+  }
+  body::before{
+    content:"";position:fixed;inset:0;z-index:0;pointer-events:none;
+    background:
+      radial-gradient(720px 420px at 78% -8%, rgba(255,77,46,.20), transparent 62%),
+      radial-gradient(620px 420px at 8% 12%, rgba(80,120,255,.13), transparent 60%),
+      radial-gradient(900px 600px at 50% 105%, rgba(255,77,46,.08), transparent 65%);
+  }
+  .wrap{position:relative;z-index:1;max-width:1120px;margin:0 auto;padding:0 24px}
+  a{color:var(--accent2)}
+
+  /* header */
+  header{position:sticky;top:0;z-index:20;backdrop-filter:blur(14px) saturate(1.2);
+    background:rgba(11,12,16,.72);border-bottom:1px solid rgba(255,255,255,.06)}
+  .nav{display:flex;align-items:center;gap:14px;height:62px}
+  .mark{width:34px;height:34px;flex:none;border-radius:9px;background:#fff;display:grid;place-items:center}
+  .mark svg{width:26px;height:26px;display:block}
+  .brandName{font-weight:700;letter-spacing:-.01em}
+  .nav .spacer{flex:1}
+  .nav a.navlink{color:var(--dim);text-decoration:none;font-size:14.5px;padding:6px 10px;border-radius:8px}
+  .nav a.navlink:hover{color:var(--fg);background:rgba(255,255,255,.05)}
+
+  /* hero */
+  .hero{padding:72px 0 34px;display:grid;grid-template-columns:1.08fr .92fr;gap:44px;align-items:center}
+  h1{font-size:clamp(34px,5vw,56px);line-height:1.05;letter-spacing:-.03em;margin:0 0 18px;font-weight:800}
+  h1 .grad{background:linear-gradient(96deg,#ff7d5c,#ff4d2e 55%,#ff9a3c);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .lead{font-size:clamp(16px,1.6vw,19px);color:var(--dim);margin:0 0 28px;max-width:56ch}
+  .cta{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin-bottom:12px}
+  .btn{display:inline-flex;align-items:center;gap:9px;padding:14px 22px;border-radius:12px;text-decoration:none;
+    font-weight:600;font-size:15.5px;border:1px solid var(--line);background:var(--card);color:var(--fg);
+    transition:transform .12s ease,background .15s ease,border-color .15s ease}
+  .btn:hover{background:#1b1f2a;border-color:#333949;transform:translateY(-1px)}
+  .btn.primary{background:linear-gradient(180deg,#ff6142,#f03e1d);border-color:#ff6b4d;color:#fff;
+    box-shadow:0 10px 30px -10px rgba(255,77,46,.75)}
+  .btn.primary:hover{background:linear-gradient(180deg,#ff6f52,#f54524);border-color:#ff7d5c}
+  .btn svg{width:18px;height:18px}
+  .meta{font-size:13.5px;color:var(--dim);min-height:22px}
+  .meta b{color:var(--fg);font-weight:600}
+  .badges{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+  .pill{font-size:12.5px;color:var(--dim);border:1px solid var(--line);background:rgba(255,255,255,.025);
+    padding:5px 11px;border-radius:999px}
+
+  .heroArt{position:relative}
+  .frame{border-radius:16px;border:1px solid var(--line);overflow:hidden;background:var(--bg2);
+    box-shadow:0 30px 80px -30px rgba(0,0,0,.9),0 0 0 1px rgba(255,255,255,.02) inset}
+  .frame img{display:block;width:100%;height:auto}
+  .glow{position:absolute;inset:-30px;border-radius:40px;z-index:-1;filter:blur(50px);
+    background:radial-gradient(50% 50% at 50% 50%,rgba(255,77,46,.35),transparent 70%)}
+
+  /* sections */
+  section{padding:64px 0}
+  .secHead{max-width:64ch;margin-bottom:30px}
+  h2{font-size:clamp(25px,3vw,34px);letter-spacing:-.02em;margin:0 0 10px;font-weight:800}
+  .secHead p{color:var(--dim);margin:0;font-size:16.5px}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:16px}
+  .card{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.012));
+    border:1px solid var(--line);border-radius:16px;padding:22px}
+  .card .ico{width:38px;height:38px;border-radius:10px;display:grid;place-items:center;margin-bottom:14px;
+    background:rgba(255,77,46,.13);border:1px solid rgba(255,77,46,.28);color:var(--accent2)}
+  .card .ico svg{width:20px;height:20px}
+  .card h3{margin:0 0 7px;font-size:17px;letter-spacing:-.01em}
+  .card p{margin:0;color:var(--dim);font-size:14.8px}
+
+  /* shots */
+  .shots{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px}
+  .shot{border-radius:14px;overflow:hidden;border:1px solid var(--line);background:var(--bg2)}
+  .shot img{display:block;width:100%;height:auto}
+  .shot .cap{padding:10px 13px;font-size:13.5px;color:var(--dim);border-top:1px solid var(--line)}
+
+  /* download */
+  .dlCard{display:grid;grid-template-columns:1.15fr .85fr;gap:26px;align-items:center;
+    background:linear-gradient(160deg,rgba(255,77,46,.13),rgba(255,255,255,.02) 46%);
+    border:1px solid rgba(255,77,46,.26);border-radius:20px;padding:30px}
+  .dlCard h2{margin-bottom:8px}
+  .dlCard p{color:var(--dim);margin:0 0 20px;font-size:15.5px}
+  .req{font-size:13.5px;color:var(--dim);list-style:none;padding:0;margin:0;display:grid;gap:7px}
+  .req li{display:flex;gap:9px;align-items:flex-start}
+  .req li::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent);
+    flex:none;margin-top:7px}
+  .err{color:var(--warn)}
+
+  /* oauth box */
+  .oauth{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px}
+  .oauth h3{margin:0 0 8px;font-size:17px}
+  .oauth p{margin:0 0 16px;color:var(--dim);font-size:14.5px}
+  .oauth .row{display:flex;flex-wrap:wrap;gap:10px}
+  .oauth .btn{padding:11px 16px;font-size:14.5px;border-radius:10px}
+
+  footer{border-top:1px solid var(--line);margin-top:40px;padding:28px 0 46px;color:var(--dim);font-size:14px}
+  footer .frow{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
+  footer a{color:var(--dim);text-decoration:none;margin-right:16px}
+  footer a:hover{color:var(--fg)}
+
+  @media (max-width:880px){
+    .hero{grid-template-columns:1fr;padding-top:44px;gap:30px}
+    .heroArt{order:-1}
+    .dlCard{grid-template-columns:1fr;padding:24px}
+    .nav a.navlink.opt{display:none}
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="wrap nav">
+    <div class="mark"><svg viewBox="0 0 512 512" aria-hidden="true"><circle cx="256" cy="256" r="120" fill="#12161C"/><circle cx="256" cy="256" r="108" fill="#fff"/><path d="M256 172 L340 256 L256 340 L172 256 Z" fill="#FF4D2E"/><circle cx="256" cy="256" r="34" fill="#fff"/><circle cx="256" cy="256" r="16" fill="#12161C"/></svg></div>
+    <span class="brandName">Project Tor</span>
+    <span class="spacer"></span>
+    <a class="navlink opt" href="#features">Возможности</a>
+    <a class="navlink opt" href="#shots">Как выглядит</a>
+    <a class="navlink" href="#download">Скачать</a>
+  </div>
+</header>
+
+<main class="wrap">
+
+  <section class="hero">
+    <div>
+      <h1>Агент, который <span class="grad">живёт на вашем компьютере</span></h1>
+      <p class="lead">Project Tor работает с окнами и браузером, файлами и терминалом, почтой, мессенджерами, календарём и хостингом. Вы говорите, что нужно сделать — он делает. Без облачных костылей: всё считается и хранится у вас.</p>
+      <div class="cta">
+        <a class="btn primary" id="dlBtn" href="/download">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+          Скачать для Windows
+        </a>
+        <a class="btn" id="relBtn" href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener">Все релизы</a>
+      </div>
+      <div class="meta" id="dlMeta">Установщик · Windows 10/11 x64</div>
+      <div class="badges">
+        <span class="pill">Локальный сервер внутри приложения</span>
+        <span class="pill">Свои ключи и данные</span>
+        <span class="pill">Обновления из GitHub</span>
+        <span class="pill">Открытый исходный код</span>
+      </div>
+    </div>
+    <div class="heroArt">
+      <div class="glow"></div>
+      <div class="frame"><img src="assets/agent.gif" alt="Project Tor: агент правит документ" loading="eager"></div>
+    </div>
+  </section>
+
+  <section id="features">
+    <div class="secHead">
+      <h2>Что он умеет</h2>
+      <p>Это не «ответы в чатик»: агент реально нажимает, печатает, запускает программы и правит файлы — с вашего ведома.</p>
+    </div>
+    <div class="grid">
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/></svg></div>
+        <h3>Компьютер целиком</h3>
+        <p>Снимок экрана, мышь, клавиатура, запуск программ, терминал, поиск установленных приложений.</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h18v12H3z"/><path d="M3 7l9-4 9 4"/><path d="M8 12h8M8 16h5"/></svg></div>
+        <h3>Редактор с ИИ</h3>
+        <p>Векторный холст: агент возвращает операции над узлами, результат остаётся редактируемым и откатывается по undo.</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z"/></svg></div>
+        <h3>Мини-чат и голос</h3>
+        <p>Окно поверх всех программ и звонок: речь в текст, ответ озвучивается. Можно работать, не переключая окна.</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a10 10 0 100 20 10 10 0 000-20z"/><path d="M2 12h20M12 2c3 3.5 3 16.5 0 20M12 2c-3 3.5-3 16.5 0 20"/></svg></div>
+        <h3>Браузер и интернет</h3>
+        <p>Свой браузер, живой поиск, чтение страниц, погода и свежие новости — со ссылкой на источник.</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v16H4z"/><path d="M4 9h16M9 4v16"/></svg></div>
+        <h3>Интеграции</h3>
+        <p>GitHub, Telegram (свой аккаунт: чаты, поиск, отправка), Meta/Threads, хостинг по SSH, Cloudflare DNS и кэш.</p>
+      </div>
+      <div class="card">
+        <div class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
+        <h3>Файлы, память, расписание</h3>
+        <p>Заметки, форум агентов, календарь и дела, отложенные задания, реплеи типовых действий, облако файлов.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="shots">
+    <div class="secHead">
+      <h2>Как выглядит</h2>
+      <p>Тёмный интерфейс, стеклянный рельс навигации, мини-чат поверх всех окон.</p>
+    </div>
+    <div class="shots">
+      <div class="shot"><img src="assets/agent.gif" alt="Агент" loading="lazy"><div class="cap">Агент правит документ</div></div>
+      <div class="shot"><img src="assets/layout.gif" alt="Автолейаут" loading="lazy"><div class="cap">Автолейаут и слои</div></div>
+      <div class="shot"><img src="assets/holst.gif" alt="Холст" loading="lazy"><div class="cap">Холст и привязки</div></div>
+    </div>
+  </section>
+
+  <section id="download">
+    <div class="dlCard">
+      <div>
+        <h2>Скачать Project Tor</h2>
+        <p>Один установщик: внутри приложение, локальный сервер и всё для работы. Ставится на Windows, дальше — как обычная программа.</p>
+        <div class="cta">
+          <a class="btn primary" id="dlBtn2" href="/download">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>
+            Скачать установщик
+          </a>
+          <a class="btn" id="relBtn2" href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener">Релизы на GitHub</a>
+        </div>
+        <div class="meta" id="dlMeta2">Загружаю сведения о последней версии…</div>
+      </div>
+      <ul class="req">
+        <li>Windows 10/11 x64</li>
+        <li>~101 МБ установщик, ставится в пользовательскую папку</li>
+        <li>Свой ключ модели (MiniMax) — ключ остаётся на вашем ПК</li>
+        <li>Обновления — кнопкой в приложении, из этого репозитория</li>
+      </ul>
+    </div>
+  </section>
+
+  <section id="meta">
+    <div class="oauth">
+      <h3>Подключение Meta и Threads</h3>
+      <p>Интеграции с Instagram, Threads и рекламным кабинетом подключаются по вашему разрешению через OAuth: Project Tor получает доступ только к тем разделам, которые вы подтвердили, и может отключить его в любой момент.</p>
+      <div class="row">
+        <a class="btn primary" href="/api/meta/start">Подключить Facebook / Instagram</a>
+        <a class="btn primary" href="/api/threads/start">Подключить Threads</a>
+        <a class="btn" href="/api/meta/status">Статус подключения</a>
+        <a class="btn" href="/api/threads/status">Статус Threads</a>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap frow">
+    <div>
+      <a href="/privacy">Политика конфиденциальности</a>
+      <a href="/data-deletion">Удаление данных</a>
+      <a href="https://github.com/TimesNuRoman/project-tor" target="_blank" rel="noopener">GitHub</a>
+    </div>
+    <div>© Project Tor · sparkfly.org</div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  var fmtSize = function (b) {
+    if (!b && b !== 0) return '';
+    return b >= 1048576 ? (b / 1048576).toFixed(0) + ' МБ' : Math.max(1, Math.round(b / 1024)) + ' КБ';
+  };
+  var fmtDate = function (iso) {
+    try {
+      return new Date(iso).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' });
+    } catch (e) { return ''; }
+  };
+
+  fetch('/api/latest', { headers: { accept: 'application/json' } })
+    .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+    .then(function (d) {
+      if (!d || !d.tag) throw new Error('нет данных');
+      var a = d.download;
+      var parts = ['Версия <b>' + d.tag.replace(/^v/, '') + '</b>'];
+      if (a) {
+        if (a.size) parts.push(fmtSize(a.size));
+        if (a.url && /\.exe$/i.test(a.name || '')) parts.push('Windows x64');
+        if (a.downloads != null) parts.push('скачиваний: ' + a.downloads);
+      }
+      var line = parts.join(' · ');
+      var m1 = document.getElementById('dlMeta');
+      var m2 = document.getElementById('dlMeta2');
+      if (m1) m1.innerHTML = line;
+      if (m2) m2.innerHTML = line + (d.published_at ? ' · ' + fmtDate(d.published_at) : '');
+      var b1 = document.getElementById('dlBtn');
+      var b2 = document.getElementById('dlBtn2');
+      if (a && b1 && b2) {
+        b1.href = a.url; b2.href = a.url;
+        b1.setAttribute('download', a.name || '');
+        b2.setAttribute('download', a.name || '');
+        b1.lastChild.textContent = ' Скачать для Windows ';
+      }
+      if (d.page) {
+        var r1 = document.getElementById('relBtn'), r2 = document.getElementById('relBtn2');
+        if (r1) r1.href = d.page;
+        if (r2) r2.href = d.page;
+      }
+    })
+    .catch(function () {
+      var m1 = document.getElementById('dlMeta');
+      var m2 = document.getElementById('dlMeta2');
+      if (m1) m1.textContent = 'Установщик · Windows 10/11 x64 — кнопка ведёт на последний релиз';
+      if (m2) m2.textContent = 'Сведения о версии сейчас недоступны — кнопка откроет последний релиз на GitHub.';
+    });
+})();
+</script>
+</body>
+</html>
