@@ -16,6 +16,8 @@
  */
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { speakLocal } from './tts.js';
+import { encodeOggOpusFromWav } from './voiceOgg.js';
 
 export interface TgMe {
   id: string;
@@ -106,6 +108,16 @@ export interface TgIncomingRaw {
   text: string;
   media?: string;
   date: number;
+  /** Сообщение отправлено самим владельцем (исходящее). */
+  out?: boolean;
+  /** Чат «Избранное» (переписка с самим собой). */
+  self?: boolean;
+  /** В групповом чате упомянут владелец (@username или именем). */
+  mentionsMe?: boolean;
+  /** В групповом чате ответили на сообщение владельца. */
+  replyToMe?: boolean;
+  /** Текст получен расшифровкой голосового. */
+  transcribed?: boolean;
 }
 
 /** Входящее сообщение в очереди сервера — его забирает приложение для уведомлений. */
@@ -131,10 +143,13 @@ export interface TgBackend {
   readMessages(ref: string, opts: { limit: number; offsetId?: number; topic?: number }): Promise<{ chat: TgDialog; messages: TgMessage[] }>;
   searchMessages(opts: { chat?: string; query: string; limit: number }): Promise<{ chat?: TgDialog; messages: TgMessage[] }>;
   sendMessage(opts: { chat: string; text: string; replyTo?: number }): Promise<{ chat: TgDialog; message: TgMessage }>;
+  sendVoice(opts: { chat: string; ogg: Buffer; durationSec?: number; replyTo?: number }): Promise<{ chat: TgDialog; message: TgMessage }>;
   forwardMessages(opts: { from: string; to: string; ids: number[] }): Promise<{ chat: TgDialog; ids: number[] }>;
   deleteMessages(ref: string, ids: number[]): Promise<{ chat: TgDialog; deleted: number }>;
   markRead(ref: string, maxId?: number): Promise<{ chat: TgDialog }>;
   downloadMedia(ref: string, id: number): Promise<{ path: string; name: string; kind: string; size: number; mime?: string }>;
+  /** Расшифровать голосовое сообщение (сначала сервер Telegram, затем локальный STT). */
+  transcribeVoice?(ref: string, id: number): Promise<string>;
   /** Подписаться на входящие сообщения; бэкенд зовёт cb на каждое новое входящее. */
   onIncoming(cb: (msg: TgIncomingRaw) => void): void;
   /** Тестовый бэкенд: вызвать cb, будто пришло сообщение. */
@@ -477,6 +492,19 @@ async function sweepInbox(minIntervalMs = 0): Promise<number> {
           for (const m of r.messages ?? []) {
             if (!m || m.out || !m.id) continue;
             const before = inboxSeq;
+            let text = String(m.text ?? '');
+            let transcribed = false;
+            if (!text && m.media === 'voice' && typeof be.transcribeVoice === 'function') {
+              try {
+                const t = await be.transcribeVoice(String(chat.id), m.id);
+                if (t) {
+                  text = t;
+                  transcribed = true;
+                }
+              } catch {
+                /* не удалось расшифровать — придёт как [голосовое] */
+              }
+            }
             pushIncoming(acct.id, {
               chatId: String(chat.id),
               chatTitle: chat.title || m.from || String(chat.id),
@@ -484,8 +512,9 @@ async function sweepInbox(minIntervalMs = 0): Promise<number> {
               ...(chat.username ? { chatUsername: chat.username } : {}),
               messageId: m.id,
               from: m.from || 'собеседник',
-              text: String(m.text ?? ''),
+              text,
               ...(m.media ? { media: m.media } : {}),
+              ...(transcribed ? { transcribed: true } : {}),
               date: Number(m.date) || 0
             });
             if (inboxSeq > before) added++;
@@ -986,6 +1015,7 @@ export function normalizeTelegramAction(a: string): string {
     messages: 'read', read_messages: 'read', get_messages: 'read', history: 'read', read_chat: 'read',
     find: 'search', search_messages: 'search', find_messages: 'search', поиск: 'search',
     send_message: 'send', write: 'send', message: 'send', write_message: 'send', reply: 'send', напиши: 'send',
+    send_voice: 'send_voice', voice: 'send_voice', voice_message: 'send_voice', send_voice_message: 'send_voice', голосовое: 'send_voice', озвучь: 'send_voice',
     forward: 'forward', forward_messages: 'forward', переслать: 'forward',
     delete: 'delete', delete_messages: 'delete', remove: 'delete', удалить: 'delete',
     read_mark: 'mark_read', mark_as_read: 'mark_read', seen: 'mark_read', mark: 'mark_read',
@@ -993,6 +1023,31 @@ export function normalizeTelegramAction(a: string): string {
     inbox: 'inbox', incoming: 'inbox', unread_messages: 'inbox', новые: 'inbox', входящие: 'inbox'
   };
   return map[s] ?? s;
+}
+
+/** Разбить текст голосового на части не длиннее max (TTS читает до ~600 символов за раз). */
+function splitVoiceText(text: string, max: number): string[] {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return [];
+  if (clean.length <= max) return [clean];
+  const parts: string[] = [];
+  const sentences = clean.split(/(?<=[.!?…])\s+/);
+  let cur = '';
+  const push = () => {
+    if (cur.trim()) parts.push(cur.trim());
+    cur = '';
+  };
+  for (const s of sentences) {
+    if (s.length > max) {
+      push();
+      for (let i = 0; i < s.length; i += max) parts.push(s.slice(i, i + max).trim());
+      continue;
+    }
+    if ((cur + ' ' + s).trim().length > max) push();
+    cur = (cur ? cur + ' ' : '') + s;
+  }
+  push();
+  return parts.filter(Boolean).slice(0, 12);
 }
 
 /** Аккаунт из запроса: account / accountId / fromAccount. */
@@ -1074,7 +1129,13 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
         messageId: Number(input.messageId ?? input.id ?? (Date.now() % 1000000)),
         from: String(input.from ?? 'Анна'),
         text: String(input.text ?? 'Привет! Это тестовое входящее сообщение'),
-        date: Math.floor(Date.now() / 1000)
+        date: Math.floor(Date.now() / 1000),
+        ...(input.media ? { media: String(input.media) } : {}),
+        ...(input.out === true ? { out: true } : {}),
+        ...(input.self === true ? { self: true } : {}),
+        ...(input.mentionsMe === true ? { mentionsMe: true } : {}),
+        ...(input.replyToMe === true ? { replyToMe: true } : {}),
+        ...(input.transcribed === true ? { transcribed: true } : {})
       };
       if (typeof be.simulateIncoming === 'function') be.simulateIncoming(raw);
       else pushIncoming(acct.id, raw);
@@ -1128,6 +1189,38 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const r = await be.sendMessage({ chat, text, replyTo });
       return { ok: true, account: tag, chat: r.chat, message: r.message };
     }
+    if (action === 'send_voice') {
+      const chat = String(input.chat ?? input.to ?? '').trim();
+      if (!chat) return { ok: false, error: 'Укажи чат: chat — имя, @username, id или ссылка t.me/…' };
+      const text = String(input.text ?? input.message ?? input.content ?? '').trim();
+      if (!text) return { ok: false, error: 'Укажи текст для озвучки: text' };
+      const replyTo = Number(input.replyTo ?? input.reply_to ?? 0) || undefined;
+      const voice = String(input.voice ?? '').trim();
+      const speed = Number(input.speed ?? 1) || 1;
+      const chunks = splitVoiceText(text, 550);
+      const sent: { id: number; durationSec: number }[] = [];
+      let totalSec = 0;
+      let usedVoice = '';
+      let lastChat: TgDialog | undefined;
+      for (let i = 0; i < chunks.length; i++) {
+        const speech = await speakLocal({ text: chunks[i], voice, speed });
+        usedVoice = speech.voice;
+        const enc = encodeOggOpusFromWav(speech.audio);
+        const r = await be.sendVoice({ chat, ogg: enc.ogg, durationSec: enc.durationSec, ...(i === 0 && replyTo ? { replyTo } : {}) });
+        lastChat = r.chat;
+        sent.push({ id: r.message.id, durationSec: enc.durationSec });
+        totalSec += enc.durationSec;
+      }
+      return {
+        ok: true,
+        account: tag,
+        chat: lastChat,
+        messages: sent,
+        parts: chunks.length,
+        durationSec: Math.round(totalSec * 100) / 100,
+        voice: usedVoice
+      };
+    }
     if (action === 'forward') {
       const from = String(input.from ?? '').trim();
       const to = String(input.to ?? input.chat ?? '').trim();
@@ -1162,7 +1255,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const r = await be.downloadMedia(chat, id);
       return { ok: true, account: tag, chat, messageId: id, ...r };
     }
-    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, accounts, inbox, chats, chat_info, members, read, search, send, forward, delete, mark_read, download)' };
+    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, accounts, inbox, chats, chat_info, members, read, search, send, send_voice, forward, delete, mark_read, download)' };
   } catch (e) {
     if (String((e as Error)?.message) === 'TELEGRAM_NEEDS_LOGIN') {
       return { ok: false, error: 'Аккаунт «' + (acct.label || acct.id) + '» не подключён: войди в него в Интеграции → Телеграм' };

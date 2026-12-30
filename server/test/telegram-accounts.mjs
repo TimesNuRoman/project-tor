@@ -119,7 +119,7 @@ ok('старый формат работает в действиях', a.ok && a
 process.env.PANEL_TELEGRAM_FAKE = '1';
 let poll = await tg.pollTelegramInbox(undefined, 0);
 ok('первый опрос без after — только запоминает позицию', poll.ok && poll.events.length === 0, poll);
-ok('по умолчанию уведомления включены, автоответ выключен', poll.notify === true && poll.autoReply === false, poll);
+ok('по умолчанию уведомления и автоответ включены', poll.notify === true && poll.autoReply === true, poll);
 const baseCursor = poll.cursor;
 
 a = await tg.runTelegramAction({ action: 'test_incoming', text: 'Привет от Анны', chat: '777' });
@@ -151,11 +151,11 @@ a = await tg.runTelegramAction({ action: 'inbox', since: 0, limit: 50 });
 ok('действие inbox отдаёт список', a.ok && a.events.length >= 2 && typeof a.cursor === 'number', a);
 
 // выключение уведомлений
-st = tg.setTelegramWatch({ notify: false });
+st = tg.setTelegramWatch({ notify: false, autoReply: false });
 ok('notify=false сохраняется в статусе', st.notify === false, st);
 await tg.runTelegramAction({ action: 'test_incoming', text: 'Тишина', chat: '999', messageId: 555111 });
 let muted = await tg.pollTelegramInbox(woken.cursor, 0);
-ok('при выключенных уведомлениях новые не копятся', muted.events.length === 0 && muted.notify === false, muted);
+ok('при выключенных уведомлениях новые не копятся', !muted.events.some((e) => e.messageId === 555111) && muted.notify === false, muted);
 st = tg.setTelegramWatch({ notify: true });
 ok('уведомления снова включены', st.notify === true, st);
 

@@ -29,12 +29,23 @@ await build({
   alias: { 'better-sqlite3': resolve(here, '../server-shim/sqlite.cjs') },
   // нативный движок вырезания фона: .node и .dll в бандл не завернуть — кладём node_modules рядом
   external: ['onnxruntime-node'],
-  // CJS-зависимости зовут require('node:…') — в ESM-сборке даём им настоящий require
+  // CJS-зависимости зовут require('node:…') и __dirname — в ESM-сборке даём им настоящие require/__dirname.
   banner: {
-    js: "import { createRequire as __panelCreateRequire } from 'node:module'; const require = __panelCreateRequire(import.meta.url);"
+    js:
+      "import { createRequire as __panelCreateRequire } from 'node:module';" +
+      "import { fileURLToPath as __panelF2U } from 'node:url';" +
+      "import { dirname as __panelDirname } from 'node:path';" +
+      'const require = __panelCreateRequire(import.meta.url);' +
+      'const __filename = __panelF2U(import.meta.url);' +
+      'const __dirname = __panelDirname(__filename);'
   },
   logLevel: 'info'
 });
+
+// WASM-декодер Opus (opusscript) читает .wasm рядом с бандлом — кладём его в папку сервера.
+const opusWasm = resolve(root, 'server/node_modules/opusscript/build/opusscript_native_wasm.wasm');
+if (existsSync(opusWasm)) copyFileSync(opusWasm, resolve(out, 'opusscript_native_wasm.wasm'));
+else console.warn('opusscript wasm не найден: голосовые OGG Opus работать не будут');
 
 writeFileSync(
   resolve(out, 'entry.mjs'),

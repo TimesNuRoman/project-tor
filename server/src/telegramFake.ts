@@ -62,6 +62,7 @@ export function createTelegramBackend(): TgBackend {
   let pending: { phone: string; phoneCodeHash: string; apiId: number; apiHash: string } | null = null;
   let nextId = 1000;
   let incomingCb: ((msg: TgIncomingRaw) => void) | null = null;
+  const voiceFiles = new Map<string, Buffer>();
 
   function filesRoot(): string {
     return join(process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data'), 'telegram', 'files');
@@ -189,6 +190,27 @@ export function createTelegramBackend(): TgBackend {
       c.lastDate = msg.date;
       return { chat: { ...c }, message: msg };
     },
+    async sendVoice(opts) {
+      needConnected();
+      const c = findChat(opts.chat);
+      const id = nextId++;
+      const dur = Math.max(1, Math.round(Number(opts.durationSec) || 1));
+      const msg: FakeMsg = {
+        id,
+        chatId: c.id,
+        date: Math.floor(Date.now() / 1000),
+        from: 'Вы',
+        text: '',
+        out: true,
+        media: 'voice',
+        ...(opts.replyTo ? { replyTo: opts.replyTo } : {})
+      };
+      msgsOf(c.id).push(msg);
+      voiceFiles.set(c.id + ':' + id, Buffer.from(opts.ogg));
+      c.lastText = '[голосовое ' + dur + ' с]';
+      c.lastDate = msg.date;
+      return { chat: { ...c }, message: msg };
+    },
     async forwardMessages(opts) {
       needConnected();
       const from = findChat(opts.from);
@@ -227,11 +249,18 @@ export function createTelegramBackend(): TgBackend {
       if (!m.media) throw new Error('У сообщения нет вложения');
       const dir = join(filesRoot(), c.id);
       mkdirSync(dir, { recursive: true });
-      const name = m.media === 'photo' ? 'photo_' + id + '.jpg' : 'file_' + id + '.bin';
+      const stored = m.media === 'voice' ? voiceFiles.get(c.id + ':' + id) : undefined;
+      const name = m.media === 'photo' ? 'photo_' + id + '.jpg' : m.media === 'voice' ? 'voice_' + id + '.ogg' : 'file_' + id + '.bin';
       const path = join(dir, id + '_' + name);
-      const buf = m.media === 'photo' ? Buffer.from('fake-jpeg-bytes:' + id) : Buffer.from('fake-document-bytes:' + id);
+      const buf = stored ?? (m.media === 'photo' ? Buffer.from('fake-jpeg-bytes:' + id) : Buffer.from('fake-document-bytes:' + id));
       writeFileSync(path, buf);
-      return { path, name, kind: m.media, size: buf.length, ...(m.media === 'photo' ? { mime: 'image/jpeg' } : {}) };
+      return {
+        path,
+        name,
+        kind: m.media,
+        size: buf.length,
+        ...(m.media === 'photo' ? { mime: 'image/jpeg' } : m.media === 'voice' ? { mime: 'audio/ogg' } : {})
+      };
     },
     onIncoming(cb: (msg: TgIncomingRaw) => void) {
       incomingCb = cb;
