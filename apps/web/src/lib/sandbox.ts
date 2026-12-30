@@ -13,15 +13,39 @@ export interface SandboxLimits {
   timeoutMs: number;
 }
 
+export interface SandboxContainer {
+  name: string;
+  image: string;
+  exists: boolean;
+  running: boolean;
+  imageReady: boolean;
+  ready: boolean;
+  network: string;
+  memory: string;
+  cpus: string;
+  pids: string;
+  workdir: string;
+}
+
+export interface SandboxRuntime {
+  available: boolean;
+  kind: string | null;
+  version: string;
+  reason: string;
+}
+
 export interface SandboxStatus {
   ok?: boolean;
   name?: string;
   path?: string;
+  mode?: 'container' | 'folder';
   files?: number;
   dirs?: number;
   bytes?: number;
   limits?: SandboxLimits;
   runtimes?: { node?: string | null; python?: string | null };
+  runtime?: SandboxRuntime;
+  container?: SandboxContainer | null;
   error?: string;
 }
 
@@ -104,7 +128,8 @@ export async function sandboxRun(action: string, params: Record<string, unknown>
 
 export async function sandboxExec(cmd: string, timeoutMs?: number): Promise<Record<string, unknown>> {
   const t = Math.min(120000, Math.max(1000, Number(timeoutMs) || 30000));
-  return await sandboxRun('exec', { cmd, timeoutMs: t }, t + 15000);
+  // Первая команда может собирать образ и запускать контейнер — даём запас на подготовку.
+  return await sandboxRun('exec', { cmd, timeoutMs: t }, t + 600000);
 }
 
 export async function sandboxReset(): Promise<Record<string, unknown>> {

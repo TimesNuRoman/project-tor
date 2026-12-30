@@ -28,8 +28,8 @@ export const VM_MANUALS: VmManual[] = [
     tags: ['dev', 'файлы', 'код', 'терминал', 'тесты', 'git', 'проект', 'sandbox', 'песочница'],
     text:
       'dev — папка проекта на сервере: files (список), read, write, replace, mkdir, delete, move, search, refs, def, map, lint, history, undo, redo, rollback, preview, exec (команда в папке проекта), test (набор тестов), git (status/diff/commit/push/clone…), proc. Правки файлов меняют макет, а правка макета — файлы; результат проверяй preview/exec/test. Действие where — где именно папка. ' +
-      'sandbox — отдельная изолированная пустая папка на сервере для проверок, скриптов и расчётов без доступа к системе; токен GitHub в GH_TOKEN. Это НЕ папка проекта. ' +
-      'Три места команд: computer exec — компьютер пользователя, dev exec — папка проекта, sandbox exec — изолированная папка. Не путай. ' +
+      'sandbox — настоящий контейнер Docker/Podman (если установлен и запущен; иначе честный откат в папку на сервере): отдельная ФС, лимиты памяти/CPU/процессов, без токенов и файлов ПК; папка песочницы смонтирована в /work, файлы видны и действиям list/read/write. Это НЕ папка проекта. ' +
+      'Три места команд: computer exec — компьютер пользователя, dev exec — папка проекта, sandbox exec — контейнер (или папка, если контейнера нет). Не путай. ' +
       'Длинный вывод команд (exec/test/логи процессов) в контекст целиком не идёт: начало, ошибки и конец + полный лог в .panel/logs/ (дочитать: dev read; в песочнице — sandbox read).'
   },
   {
@@ -54,7 +54,7 @@ export const VM_MANUALS: VmManual[] = [
     tags: ['хостинг', 'hosting', 'ssh', 'ispmanager', 'hoster', 'dns', 'cloudflare', 'github', 'git'],
     text:
       'hosting — хостинг пользователя: SSH/SFTP (команды на сервере, файлы, выкладка папки сайта), ISPmanager (сайты и базы), Hoster.by API (DNS-записи, облачные серверы), Cloudflare (зоны, DNS с оранжевым облаком, настройки зоны и SSL, очистка кэша). Не настроен — скажи открыть Интеграции → Хостинг. ' +
-      'GitHub отдельным инструментом не нужен: работай через консоль (computer exec, dev exec, sandbox exec); токен владельца уже в GH_TOKEN и GITHUB_TOKEN, curl к api.github.com с Authorization: Bearer, git clone/push по https://github.com/… авторизуются сами. Если токена нет — скажи открыть Интеграции → GitHub.'
+      'GitHub отдельным инструментом не нужен: работай через консоль (computer exec, dev exec); токен владельца уже в GH_TOKEN и GITHUB_TOKEN, curl к api.github.com с Authorization: Bearer, git clone/push по https://github.com/… авторизуются сами. В песочнице-контейнере токенов нет — для GitHub используй computer exec или dev exec. Если токена нет — скажи открыть Интеграции → GitHub.'
   },
   {
     id: 'manual-telegram',

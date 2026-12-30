@@ -1,15 +1,17 @@
 /**
- * Песочница агента: изолированная рабочая папка на личном сервере
- * (dataRoot()/sandbox). Агент сам вызывает её инструментом sandbox:
- * файлы (list/read/write/mkdir/move/delete/search) и команды (exec) —
- * только внутри папки, с чистым окружением без секретов, лимитами времени,
- * вывода и объёма. Это не системный контейнер: изоляция на уровне рабочей
- * папки, окружения и проверок путей и команд.
+ * Песочница агента: настоящий контейнер Docker или Podman (если установлен
+ * и запущен) с отдельной файловой системой, лимитами памяти/CPU/процессов,
+ * без доступа к файлам ПК и без токенов; рабочая папка песочницы примонтирована
+ * в контейнер как /work. Файловые действия (list/read/write/mkdir/move/delete/search)
+ * работают с этой папкой с сервера. Если контейнер недоступен (нет Docker/Podman
+ * или не запущен), песочница честно откатывается в режим папки на сервере с
+ * проверками путей и команд. Агент вызывает её инструментом sandbox.
  */
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   appendFileSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -20,8 +22,7 @@ import {
   statSync,
   writeFileSync
 } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
-import { githubConsoleEnv } from './github.js';
+import { delimiter, dirname, join, resolve, sep } from 'node:path';
 import { decodeOutput } from './wincodec.js';
 
 const MAX_FILES = 2000;
@@ -35,6 +36,44 @@ const TIMEOUT_MAX = 120000;
 const LIST_LIMIT = 300;
 const SEARCH_LIMIT = 80;
 const INTERNAL_DIRS = new Set(['.home', '.tmp', '.npm']);
+
+/* ---------------- контейнерный рантайм ---------------- */
+
+const CONTAINER_PREFIX = 'project-tor-sandbox';
+const CONTAINER_WORKDIR = '/work';
+const DEFAULT_IMAGE = 'project-tor-sandbox:latest';
+const SANDBOX_DOCKERFILE = [
+  'FROM node:22-bookworm-slim',
+  'RUN apt-get update \\',
+  ' && apt-get install -y --no-install-recommends python3 python3-pip git curl ca-certificates make g++ \\',
+  ' && rm -rf /var/lib/apt/lists/*'
+].join('\n');
+const RUNTIME_PROBE_TIMEOUT = 4000;
+const IMAGE_BUILD_TIMEOUT = 300000;
+const CONTAINER_RUN_TIMEOUT = 180000;
+
+function envStr(name: string, def: string): string {
+  const v = String(process.env[name] ?? '').trim();
+  return v || def;
+}
+function containerImage(): string {
+  return envStr('PANEL_SANDBOX_IMAGE', DEFAULT_IMAGE);
+}
+function usesBuiltImage(): boolean {
+  return containerImage() === DEFAULT_IMAGE;
+}
+function containerNetwork(): string {
+  return envStr('PANEL_SANDBOX_NETWORK', 'bridge').toLowerCase() === 'none' ? 'none' : 'bridge';
+}
+function containerMemory(): string {
+  return envStr('PANEL_SANDBOX_MEMORY', '512m');
+}
+function containerCpus(): string {
+  return envStr('PANEL_SANDBOX_CPUS', '1');
+}
+function containerPids(): string {
+  return envStr('PANEL_SANDBOX_PIDS', '256');
+}
 
 function dataRoot(): string {
   return resolve(process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data'));
@@ -151,9 +190,7 @@ function sandboxEnv(root: string): NodeJS.ProcessEnv {
     PYTHONIOENCODING: 'utf-8',
     npm_config_cache: join(root, '.npm'),
     npm_config_update_notifier: 'false',
-    NODE_OPTIONS: '',
-    // Токен GitHub владельца — чтобы git, curl и gh работали из консоли агента.
-    ...githubConsoleEnv()
+    NODE_OPTIONS: ''
   };
   if (process.platform === 'win32') {
     for (const k of [
@@ -226,54 +263,29 @@ interface ExecOut {
   truncated: boolean;
 }
 
-function execInSandbox(cmd: string, root: string, timeoutMs: number): Promise<ExecOut> {
+interface CollectOpts {
+  env?: NodeJS.ProcessEnv;
+  cwd?: string;
+  timeoutMs: number;
+  detached?: boolean;
+  verbatim?: boolean;
+}
+
+/** Запустить процесс и собрать stdout/stderr с лимитами, таймаутом и пинками группы. */
+function spawnCollected(bin: string, args: string[], opts: CollectOpts): Promise<ExecOut> {
   return new Promise((resolveP) => {
     const started = Date.now();
-    const env = sandboxEnv(root);
-    const isWin = process.platform === 'win32';
-    let bat = '';
-    let bin = '/bin/sh';
-    let args: string[] = ['-lc', cmd];
-    if (isWin) {
-      bat = join(root, '.tmp', 'cmd-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex') + '.cmd');
-      try {
-        writeFileSync(bat, '@echo off\r\nchcp 65001>nul\r\n' + cmd + '\r\n', 'utf8');
-      } catch (e) {
-        resolveP({
-          ok: false,
-          code: null,
-          stdout: '',
-          stderr: 'не удалось создать файл команды: ' + String((e as Error)?.message || e),
-          durationMs: 0,
-          timedOut: false,
-          truncated: false
-        });
-        return;
-      }
-      bin = process.env.ComSpec || 'cmd.exe';
-      args = ['/d', '/s', '/c', '"' + bat + '"'];
-    }
-    const cleanup = () => {
-      if (bat) {
-        try {
-          rmSync(bat, { force: true });
-        } catch {
-          /* ignore */
-        }
-      }
-    };
     let child: ReturnType<typeof spawn>;
     try {
       child = spawn(bin, args, {
-        cwd: root,
-        env,
+        cwd: opts.cwd,
+        env: opts.env ?? process.env,
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
-        detached: !isWin,
-        ...(isWin ? { verbatim: true } : {})
+        detached: !!opts.detached,
+        ...(opts.verbatim ? { verbatim: true } : {})
       } as any);
     } catch (e) {
-      cleanup();
       resolveP({ ok: false, code: null, stdout: '', stderr: String((e as Error)?.message || e), durationMs: 0, timedOut: false, truncated: false });
       return;
     }
@@ -311,7 +323,7 @@ function execInSandbox(cmd: string, root: string, timeoutMs: number): Promise<Ex
     const timer = setTimeout(() => {
       timedOut = true;
       try {
-        if (!isWin && child.pid) process.kill(-child.pid, 'SIGKILL');
+        if (opts.detached && child.pid) process.kill(-child.pid, 'SIGKILL');
         else child.kill('SIGKILL');
       } catch {
         try {
@@ -320,12 +332,11 @@ function execInSandbox(cmd: string, root: string, timeoutMs: number): Promise<Ex
           /* ignore */
         }
       }
-    }, timeoutMs);
+    }, opts.timeoutMs);
     const finish = (code: number | null, errorMsg?: string) => {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      cleanup();
       resolveP({
         ok: code === 0 && !timedOut && !errorMsg,
         code: code ?? null,
@@ -343,9 +354,390 @@ function execInSandbox(cmd: string, root: string, timeoutMs: number): Promise<Ex
   });
 }
 
+/** Команда в папке песочницы (режим без контейнера). */
+async function execInSandbox(cmd: string, root: string, timeoutMs: number): Promise<ExecOut> {
+  const env = sandboxEnv(root);
+  const isWin = process.platform === 'win32';
+  let bat = '';
+  let bin = '/bin/sh';
+  let args: string[] = ['-lc', cmd];
+  if (isWin) {
+    bat = join(root, '.tmp', 'cmd-' + Date.now().toString(36) + '-' + randomBytes(3).toString('hex') + '.cmd');
+    try {
+      writeFileSync(bat, '@echo off\r\nchcp 65001>nul\r\n' + cmd + '\r\n', 'utf8');
+    } catch (e) {
+      return {
+        ok: false,
+        code: null,
+        stdout: '',
+        stderr: 'не удалось создать файл команды: ' + String((e as Error)?.message || e),
+        durationMs: 0,
+        timedOut: false,
+        truncated: false
+      };
+    }
+    bin = process.env.ComSpec || 'cmd.exe';
+    args = ['/d', '/s', '/c', '"' + bat + '"'];
+  }
+  try {
+    return await spawnCollected(bin, args, { cwd: root, env, timeoutMs, detached: !isWin, verbatim: isWin });
+  } finally {
+    if (bat) {
+      try {
+        rmSync(bat, { force: true });
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+/* ---------------- контейнерный рантайм (Docker / Podman) ---------------- */
+
+interface RuntimeInfo {
+  kind: 'docker' | 'podman';
+  bin: string;
+  version: string;
+}
+
+let runtimeProbe: { at: number; info: RuntimeInfo | null; reason: string } | null = null;
+let imageBuilt = false;
+let containerCache: { name: string; root: string; at: number } | null = null;
+
+/** Сбросить кэш песочницы (после смены настроек, сброса или в тестах). */
+export function clearSandboxCache(): void {
+  runtimeProbe = null;
+  imageBuilt = false;
+  containerCache = null;
+  runtimeCache = null;
+  runtimeCacheKey = '';
+}
+
+function runtimeCandidates(kind: 'docker' | 'podman'): string[] {
+  const out: string[] = [];
+  const envKey = kind === 'docker' ? 'PANEL_DOCKER_BIN' : 'PANEL_PODMAN_BIN';
+  const envOverride = String(process.env[envKey] ?? '').trim();
+  if (envOverride) out.push(envOverride);
+  out.push(kind);
+  if (process.platform === 'win32') {
+    if (kind === 'docker') {
+      out.push(
+        'C:\\Program Files\\Docker\\Docker\\resources\\bin\\docker.exe',
+        'C:\\Program Files\\Docker\\cli-plugins\\docker.exe',
+        'C:\\ProgramData\\chocolatey\\bin\\docker.exe'
+      );
+    } else {
+      out.push('C:\\Program Files\\RedHat\\Podman\\podman.exe', 'C:\\ProgramData\\chocolatey\\bin\\podman.exe');
+    }
+  } else {
+    out.push('/usr/bin/' + kind, '/usr/local/bin/' + kind, '/opt/homebrew/bin/' + kind);
+  }
+  return out;
+}
+
+function findExecutable(candidates: string[]): string {
+  for (const c of candidates) {
+    if (!c) continue;
+    if (c.includes('/') || c.includes('\\')) {
+      try {
+        if (existsSync(c)) return c;
+      } catch {
+        /* ignore */
+      }
+      continue;
+    }
+    const dirs = String(process.env.PATH ?? process.env.Path ?? '').split(delimiter).filter(Boolean);
+    for (const d of dirs) {
+      const p = join(d, c + (process.platform === 'win32' && !/\.[a-z0-9]+$/i.test(c) ? '.exe' : ''));
+      try {
+        if (existsSync(p)) return p;
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  return '';
+}
+
+async function probeRuntime(bin: string): Promise<string> {
+  const r = await spawnCollected(bin, ['version'], { timeoutMs: RUNTIME_PROBE_TIMEOUT });
+  if (!r.ok) return '';
+  const out = r.stdout.trim();
+  if (!out) return '';
+  const m = /Server:[\s\S]*?Version:\s*(\S+)/.exec(out);
+  if (m) return m[1].slice(0, 40);
+  return out.split(/\r?\n/)[0].slice(0, 40) || 'ok';
+}
+
+/** Найти доступный контейнерный рантайм: Docker, затем Podman. */
+export async function detectContainerRuntime(force = false): Promise<{ info: RuntimeInfo | null; reason: string }> {
+  const forced = String(process.env.PANEL_SANDBOX_RUNTIME ?? '').trim().toLowerCase();
+  if (forced === 'folder' || forced === 'none' || forced === 'off') {
+    return { info: null, reason: 'контейнер отключён настройкой PANEL_SANDBOX_RUNTIME=folder' };
+  }
+  const now = Date.now();
+  if (!force && runtimeProbe && now - runtimeProbe.at < (runtimeProbe.info ? 30000 : 10000)) {
+    return { info: runtimeProbe.info, reason: runtimeProbe.reason };
+  }
+  const kinds: ('docker' | 'podman')[] = forced === 'docker' || forced === 'podman' ? [forced] : ['docker', 'podman'];
+  let downReason = '';
+  const missing: string[] = [];
+  for (const kind of kinds) {
+    const bin = findExecutable(runtimeCandidates(kind));
+    if (!bin) {
+      missing.push(kind);
+      continue;
+    }
+    const version = await probeRuntime(bin);
+    if (version) {
+      const info: RuntimeInfo = { kind, bin, version };
+      runtimeProbe = { at: now, info, reason: '' };
+      return { info, reason: '' };
+    }
+    downReason = kind + ' найден, но сервер не отвечает — запусти Docker Desktop или Podman';
+  }
+  const reason = downReason || (missing.length ? 'Docker и Podman не найдены: установи Docker Desktop или Podman' : 'Docker и Podman не найдены');
+  runtimeProbe = { at: now, info: null, reason };
+  return { info: null, reason };
+}
+
+function containerName(root: string): string {
+  const hash = createHash('sha1').update(root).digest('hex').slice(0, 8);
+  return CONTAINER_PREFIX + '-' + hash;
+}
+
+function cliEnv(): NodeJS.ProcessEnv {
+  return { ...process.env };
+}
+
+async function dockerCli(info: RuntimeInfo, args: string[], timeoutMs: number): Promise<ExecOut> {
+  return await spawnCollected(info.bin, args, { timeoutMs, env: cliEnv() });
+}
+
+async function imageExists(info: RuntimeInfo, image: string): Promise<boolean> {
+  const r = await dockerCli(info, ['image', 'inspect', image], 15000);
+  return r.ok;
+}
+
+/** Собрать образ песочницы из встроенного Dockerfile (node + python + git), если его ещё нет. */
+async function ensureImage(info: RuntimeInfo): Promise<string> {
+  const image = containerImage();
+  if (!usesBuiltImage()) return image;
+  if (imageBuilt) return image;
+  if (await imageExists(info, image)) {
+    imageBuilt = true;
+    return image;
+  }
+  const r = await new Promise<ExecOut>((resolveP) => {
+    const started = Date.now();
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(info.bin, ['build', '-t', image, '-'], {
+        env: cliEnv(),
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
+      });
+    } catch (e) {
+      resolveP({ ok: false, code: null, stdout: '', stderr: String((e as Error)?.message || e), durationMs: 0, timedOut: false, truncated: false });
+      return;
+    }
+    let out = '';
+    let err = '';
+    child.stdout?.on('data', (b: Buffer) => {
+      if (out.length < 12000) out += b.toString('utf8');
+    });
+    child.stderr?.on('data', (b: Buffer) => {
+      if (err.length < 12000) err += b.toString('utf8');
+    });
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        /* ignore */
+      }
+    }, IMAGE_BUILD_TIMEOUT);
+    let done = false;
+    const finish = (code: number | null, errorMsg?: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolveP({
+        ok: code === 0 && !errorMsg,
+        code: code ?? null,
+        stdout: out,
+        stderr: err || errorMsg || '',
+        durationMs: Date.now() - started,
+        timedOut: false,
+        truncated: false
+      });
+    };
+    child.on('error', (e: Error) => finish(null, e.message));
+    child.on('close', (code: number | null) => finish(code));
+    try {
+      child.stdin?.write(SANDBOX_DOCKERFILE + '\n');
+      child.stdin?.end();
+    } catch {
+      /* ignore */
+    }
+  });
+  if (!r.ok) {
+    const tail = String(r.stderr || r.stdout || 'ошибка docker build')
+      .trim()
+      .split(/\r?\n/)
+      .slice(-3)
+      .join(' ')
+      .slice(0, 300);
+    throw new Error('Не удалось собрать образ песочницы «' + image + '»: ' + tail);
+  }
+  imageBuilt = true;
+  return image;
+}
+
+interface ContainerInspect {
+  exists: boolean;
+  running: boolean;
+  root: string;
+  image: string;
+}
+
+async function inspectContainer(info: RuntimeInfo, name: string): Promise<ContainerInspect> {
+  const fmt = '{{.State.Running}}|{{index .Config.Labels "tor.sandbox.root"}}|{{index .Config.Labels "tor.sandbox.image"}}';
+  const r = await dockerCli(info, ['inspect', '-f', fmt, name], 15000);
+  if (!r.ok) return { exists: false, running: false, root: '', image: '' };
+  const line = r.stdout.trim().split(/\r?\n/)[0] || '';
+  const parts = line.split('|');
+  return { exists: true, running: parts[0] === 'true', root: parts[1] || '', image: parts[2] || '' };
+}
+
+async function removeContainer(info: RuntimeInfo, name: string): Promise<void> {
+  await dockerCli(info, ['rm', '-f', name], 30000);
+  if (containerCache && containerCache.name === name) containerCache = null;
+}
+
+/** Создать или запустить контейнер песочницы с лимитами и примонтированной папкой /work. */
+async function ensureContainer(info: RuntimeInfo, root: string): Promise<{ name: string; image: string }> {
+  const name = containerName(root);
+  const image = await ensureImage(info);
+  const cur = await inspectContainer(info, name);
+  if (cur.exists && (cur.root !== root || cur.image !== image)) {
+    await removeContainer(info, name);
+  } else if (cur.exists) {
+    if (!cur.running) {
+      const st = await dockerCli(info, ['start', name], 60000);
+      if (!st.ok) {
+        throw new Error('Контейнер песочницы не запустился: ' + String(st.stderr || st.stdout || '').trim().slice(0, 300));
+      }
+    }
+    containerCache = { name, root, at: Date.now() };
+    return { name, image };
+  }
+  const args: string[] = [
+    'run',
+    '-d',
+    '--name',
+    name,
+    '--label',
+    'tor.sandbox=1',
+    '--label',
+    'tor.sandbox.root=' + root,
+    '--label',
+    'tor.sandbox.image=' + image,
+    '--hostname',
+    'sandbox',
+    '--init',
+    '--workdir',
+    CONTAINER_WORKDIR,
+    '--volume',
+    (process.platform === 'win32' ? root.replace(/\\/g, '/') : root) + ':' + CONTAINER_WORKDIR,
+    '--memory',
+    containerMemory(),
+    '--memory-swap',
+    containerMemory(),
+    '--cpus',
+    containerCpus(),
+    '--pids-limit',
+    containerPids(),
+    '--cap-drop',
+    'ALL',
+    '--security-opt',
+    'no-new-privileges',
+    '--tmpfs',
+    '/tmp:rw,nosuid,nodev,size=256m',
+    '--network',
+    containerNetwork(),
+    '-e',
+    'HOME=/tmp',
+    '-e',
+    'TMPDIR=/tmp',
+    '-e',
+    'XDG_CACHE_HOME=/tmp/.cache',
+    '-e',
+    'npm_config_cache=/tmp/.npm',
+    '-e',
+    'npm_config_update_notifier=false',
+    '-e',
+    'SANDBOX=1',
+    '-e',
+    'SANDBOX_DIR=' + CONTAINER_WORKDIR,
+    '-e',
+    'LANG=C.UTF-8',
+    '-e',
+    'LC_ALL=C.UTF-8',
+    '-e',
+    'PYTHONIOENCODING=utf-8',
+    '-e',
+    'NO_COLOR=1'
+  ];
+  if (process.platform !== 'win32') {
+    const uid = typeof process.getuid === 'function' ? process.getuid() : 0;
+    const gid = typeof process.getgid === 'function' ? process.getgid() : 0;
+    args.push('--user', uid + ':' + gid);
+  }
+  args.push(image, 'sh', '-c', 'while :; do sleep 3600; done');
+  const r = await dockerCli(info, args, CONTAINER_RUN_TIMEOUT);
+  if (!r.ok) {
+    const tail = String(r.stderr || r.stdout || 'ошибка docker run')
+      .trim()
+      .split(/\r?\n/)
+      .slice(-3)
+      .join(' ')
+      .slice(0, 300);
+    throw new Error('Не удалось запустить контейнер песочницы: ' + tail);
+  }
+  containerCache = { name, root, at: Date.now() };
+  return { name, image };
+}
+
+/** Команда внутри контейнера: /work — папка песочницы, таймаут режет timeout. */
+async function execInContainer(info: RuntimeInfo, container: string, cmd: string, timeoutMs: number): Promise<ExecOut> {
+  const secs = Math.max(1, Math.ceil(timeoutMs / 1000));
+  const args = [
+    'exec',
+    '-w',
+    CONTAINER_WORKDIR,
+    container,
+    'timeout',
+    '-k',
+    '2',
+    secs + 's',
+    'sh',
+    '-lc',
+    cmd
+  ];
+  const r = await spawnCollected(info.bin, args, {
+    timeoutMs: timeoutMs + 8000,
+    env: cliEnv(),
+    detached: process.platform !== 'win32'
+  });
+  if (r.code === 124) r.timedOut = true;
+  if (r.code === 125 || r.code === 126) return { ...r, ok: false };
+  return r;
+}
+
 /* ---------------- версии сред ---------------- */
 
 let runtimeCache: { node: string; python: string } | null = null;
+let runtimeCacheKey = '';
 
 function versionOf(bin: string, args: string[]): Promise<string> {
   return new Promise((res) => {
@@ -363,8 +755,9 @@ function versionOf(bin: string, args: string[]): Promise<string> {
   });
 }
 
+/** Версии сред в папке на сервере (только для отката без контейнера). */
 async function runtimes(): Promise<{ node: string; python: string }> {
-  if (runtimeCache) return runtimeCache;
+  if (runtimeCache && runtimeCacheKey === 'host') return runtimeCache;
   let python = '';
   for (const bin of process.platform === 'win32' ? ['python', 'py', 'python3'] : ['python3', 'python']) {
     const v = await versionOf(bin, ['--version']);
@@ -374,7 +767,23 @@ async function runtimes(): Promise<{ node: string; python: string }> {
     }
   }
   runtimeCache = { node: process.version, python };
+  runtimeCacheKey = 'host';
   return runtimeCache;
+}
+
+async function containerRuntimes(info: RuntimeInfo, name: string): Promise<{ node: string; python: string }> {
+  const key = 'container|' + name + '|' + info.bin;
+  if (runtimeCache && runtimeCacheKey === key) return runtimeCache;
+  const n = await spawnCollected(info.bin, ['exec', name, 'node', '--version'], { timeoutMs: 4000 });
+  const p = await spawnCollected(info.bin, ['exec', name, 'python3', '--version'], { timeoutMs: 4000 });
+  const pick = (r: ExecOut): string => {
+    if (!r.ok && !r.stdout) return r.stderr ? '' : '';
+    return String(r.stdout || r.stderr || '').trim().split(/\r?\n/)[0].slice(0, 60);
+  };
+  const out = { node: n.ok ? pick(n) : '', python: p.ok ? pick(p) : '' };
+  runtimeCache = out;
+  runtimeCacheKey = key;
+  return out;
 }
 
 /* ---------------- статус ---------------- */
@@ -382,16 +791,54 @@ async function runtimes(): Promise<{ node: string; python: string }> {
 export async function sandboxStatus(): Promise<Record<string, unknown>> {
   const root = sandboxRoot();
   const stats = walkStats(root);
-  const rt = await runtimes();
+  const limits = { files: MAX_FILES, bytes: MAX_BYTES, fileBytes: MAX_FILE, timeoutMs: TIMEOUT_MAX };
+  const det = await detectContainerRuntime();
+  if (!det.info) {
+    const rt = await runtimes();
+    return {
+      ok: true,
+      name: 'main',
+      mode: 'folder',
+      path: root,
+      files: stats.files,
+      dirs: stats.dirs,
+      bytes: stats.bytes,
+      limits,
+      runtimes: { node: rt.node, python: rt.python },
+      runtime: { available: false, kind: null, version: '', reason: det.reason },
+      container: null
+    };
+  }
+  const info = det.info;
+  const name = containerName(root);
+  const image = containerImage();
+  const cur = await inspectContainer(info, name);
+  const hasImage = usesBuiltImage() ? await imageExists(info, image) : true;
+  const rt = cur.running ? await containerRuntimes(info, name) : { node: '', python: '' };
   return {
     ok: true,
     name: 'main',
+    mode: 'container',
     path: root,
     files: stats.files,
     dirs: stats.dirs,
     bytes: stats.bytes,
-    limits: { files: MAX_FILES, bytes: MAX_BYTES, fileBytes: MAX_FILE, timeoutMs: TIMEOUT_MAX },
-    runtimes: { node: rt.node, python: rt.python }
+    limits,
+    runtimes: { node: rt.node, python: rt.python },
+    runtime: { available: true, kind: info.kind, version: info.version, reason: '' },
+    container: {
+      name,
+      image,
+      exists: cur.exists,
+      running: cur.running,
+      imageReady: hasImage,
+      ready: cur.exists && cur.running && hasImage,
+      network: containerNetwork(),
+      memory: containerMemory(),
+      cpus: containerCpus(),
+      pids: containerPids(),
+      workdir: CONTAINER_WORKDIR
+    }
   };
 }
 
@@ -410,6 +857,8 @@ export function normalizeSandboxAction(a: string): string {
     mv: 'move', rename: 'move',
     grep: 'search', find: 'search', find_text: 'search',
     clear: 'reset', wipe: 'reset', clean: 'reset', cleanup: 'reset',
+    build: 'prepare', init: 'prepare', start: 'prepare', setup: 'prepare',
+    recreate: 'recreate', rebuild: 'recreate',
     sh: 'exec', shell: 'exec', cmd: 'exec', run: 'exec', command: 'exec', bash: 'exec', terminal: 'exec', exec_command: 'exec'
   };
   return map[s] ?? s;
@@ -658,20 +1107,91 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
       return { ok: true, query: q, matches, scanned, truncated };
     }
 
-    if (action === 'reset') {
+    if (action === 'prepare' || action === 'recreate') {
+      const det = await detectContainerRuntime(true);
+      if (!det.info) {
+        return { ok: false, mode: 'folder', error: 'Контейнер недоступен: ' + det.reason + '. Песочница работает в режиме папки.' };
+      }
       const root = sandboxRoot();
+      if (action === 'recreate') await removeContainer(det.info, containerName(root));
+      try {
+        const c = await ensureContainer(det.info, root);
+        const rt = await containerRuntimes(det.info, c.name);
+        return {
+          ok: true,
+          mode: 'container',
+          runtime: det.info.kind,
+          version: det.info.version,
+          container: c.name,
+          image: c.image,
+          runtimes: rt,
+          message:
+            action === 'recreate'
+              ? 'Контейнер песочницы пересоздан: ' + c.name + ' (' + det.info.kind + ' ' + det.info.version + ')'
+              : 'Контейнер песочницы готов: ' + c.name + ' (' + det.info.kind + ' ' + det.info.version + ')'
+        };
+      } catch (e) {
+        return { ok: false, mode: 'container', error: String((e as Error)?.message || e).slice(0, 500) };
+      }
+    }
+
+    if (action === 'reset') {
+      const det = await detectContainerRuntime();
+      const root = sandboxRoot();
+      if (det.info) {
+        try {
+          await removeContainer(det.info, containerName(root));
+        } catch {
+          /* контейнер мог не существовать */
+        }
+      }
       const before = walkStats(root);
       rmSync(root, { recursive: true, force: true });
       mkdirSync(root, { recursive: true });
-      return { ok: true, removedFiles: before.files, removedBytes: before.bytes };
+      return { ok: true, removedFiles: before.files, removedBytes: before.bytes, mode: det.info ? 'container' : 'folder' };
     }
 
     if (action === 'exec') {
       const cmd = String(input.cmd ?? input.command ?? '').trim();
-      const guard = checkSandboxCommand(cmd);
-      if (guard) return { ok: false, error: guard };
+      if (!cmd) return { ok: false, error: 'Пустая команда: передай cmd' };
+      if (cmd.length > CMD_LIMIT) {
+        return {
+          ok: false,
+          error: 'Слишком длинная команда (до ' + CMD_LIMIT + ' знаков) — длинный код или скрипт запиши файлом (write) и запусти его'
+        };
+      }
       const timeoutMs = Math.max(500, Math.min(TIMEOUT_MAX, Math.round(Number(input.timeoutMs) || TIMEOUT_DEFAULT)));
       const root = sandboxRoot();
+      const det = await detectContainerRuntime();
+      if (det.info) {
+        let c: { name: string; image: string };
+        try {
+          c = await ensureContainer(det.info, root);
+        } catch (e) {
+          return { ok: false, error: String((e as Error)?.message || e).slice(0, 500) };
+        }
+        const r = await execInContainer(det.info, c.name, cmd, timeoutMs);
+        if (!r.ok && r.code === null && !r.timedOut && r.stderr && !r.stdout) {
+          return { ok: false, error: 'Команда не запустилась в контейнере: ' + r.stderr.slice(0, 300) };
+        }
+        return {
+          ok: true,
+          mode: 'container',
+          runtime: det.info.kind,
+          version: det.info.version,
+          container: c.name,
+          cmd,
+          code: r.code,
+          stdout: r.stdout,
+          stderr: r.stderr,
+          durationMs: r.durationMs,
+          timedOut: r.timedOut,
+          truncated: r.truncated,
+          cwd: CONTAINER_WORKDIR
+        };
+      }
+      const guard = checkSandboxCommand(cmd);
+      if (guard) return { ok: false, error: guard };
       mkdirSync(join(root, '.tmp'), { recursive: true });
       mkdirSync(join(root, '.home'), { recursive: true });
       if (process.platform === 'win32') {
@@ -684,6 +1204,8 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
       }
       return {
         ok: true,
+        mode: 'folder',
+        reason: det.reason,
         cmd,
         code: r.code,
         stdout: r.stdout,
@@ -700,7 +1222,7 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
       error:
         'Неизвестное действие песочницы: ' +
         action +
-        ' (можно: status, list, read, write, append, mkdir, delete, move, search, exec, reset)'
+        ' (можно: status, prepare, recreate, list, read, write, append, mkdir, delete, move, search, exec, reset)'
     };
   } catch (e) {
     return { ok: false, error: fmtErr(e) };

@@ -892,6 +892,26 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     }
   }
 
+  async function sbPrepare(recreate = false) {
+    if (sbBusy) return;
+    setSbBusy(true);
+    setSbNote(null);
+    try {
+      // Сборка образа и запуск контейнера могут занять несколько минут в первый раз.
+      const r = await sandboxRun(recreate ? 'recreate' : 'prepare', {}, 620000);
+      if (r.ok) {
+        setSbNote({ ok: true, text: String(r.message || 'Контейнер песочницы готов') });
+        await loadSandbox();
+      } else {
+        setSbNote({ ok: false, text: String(r.error ?? 'не удалось подготовить контейнер') });
+      }
+    } catch (err) {
+      setSbNote({ ok: false, text: (err as Error)?.message ?? 'не удалось подготовить контейнер' });
+    } finally {
+      setSbBusy(false);
+    }
+  }
+
   async function sbDoReset() {
     if (sbBusy) return;
     setSbBusy(true);
@@ -1245,7 +1265,11 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
           ? 'проверяем…'
           : sb.state === 'off'
             ? 'нужен сервер Project Tor'
-            : 'изолированная папка · ' + (Number(sb.st?.files) || 0) + ' файлов · ' + sbHuman(Number(sb.st?.bytes) || 0),
+            : (sb.st?.mode === 'container' ? 'контейнер ' + String(sb.st?.runtime?.kind || '') : 'папка без контейнера') +
+              ' · ' +
+              (Number(sb.st?.files) || 0) +
+              ' файлов · ' +
+              sbHuman(Number(sb.st?.bytes) || 0),
       tone: 'st-i6'
     },
     {
@@ -2788,9 +2812,19 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 <section className="st-card" data-sandbox="status">
                   <div className="gh-login">Песочница агента</div>
                   <p className="st-note" style={{ marginTop: 8 }}>
-                    Изолированная рабочая папка на твоём сервере: агент сам вызывает её, когда нужно написать код, посчитать
-                    или прогнать скрипт. Файлы и команды работают только внутри этой папки, окружение без токенов и ключей,
-                    вывод и время ограничены.
+                    {sb.st?.mode === 'container'
+                      ? 'Настоящий контейнер: отдельная файловая система, лимиты памяти, CPU и процессов, нет доступа к файлам компьютера и токенам. Папка песочницы смонтирована в /work — файлы видны и в списке ниже, и командам.'
+                      : 'Контейнер сейчас недоступен, поэтому песочница работает как обычная папка на сервере с проверками путей и команд. Установи и запусти Docker Desktop (или Podman), чтобы включить настоящий контейнер.'}
+                  </p>
+                  <p className="st-note" style={{ marginTop: 8 }} data-sandbox="mode">
+                    {sb.st?.mode === 'container' && sb.st.container
+                      ? 'Режим: контейнер ' + String(sb.st.runtime?.kind || 'docker') + (sb.st.runtime?.version ? ' ' + sb.st.runtime.version : '') +
+                        ' · образ ' + sb.st.container.image +
+                        ' · сеть ' + sb.st.container.network +
+                        ' · ' + sb.st.container.memory + ' / ' + sb.st.container.cpus + ' CPU / ' + sb.st.container.pids + ' процессов' +
+                        (sb.st.container.ready ? ' · запущен' : sb.st.container.running ? ' · запущен' : ' · ещё не запущен') +
+                        (sb.st.container.imageReady ? '' : ' · образ не собран')
+                      : 'Режим: папка (без контейнера)' + (sb.st?.runtime?.reason ? ' · ' + sb.st.runtime.reason : '')}
                   </p>
                   <p className="st-note" style={{ marginTop: 8 }} data-sandbox="stats">
                     Файлов: {Number(sb.st?.files) || 0} · папок: {Number(sb.st?.dirs) || 0} · занято: {sbHuman(Number(sb.st?.bytes) || 0)}
@@ -2799,12 +2833,23 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                     {sb.st?.runtimes?.python ? ' · python ' + sb.st.runtimes.python : ''}
                   </p>
                   <p className="st-note" style={{ marginTop: 6 }} data-sandbox="path">
-                    Папка: {sb.st?.path || 'sandbox'}
+                    Папка: {sb.st?.path || 'sandbox'}{sb.st?.mode === 'container' && sb.st.container ? ' (в контейнере: ' + sb.st.container.workdir + ')' : ''}
                   </p>
-                  <div className="st-row" style={{ marginTop: 10 }}>
+                  <div className="st-row" style={{ marginTop: 10, flexWrap: 'wrap' }}>
                     <button className="st-btn ghost" data-sandbox="refresh" onClick={() => void loadSandbox()}>
                       Обновить
                     </button>
+                    {sb.st?.mode === 'container' && sb.st.container ? (
+                      sb.st.container.ready ? (
+                        <button className="st-btn ghost" data-sandbox="recreate" disabled={sbBusy} onClick={() => void sbPrepare(true)}>
+                          {sbBusy ? 'Готовим…' : 'Пересоздать контейнер'}
+                        </button>
+                      ) : (
+                        <button className="st-btn" data-sandbox="prepare" disabled={sbBusy} onClick={() => void sbPrepare(false)}>
+                          {sbBusy ? 'Готовим…' : 'Запустить контейнер'}
+                        </button>
+                      )
+                    ) : null}
                     {sbConfirm ? (
                       <>
                         <button className="st-btn" data-sandbox="reset-confirm" disabled={sbBusy} onClick={() => void sbDoReset()}>
@@ -2876,8 +2921,9 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 <section className="st-card" data-sandbox="run">
                   <div className="gh-login">Команда в песочнице</div>
                   <p className="st-note" style={{ marginTop: 8 }}>
-                    Например: <code>node -e "console.log(2+2)"</code> или <code>ls -la</code>. Команда выполняется в папке
-                    песочницы, начиная с неё, с таймаутом 30 секунд.
+                    Например: <code>node -e "console.log(2+2)"</code> или <code>ls -la</code>. Команда выполняется{' '}
+                    {sb.st?.mode === 'container' ? 'в контейнере в папке /work' : 'в папке песочницы'}, с таймаутом 30 секунд.
+                    {sb.st?.mode === 'container' ? ' Первая команда может подождать сборку образа и запуск контейнера.' : ''}
                   </p>
                   <div className="st-row" style={{ marginTop: 8 }}>
                     <input

@@ -11,13 +11,13 @@ import { mapNoteCommand, mapNoteTouches, type MapTouch } from './projectMap';
 export const SANDBOX_TOOL_SCHEMA: ToolSchema = {
   name: 'sandbox',
   description:
-    'Изолированная песочница агента на сервере: отдельная папка (не проект — проект в dev), команды только внутри неё, окружение без секретов. ' +
-    'action: status, list (path), read (path), write (path, content, append), mkdir, delete (recursive), move (path, to), ' +
-    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset. exec идёт в корне песочницы: длинный вывод — выжимка + файл в .panel/logs, /dev/null и 2>&1 можно. Пример: exec node script.js.',
+    'Песочница агента: настоящий контейнер Docker/Podman (отдельная ФС, лимиты памяти/CPU/процессов, без доступа к файлам ПК и без токенов; папка песочницы смонтирована в /work). Если Docker/Podman недоступен — папка на сервере с проверками путей. Это не проект (проект в dev). ' +
+    'action: status (режим, контейнер, лимиты), prepare (собрать образ и запустить контейнер), recreate (пересоздать контейнер), list (path), read (path), write (path, content, append), mkdir, delete (recursive), move (path, to), ' +
+    'search (query, path, regex), exec (cmd, timeoutMs до 120000), reset (очистить папку и удалить контейнер). В контейнере команды идут в /work, файлы видны и действиям list/read/write; длинный вывод — выжимка + файл в .panel/logs, /dev/null и 2>&1 можно. Пример: exec node script.js.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | list | read | write | append | mkdir | delete | move | search | exec | reset' },
+      action: { type: 'string', description: 'status | prepare | recreate | list | read | write | append | mkdir | delete | move | search | exec | reset' },
       path: { type: 'string', description: 'Путь внутри песочницы (относительный, например src/app.js)' },
       to: { type: 'string', description: 'Новый путь для move' },
       content: { type: 'string', description: 'Содержимое файла для write/append' },
@@ -38,7 +38,7 @@ export interface SandboxOut {
 }
 
 const MAX_OUT = 7000;
-const ACTIONS = 'status, list, read, write, append, mkdir, delete, move, search, exec, reset';
+const ACTIONS = 'status, prepare, recreate, list, read, write, append, mkdir, delete, move, search, exec, reset';
 
 function cap(s: string): string {
   return s.length > MAX_OUT ? s.slice(0, MAX_OUT) + '\n… (обрезано)' : s;
@@ -67,13 +67,24 @@ function fmtStatus(st: SandboxStatus): string {
   const tools: string[] = [];
   if (rt.node) tools.push('node ' + rt.node);
   if (rt.python) tools.push('python ' + rt.python);
+  const c = st.container;
+  const modeLine =
+    st.mode === 'container' && c
+      ? 'Режим: контейнер ' +
+        String(st.runtime?.kind || 'docker') +
+        (st.runtime?.version ? ' ' + st.runtime.version : '') +
+        ' (образ ' + c.image + ', ' + c.name + '). Папка песочницы смонтирована в ' + c.workdir + ', лимиты ' + c.memory + ' / ' + c.cpus + ' CPU / ' + c.pids + ' процессов, сеть ' + c.network + ', без токенов и файлов ПК. ' +
+        (c.ready ? 'Контейнер запущен. ' : 'Контейнер ещё не запущен — запустится при первой команде или действием prepare. ') +
+        (c.imageReady ? '' : 'Образ ещё не собран — prepare соберёт его. ')
+      : 'Режим: папка на сервере (контейнер недоступен: ' + String(st.runtime?.reason || 'нет Docker/Podman') + '). ';
   return (
-    'Песочница готова: изолированная папка на сервере' + (st.path ? ' (' + String(st.path) + ')' : '') + '. ' +
-    'Это отдельная папка, не проект и не домашняя папка компьютера. ' +
+    modeLine +
+    'Песочница' + (st.path ? ' (' + String(st.path) + ')' : '') + '. ' +
+    'Это не проект и не домашняя папка компьютера. ' +
     'Файлов: ' + (Number(st.files) || 0) + ', папок: ' + (Number(st.dirs) || 0) + ', занято: ' + humanBytes(Number(st.bytes) || 0) +
     (st.limits ? ' из ' + humanBytes(Number(st.limits.bytes) || 0) : '') + '.' +
     (tools.length ? ' Доступно: ' + tools.join(', ') + '.' : '') +
-    ' Действия: ' + ACTIONS + '; команды и файлы только внутри папки, окружение без секретов.'
+    ' Действия: ' + ACTIONS + '; окружение без секретов.'
   );
 }
 
@@ -104,7 +115,7 @@ function fmtSearch(r: Record<string, unknown>): string {
 async function fmtExecDigest(r: Record<string, unknown>): Promise<string> {
   const code = r.code === null || r.code === undefined ? 0 : Number(r.code);
   const head =
-    'Команда: ' + tr(r.cmd ?? '', 200) + '\n' +
+    'Команда' + (r.mode === 'container' ? ' (контейнер)' : '') + ': ' + tr(r.cmd ?? '', 200) + '\n' +
     (r.timedOut ? 'Прервана по таймауту' : 'Код выхода: ' + code) +
     (r.durationMs !== undefined ? ' · ' + (Number(r.durationMs) / 1000).toFixed(1) + ' с' : '');
   const parts = [head];
@@ -142,6 +153,9 @@ function fmtResult(action: string, r: Record<string, unknown>): SandboxOut {
     return { summary: 'Песочница: ' + tr(err || 'действие не выполнено', 400) };
   }
   if (action === 'status') return { summary: fmtStatus(r as unknown as SandboxStatus) };
+  if ((action === 'prepare' || action === 'recreate') && r.mode === 'container') {
+    return { summary: tr(r.message || 'Контейнер песочницы готов: ' + String(r.container ?? ''), 400) };
+  }
   if (action === 'list') return { summary: fmtList(r) };
   if (action === 'read') {
     const text = String(r.text ?? '');
@@ -253,7 +267,12 @@ export async function runSandboxAction(input: Record<string, unknown>): Promise<
     if (input.limit !== undefined) params.limit = Number(input.limit);
     if (input.timeoutMs !== undefined) params.timeoutMs = Number(input.timeoutMs);
     const action = raw === 'sh' || raw === 'shell' || raw === 'run' || raw === 'bash' || raw === 'cmd' ? 'exec' : raw;
-    const step = action === 'exec' ? Math.min(120000, Math.max(1000, Number(params.timeoutMs) || 30000)) + 15000 : 45000;
+    const step =
+      action === 'exec'
+        ? Math.min(120000, Math.max(1000, Number(params.timeoutMs) || 30000)) + 600000
+        : action === 'prepare' || action === 'recreate'
+          ? 620000
+          : 45000;
     const r = await sandboxRun(action, params, step);
     await noteSandbox(action, params, r);
     if (r.ok && action === 'exec') return { summary: await fmtExecDigest(r) };
