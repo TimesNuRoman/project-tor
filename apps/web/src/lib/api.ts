@@ -216,6 +216,48 @@ function readOpenAiUsage(json: unknown, cur: StreamUsage): StreamUsage {
     cacheWriteTokens: cache.write || cur.cacheWriteTokens
   };
 }
+/** Ошибка MiniMax приходит с HTTP 200: и SSE-чанком, и обычным JSON без data:. */
+function minimaxApiError(json: unknown): string | null {
+  if (!json || typeof json !== 'object') return null;
+  const obj = json as {
+    base_resp?: { status_code?: number; status_msg?: string };
+    error?: string | { message?: string; type?: string };
+  };
+  const code = Number(obj.base_resp?.status_code ?? 0);
+  if (code) {
+    const msg = String(obj.base_resp?.status_msg ?? '');
+    if (code === 1008) return 'На ключе MiniMax нет баланса — пополни M Plan или выбери бесплатную модель';
+    if (code === 1004 || code === 2049 || /login fail|api.?key|invalid|unauthor/i.test(msg)) {
+      return 'Ключ MiniMax не подошёл (' + (msg || 'ошибка ' + code) + ') — проверь ключ в настройках';
+    }
+    return 'MiniMax: ' + (msg || 'ошибка ' + code);
+  }
+  if (obj.error) {
+    const e = obj.error;
+    const msg = typeof e === 'string' ? e : String(e.message ?? JSON.stringify(e));
+    const type = typeof e === 'object' && e ? String(e.type ?? '') : '';
+    if (/auth|unauthor|invalid.?key/i.test(type) || /login fail|api.?key|invalid/i.test(msg)) {
+      return 'Ключ MiniMax не подошёл — проверь ключ в настройках' + (msg ? ' (' + msg + ')' : '');
+    }
+    return 'MiniMax: ' + msg;
+  }
+  return null;
+}
+
+/** Проверяет «обычное» (не SSE) тело ответа MiniMax: там тоже может лежать ошибка. */
+function throwMiniMaxBodyError(raw: string): void {
+  const text = raw.trim();
+  if (!text.startsWith('{')) return;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return;
+  }
+  const msg = minimaxApiError(parsed);
+  if (msg) throw new Error(msg);
+}
+
 /** Записывает израсходованные токены в общую статистику (ошибки учёта не влияют на чат). */
 function noteUsage(
   provider: string,
@@ -313,6 +355,7 @@ export const api = {
   let shownThink = '';
   let usage: StreamUsage = EMPTY_USAGE;
   const byIndex = new Map<number, { id: string; name: string; json: string }>();
+  let rawBody = '';
   for (;;) {
     const { done, value } = await readChunk(reader, signal);
     if (done) break;
@@ -320,48 +363,57 @@ export const api = {
     const parts = buffer.split('\n\n');
     buffer = parts.pop() ?? '';
     for (const part of parts) {
+      if (!part.split('\n').some((l) => l.startsWith('data:'))) {
+        // MiniMax присылает ошибку HTTP 200 обычным JSON без SSE — не теряем её.
+        rawBody += part + '\n';
+        continue;
+      }
       for (const line of part.split('\n')) {
         if (!line.startsWith('data:')) continue;
         const payload = line.slice(5).trim();
         if (!payload || payload === '[DONE]') continue;
+        let json: any;
         try {
-          const json = JSON.parse(payload);
-          usage = readOpenAiUsage(json, usage);
-          const delta = json?.choices?.[0]?.delta;
-          if (typeof delta?.content === 'string' && delta.content) {
-            text += delta.content;
-            // Сырые вызовы DSML в чат не показываем — только видимый текст.
-            const vis = visibleStreamText(text);
-            if (vis.length > shownText.length && vis.startsWith(shownText)) {
-              onDelta?.(vis.slice(shownText.length));
-              shownText = vis;
-            }
-          }
-          if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
-            thinking += delta.reasoning_content;
-            const vis = visibleStreamText(thinking);
-            if (vis.length > shownThink.length && vis.startsWith(shownThink)) {
-              onReasoning?.(vis.slice(shownThink.length));
-              shownThink = vis;
-            }
-          }
-          const calls = delta?.tool_calls;
-          if (Array.isArray(calls)) {
-            for (const c of calls) {
-              const idx = c.index ?? 0;
-              const cur = byIndex.get(idx) ?? { id: '', name: '', json: '' };
-              if (c.id) cur.id = c.id;
-              if (c.function?.name) cur.name = c.function.name;
-              if (typeof c.function?.arguments === 'string') cur.json += c.function.arguments;
-              byIndex.set(idx, cur);
-            }
-          }
+          json = JSON.parse(payload);
         } catch {
-          /* служебный чанк */
+          continue; // служебный чанк
+        }
+        const apiErr = minimaxApiError(json);
+        if (apiErr) throw new Error(apiErr);
+        usage = readOpenAiUsage(json, usage);
+        const delta = json?.choices?.[0]?.delta;
+        if (typeof delta?.content === 'string' && delta.content) {
+          text += delta.content;
+          // Сырые вызовы DSML в чат не показываем — только видимый текст.
+          const vis = visibleStreamText(text);
+          if (vis.length > shownText.length && vis.startsWith(shownText)) {
+            onDelta?.(vis.slice(shownText.length));
+            shownText = vis;
+          }
+        }
+        if (typeof delta?.reasoning_content === 'string' && delta.reasoning_content) {
+          thinking += delta.reasoning_content;
+          const vis = visibleStreamText(thinking);
+          if (vis.length > shownThink.length && vis.startsWith(shownThink)) {
+            onReasoning?.(vis.slice(shownThink.length));
+            shownThink = vis;
+          }
+        }
+        const calls = delta?.tool_calls;
+        if (Array.isArray(calls)) {
+          for (const c of calls) {
+            const idx = c.index ?? 0;
+            const cur = byIndex.get(idx) ?? { id: '', name: '', json: '' };
+            if (c.id) cur.id = c.id;
+            if (c.function?.name) cur.name = c.function.name;
+            if (typeof c.function?.arguments === 'string') cur.json += c.function.arguments;
+            byIndex.set(idx, cur);
+          }
         }
       }
     }
   }
+  throwMiniMaxBodyError(rawBody || buffer);
   const toolCalls = Array.from(byIndex.values()).map((c) => {
     let input: Record<string, unknown> = {};
     try {
@@ -950,6 +1002,8 @@ export const api = {
     let usage: StreamUsage = EMPTY_USAGE;
     const content: AnthropicBlock[] = [];
     const pending = new Map<number, { id: string; name: string; json: string }>();
+    let rawBody = '';
+    let streamError = '';
 
     for (;;) {
       const { done, value } = await readChunk(reader, opts?.signal);
@@ -958,6 +1012,11 @@ export const api = {
       const parts = buffer.split('\n\n');
       buffer = parts.pop() ?? '';
       for (const part of parts) {
+        if (!part.split('\n').some((l) => l.startsWith('data:'))) {
+          // MiniMax (Anthropic-эндпоинт) тоже умеет вернуть ошибку HTTP 200 обычным JSON.
+          rawBody += part + '\n';
+          continue;
+        }
         for (const line of part.split('\n')) {
           if (!line.startsWith('data:')) continue;
           const payload = line.slice(5).trim();
@@ -981,10 +1040,16 @@ export const api = {
               cache_read_input_tokens?: number;
               cache_creation_input_tokens?: number;
             };
+            error?: string | { message?: string; type?: string };
           };
           try {
             ev = JSON.parse(payload);
           } catch {
+            continue;
+          }
+          if (ev.type === 'error' && ev.error) {
+            streamError =
+              typeof ev.error === 'string' ? ev.error : String(ev.error.message ?? 'ошибка модели');
             continue;
           }
           if (ev.type === 'message_start' && ev.message?.usage) {
@@ -1058,6 +1123,8 @@ export const api = {
       }
     }
 
+    throwMiniMaxBodyError(rawBody || buffer);
+    if (streamError) throw new Error(streamError);
     // Хвост видимого текста после последнего чанка (например, разом закрылся DSML-блок).
     const finalVis = visibleStreamText(text);
     if (finalVis.length > shownText.length && finalVis.startsWith(shownText)) {
@@ -1327,6 +1394,7 @@ export const api = {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
+    let rawBody = '';
     let full = '';
     let thinking = '';
     let usage: StreamUsage = EMPTY_USAGE;
@@ -1337,29 +1405,38 @@ export const api = {
       const parts = buffer.split('\n\n');
       buffer = parts.pop() ?? '';
       for (const part of parts) {
+        if (!part.split('\n').some((l) => l.startsWith('data:'))) {
+          // Ошибка MiniMax при HTTP 200 обычным JSON без SSE.
+          rawBody += part + '\n';
+          continue;
+        }
         for (const line of part.split('\n')) {
           if (!line.startsWith('data:')) continue;
           const payload = line.slice(5).trim();
           if (!payload || payload === '[DONE]') continue;
+          let json: any;
           try {
-            const json = JSON.parse(payload);
-            usage = readOpenAiUsage(json, usage);
-            const delta = json?.choices?.[0]?.delta?.content ?? '';
-            if (typeof delta === 'string' && delta) {
-              full += delta;
-              onDelta(delta);
-            }
-            const think = json?.choices?.[0]?.delta?.reasoning_content ?? '';
-            if (typeof think === 'string' && think) {
-              thinking += think;
-              onReasoning(think);
-            }
+            json = JSON.parse(payload);
           } catch {
-            /* служебный чанк */
+            continue; // служебный чанк
+          }
+          const apiErr = minimaxApiError(json);
+          if (apiErr) throw new Error(apiErr);
+          usage = readOpenAiUsage(json, usage);
+          const delta = json?.choices?.[0]?.delta?.content ?? '';
+          if (typeof delta === 'string' && delta) {
+            full += delta;
+            onDelta(delta);
+          }
+          const think = json?.choices?.[0]?.delta?.reasoning_content ?? '';
+          if (typeof think === 'string' && think) {
+            thinking += think;
+            onReasoning(think);
           }
         }
       }
     }
+    throwMiniMaxBodyError(rawBody || buffer);
     noteUsage('minimax', model, opts?.agent, usage, messages, undefined, full + thinking, '', Date.now() - t0);
     return full;
   },
