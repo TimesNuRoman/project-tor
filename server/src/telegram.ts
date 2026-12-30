@@ -14,7 +14,7 @@
  * Вход: api_id и api_hash с my.telegram.org → номер → код из Telegram → облачный
  * пароль (если включён). Код и пароль в модель и в журнал не попадают.
  */
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, chmodSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { speakLocal } from './tts.js';
 import { encodeOggOpusFromWav } from './voiceOgg.js';
@@ -147,6 +147,8 @@ export interface TgBackend {
   searchMessages(opts: { chat?: string; query: string; limit: number }): Promise<{ chat?: TgDialog; messages: TgMessage[] }>;
   sendMessage(opts: { chat: string; text: string; replyTo?: number }): Promise<{ chat: TgDialog; message: TgMessage }>;
   sendVoice(opts: { chat: string; ogg: Buffer; durationSec?: number; replyTo?: number }): Promise<{ chat: TgDialog; message: TgMessage }>;
+  /** Отправить фото или файл с компьютера как вложение (photo/document). */
+  sendMedia(opts: { chat: string; path: string; kind?: 'photo' | 'document' | 'auto'; caption?: string; replyTo?: number }): Promise<{ chat: TgDialog; message: TgMessage; kind: string }>;
   forwardMessages(opts: { from: string; to: string; ids: number[] }): Promise<{ chat: TgDialog; ids: number[] }>;
   deleteMessages(ref: string, ids: number[]): Promise<{ chat: TgDialog; deleted: number }>;
   markRead(ref: string, maxId?: number): Promise<{ chat: TgDialog }>;
@@ -1158,6 +1160,9 @@ export function normalizeTelegramAction(a: string): string {
     messages: 'read', read_messages: 'read', get_messages: 'read', history: 'read', read_chat: 'read',
     find: 'search', search_messages: 'search', find_messages: 'search', поиск: 'search',
     send_message: 'send', write: 'send', message: 'send', write_message: 'send', reply: 'send', напиши: 'send',
+    send_photo: 'send_photo', photo: 'send_photo', sendpicture: 'send_photo', photo_message: 'send_photo', send_picture: 'send_photo', отправь_фото: 'send_photo', фото: 'send_photo',
+    send_file: 'send_file', send_document: 'send_file', document: 'send_file', send_doc: 'send_file', file_message: 'send_file', отправь_файл: 'send_file',
+    send_media: 'send_media', media_message: 'send_media', attach: 'send_media',
     send_voice: 'send_voice', voice: 'send_voice', voice_message: 'send_voice', send_voice_message: 'send_voice', голосовое: 'send_voice', озвучь: 'send_voice',
     forward: 'forward', forward_messages: 'forward', переслать: 'forward',
     delete: 'delete', delete_messages: 'delete', remove: 'delete', удалить: 'delete',
@@ -1256,7 +1261,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
   }
   if (action === 'test') return await testTelegram(requestedAccount(input));
   if (!action) {
-    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | send_voice | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' };
+    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | send_voice | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' };
   }
   // Действия с ботами (кроме создания через @BotFather) не требуют аккаунта Telegram.
   if (action !== 'bot_create') {
@@ -1373,6 +1378,29 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const replyTo = Number(input.replyTo ?? input.reply_to ?? 0) || undefined;
       const r = await be.sendMessage({ chat, text, replyTo });
       return { ok: true, account: tag, chat: r.chat, message: r.message };
+    }
+    if (action === 'send_photo' || action === 'send_file' || action === 'send_media') {
+      const chat = String(input.chat ?? input.to ?? '').trim();
+      if (!chat) return { ok: false, error: 'Укажи чат: chat — имя, @username, id или ссылка t.me/…' };
+      const fileRaw = String(input.path ?? input.file ?? input.photo ?? input.media ?? '').trim();
+      if (!fileRaw) return { ok: false, error: 'Укажи путь к файлу на компьютере: path' };
+      const filePath = resolve(fileRaw);
+      if (!existsSync(filePath)) return { ok: false, error: 'Файл не найден: ' + filePath };
+      let size = 0;
+      try {
+        const st = statSync(filePath);
+        if (!st.isFile()) return { ok: false, error: 'Это не файл: ' + filePath };
+        size = st.size;
+      } catch {
+        return { ok: false, error: 'Не удалось прочитать файл: ' + filePath };
+      }
+      if (!size) return { ok: false, error: 'Файл пустой: ' + filePath };
+      if (size > 100 * 1024 * 1024) return { ok: false, error: 'Файл больше 100 МБ — Telegram-аккаунт не отправит его одним вложением' };
+      const caption = String(input.caption ?? input.text ?? '').trim().slice(0, 1024);
+      const replyTo = Number(input.replyTo ?? input.reply_to ?? 0) || undefined;
+      const kind = action === 'send_photo' ? 'photo' : action === 'send_file' ? 'document' : 'auto';
+      const r = await be.sendMedia({ chat, path: filePath, kind, ...(caption ? { caption } : {}), ...(replyTo ? { replyTo } : {}) });
+      return { ok: true, account: tag, chat: r.chat, message: r.message, kind: r.kind, size };
     }
     if (action === 'send_voice') {
       const chat = String(input.chat ?? input.to ?? '').trim();

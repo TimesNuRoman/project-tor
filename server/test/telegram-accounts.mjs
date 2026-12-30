@@ -4,7 +4,7 @@
  *
  * Запуск: cd server && npm run test:telegram
  */
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -13,6 +13,14 @@ process.env.PANEL_TELEGRAM_FAKE = '1';
 process.env.PANEL_DATA_DIR = dir;
 
 const tg = await import(new URL('../src/telegram.ts', import.meta.url).href);
+
+function existsSyncSafe(p) {
+  try {
+    return !!p && readFileSync(p).length > 0;
+  } catch {
+    return false;
+  }
+}
 
 const API_ID = 12345;
 const API_HASH = '0123456789abcdef0123456789abcdef';
@@ -179,6 +187,22 @@ ok('autoReply выключается', st.autoReply === false, st);
 // смена курса после перезапуска сервера (курсор больше текущего)
 poll = await tg.pollTelegramInbox(999999, 0);
 ok('после перезапуска (курсор больше текущего) отдаёт то, что есть', poll.ok && poll.events.length > 0, poll);
+
+// 9b. Отправка фото и файлов вложениями (вместо computer use)
+const imgPath = join(dir, 'photo_test.jpg');
+writeFileSync(imgPath, Buffer.from('fake-jpeg-image-bytes-1234567890'));
+const docPath = join(dir, 'doc_test.txt');
+writeFileSync(docPath, Buffer.from('text file'));
+a = await tg.runTelegramAction({ action: 'send_photo', chat: '1', path: imgPath, caption: 'Вот фото' });
+ok('send_photo отправляет фото с подписью', a.ok === true && a.kind === 'photo' && a.message?.media === 'photo' && a.message?.text === 'Вот фото', a);
+const dlPhoto = await tg.runTelegramAction({ action: 'download', chat: '1', id: a.message?.id });
+ok('отправленное фото скачивается из чата', dlPhoto.ok === true && dlPhoto.mime === 'image/jpeg' && existsSyncSafe(String(dlPhoto.path)), dlPhoto);
+a = await tg.runTelegramAction({ action: 'send_file', chat: '1', path: docPath, caption: 'Документ' });
+ok('send_file отправляет файл документом', a.ok === true && a.kind === 'document' && a.message?.media === 'document' && a.message?.text === 'Документ', a);
+a = await tg.runTelegramAction({ action: 'send_photo', chat: '1', path: join(dir, 'no_such_photo.jpg') });
+ok('send_photo понятно сообщает, что файла нет', a.ok === false && /не найден/i.test(String(a.error ?? '')), a);
+a = await tg.runTelegramAction({ action: 'send_photo', chat: '1', path: docPath });
+ok('send_photo не отправляет не-картинку как фото', a.ok === false && /изображени/i.test(String(a.error ?? '')), a);
 
 // 10. Telegram-боты: создание, подключение по токену и управление через Bot API
 a = await tg.runTelegramAction({ action: 'bot_create', name: 'Помощник', username: 'bad_name' });
