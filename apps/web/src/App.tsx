@@ -20,6 +20,7 @@ import IntegrationsScreen from './components/IntegrationsScreen';
 import LibraryScreen from './components/LibraryScreen';
 import StorageScreen from './components/StorageScreen';
 import VMemoryScreen from './components/VMemoryScreen';
+import ProjectMapScreen from './components/ProjectMapScreen';
 import UpdateBanner from './components/UpdateBanner';
 import HelpOverlay from './components/HelpOverlay';
 import AnimSheet from './components/AnimSheet';
@@ -68,7 +69,7 @@ const TOOL_KEYS: Record<string, Tool> = {
   b: 'brush'
 };
 
-type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'vmemory' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
+type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'vmemory' | 'map' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
 
 function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/preview')) return 'preview';
@@ -78,6 +79,7 @@ function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/library')) return 'library';
   if (hash.startsWith('#/app/storage')) return 'storage';
   if (hash.startsWith('#/app/vmemory')) return 'vmemory';
+  if (hash.startsWith('#/app/map')) return 'map';
   if (hash.startsWith('#/app/forum')) return 'forum';
   if (hash.startsWith('#/app/notes')) return 'notes';
   if (hash.startsWith('#/app/brand')) return 'brand';
@@ -524,7 +526,8 @@ export default function App() {
       settings: '#/app/settings',
       library: '#/app/library',
       storage: '#/app/storage',
-      vmemory: '#/app/vmemory'
+      vmemory: '#/app/vmemory',
+      map: '#/app/map'
     };
     location.hash = hashes[r] ?? '#/app/editor';
     setRoute(r);
@@ -692,6 +695,25 @@ export default function App() {
           onOpenForum={() => go('forum')}
           onOpenIntegrations={() => go('integrations')}
           onBack={() => go('landing')}
+        />
+        {updateBanner}
+      </div>
+    );
+  }
+
+  if (route === 'map') {
+    return (
+      <div className="app">
+        <ProjectMapScreen
+          onHome={() => go('landing')}
+          onProjects={() => go('projects')}
+          onStorage={() => go('storage')}
+          onVmemory={() => go('vmemory')}
+          onForum={() => go('forum')}
+          onIntegrations={() => go('integrations')}
+          onSettings={() => go('settings')}
+          onLibrary={() => go('library')}
+          onOpenEditor={() => go('editor')}
         />
         {updateBanner}
       </div>
