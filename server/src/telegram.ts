@@ -4,6 +4,13 @@
  * получает инструменты для прямой работы с чатами: список диалогов, чтение,
  * поиск, отправка и пересылка сообщений, вложения.
  *
+ * Аккаунтов может быть несколько. У каждого свой api_id/api_hash, номер и
+ * сессия; один из них — основной (defaultId), с ним агент работает по
+ * умолчанию, если в запросе не указан account. Формат файла:
+ *   { accounts: { [id]: { id, label, apiId, apiHash, phone, session, me } }, defaultId }
+ * Старый одиночный формат { apiId, apiHash, phone, session, me } читается как
+ * один аккаунт с id «default».
+ *
  * Вход: api_id и api_hash с my.telegram.org → номер → код из Telegram → облачный
  * пароль (если включён). Код и пароль в модель и в журнал не попадают.
  */
@@ -18,13 +25,20 @@ export interface TgMe {
   phone: string;
 }
 
-export interface TgCfg {
+export interface TgAccount {
+  id: string;
+  label?: string;
   apiId?: number;
   apiHash?: string;
   phone?: string;
   session?: string;
   me?: TgMe;
   connectedAt?: number;
+}
+
+export interface TgCfg {
+  accounts: Record<string, TgAccount>;
+  defaultId: string;
   updatedAt?: number;
 }
 
@@ -99,6 +113,7 @@ export interface TgBackend {
 }
 
 const PENDING_TTL = 15 * 60 * 1000;
+const PENDING_MAX = 8;
 
 function dataRoot(): string {
   return process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data');
@@ -106,18 +121,66 @@ function dataRoot(): string {
 function configFile(): string {
   return join(dataRoot(), 'telegram.json');
 }
-function loadConfig(): TgCfg {
-  try {
-    const raw = JSON.parse(readFileSync(configFile(), 'utf8')) as TgCfg;
-    return raw && typeof raw === 'object' ? raw : {};
-  } catch {
-    return {};
-  }
+
+function str(v: unknown): string {
+  return String(v ?? '').trim();
 }
-function saveConfig(cfg: TgCfg): void {
+
+/** Привести запись аккаунта из файла к TgAccount. */
+function normAccount(id: string, raw: any): TgAccount {
+  const a: TgAccount = { id };
+  if (!raw || typeof raw !== 'object') return a;
+  if (str(raw.label)) a.label = str(raw.label).slice(0, 40);
+  const apiId = Number(raw.apiId);
+  if (Number.isInteger(apiId) && apiId > 0) a.apiId = apiId;
+  if (str(raw.apiHash)) a.apiHash = str(raw.apiHash);
+  if (str(raw.phone)) a.phone = str(raw.phone);
+  if (str(raw.session)) a.session = str(raw.session);
+  if (raw.me && typeof raw.me === 'object' && raw.me.id) {
+    a.me = {
+      id: String(raw.me.id ?? ''),
+      username: String(raw.me.username ?? ''),
+      firstName: String(raw.me.firstName ?? ''),
+      lastName: String(raw.me.lastName ?? ''),
+      phone: String(raw.me.phone ?? '')
+    };
+  }
+  const at = Number(raw.connectedAt);
+  if (Number.isFinite(at) && at > 0) a.connectedAt = at;
+  return a;
+}
+
+export function loadConfig(): TgCfg {
+  let raw: any = null;
+  try {
+    raw = JSON.parse(readFileSync(configFile(), 'utf8'));
+  } catch {
+    raw = null;
+  }
+  if (!raw || typeof raw !== 'object') return { accounts: {}, defaultId: '' };
+  if (raw.accounts && typeof raw.accounts === 'object' && !Array.isArray(raw.accounts)) {
+    const accounts: Record<string, TgAccount> = {};
+    for (const id of Object.keys(raw.accounts)) {
+      if (!id) continue;
+      accounts[id] = normAccount(id, raw.accounts[id]);
+    }
+    const ids = Object.keys(accounts);
+    const def = str(raw.defaultId) && accounts[str(raw.defaultId)] ? str(raw.defaultId) : ids[0] ?? '';
+    return { accounts, defaultId: def, ...(Number(raw.updatedAt) ? { updatedAt: Number(raw.updatedAt) } : {}) };
+  }
+  // Старый одиночный формат: { apiId, apiHash, phone, session, me }
+  if (raw.apiId || raw.apiHash || raw.phone || raw.session || raw.me) {
+    return { accounts: { default: normAccount('default', raw) }, defaultId: 'default' };
+  }
+  return { accounts: {}, defaultId: '' };
+}
+
+export function saveConfig(cfg: TgCfg): void {
   try {
     mkdirSync(dataRoot(), { recursive: true });
     cfg.updatedAt = Date.now();
+    const ids = Object.keys(cfg.accounts);
+    if (!cfg.defaultId || !cfg.accounts[cfg.defaultId]) cfg.defaultId = ids[0] ?? '';
     writeFileSync(configFile(), JSON.stringify(cfg, null, 1), { encoding: 'utf8', mode: 0o600 });
     try {
       chmodSync(configFile(), 0o600);
@@ -165,23 +228,6 @@ export function validPhone(p: string): boolean {
   return /^\+\d{7,15}$/.test(p);
 }
 
-/* ---------------- backend (GramJS или тестовый) ---------------- */
-
-let backend: TgBackend | null = null;
-let connKey = '';
-
-async function getBackend(): Promise<TgBackend> {
-  if (!backend) {
-    const mod = process.env.PANEL_TELEGRAM_FAKE ? await import('./telegramFake') : await import('./telegramGram');
-    backend = mod.createTelegramBackend();
-  }
-  return backend;
-}
-
-function authorized(cfg: TgCfg = loadConfig()): boolean {
-  return !!(cfg.apiId && cfg.apiHash && cfg.session && cfg.me);
-}
-
 /** Понятный текст ошибки Telegram (MTProto) или сети. */
 export function tgErrorText(e: unknown): string {
   const raw = String((e as Error)?.message || e || 'ошибка Telegram');
@@ -215,21 +261,88 @@ export function tgErrorText(e: unknown): string {
   return 'Телеграм: ' + raw.slice(0, 300);
 }
 
-/** Подключиться к Telegram с сохранённой сессией (если ещё не подключены). */
-async function ensureConnected(cfg: TgCfg): Promise<TgBackend> {
-  if (!cfg.apiId || !cfg.apiHash || !cfg.session || !cfg.me) {
+/* ---------------- пул бэкендов ---------------- */
+
+interface PoolEntry {
+  be: TgBackend;
+  connKey: string;
+}
+
+const pool = new Map<string, PoolEntry>();
+
+async function newBackend(): Promise<TgBackend> {
+  const mod = process.env.PANEL_TELEGRAM_FAKE ? await import('./telegramFake') : await import('./telegramGram');
+  return mod.createTelegramBackend();
+}
+
+function entryOf(accountId: string): PoolEntry | undefined {
+  return pool.get(accountId);
+}
+
+export function authorized(a: TgAccount | null | undefined): boolean {
+  return !!(a && a.apiId && a.apiHash && a.session && a.me);
+}
+
+function newAccountId(cfg: TgCfg): string {
+  for (let n = 1; n < 1000; n++) {
+    const id = 'acc' + n;
+    if (!cfg.accounts[id]) return id;
+  }
+  return 'acc' + Date.now().toString(36);
+}
+
+/** Найти аккаунт по id, подписи, @username, телефону или id пользователя. */
+export function findAccount(cfg: TgCfg, ref: unknown): TgAccount | null {
+  const s = str(ref);
+  if (!s) return cfg.defaultId && cfg.accounts[cfg.defaultId] ? cfg.accounts[cfg.defaultId] : Object.values(cfg.accounts)[0] ?? null;
+  if (cfg.accounts[s]) return cfg.accounts[s];
+  const low = s.toLowerCase().replace(/^@/, '');
+  for (const a of Object.values(cfg.accounts)) {
+    if ((a.label ?? '').toLowerCase() === s.toLowerCase()) return a;
+    if ((a.me?.username ?? '').toLowerCase() === low) return a;
+    if (a.phone && (a.phone === s || a.phone.replace(/\D/g, '') === s.replace(/\D/g, ''))) return a;
+    if (a.me?.id && a.me.id === s) return a;
+  }
+  return null;
+}
+
+function accountTag(a: TgAccount): Record<string, unknown> {
+  return { id: a.id, label: a.label ?? '', ...(a.me?.username ? { username: a.me.username } : {}) };
+}
+
+/** Подключиться к Telegram с сохранённой сессией аккаунта (если ещё не подключён). */
+async function ensureConnected(acct: TgAccount): Promise<TgBackend> {
+  if (!acct.apiId || !acct.apiHash || !acct.session || !acct.me) {
     throw new Error('TELEGRAM_NEEDS_LOGIN');
   }
-  const be = await getBackend();
-  const key = String(cfg.apiId) + ':' + cfg.session.slice(0, 16) + ':' + cfg.session.length;
-  if (!be.isConnected() || connKey !== key) {
-    await be.connect(cfg.session, cfg.apiId, cfg.apiHash);
-    connKey = key;
+  let e = pool.get(acct.id);
+  if (!e) {
+    e = { be: await newBackend(), connKey: '' };
+    pool.set(acct.id, e);
   }
-  return be;
+  const key = String(acct.apiId) + ':' + acct.session.slice(0, 16) + ':' + acct.session.length;
+  if (!e.be.isConnected() || e.connKey !== key) {
+    await e.be.connect(acct.session, acct.apiId, acct.apiHash);
+    e.connKey = key;
+  }
+  return e.be;
 }
 
 /* ---------------- статус ---------------- */
+
+export interface TgAccountView {
+  id: string;
+  label: string;
+  isDefault: boolean;
+  configured: boolean;
+  hasSession: boolean;
+  connected: boolean;
+  apiId: string;
+  apiHashHint: string;
+  phone: string;
+  me: TgMe | null;
+  connectedAt?: number;
+}
 
 export interface TelegramStatus {
   ok: true;
@@ -240,36 +353,97 @@ export interface TelegramStatus {
   apiHashHint: string;
   phone: string;
   me: TgMe | null;
+  defaultId: string;
+  accounts: TgAccountView[];
+}
+
+function maskMe(me: TgMe | undefined): TgMe | null {
+  if (!me || !me.id) return null;
+  return { ...me, phone: me.phone ? maskPhone(me.phone) : '' };
+}
+
+function accountView(cfg: TgCfg, a: TgAccount): TgAccountView {
+  const e = pool.get(a.id);
+  return {
+    id: a.id,
+    label: a.label ?? '',
+    isDefault: cfg.defaultId === a.id,
+    configured: authorized(a),
+    hasSession: !!a.session,
+    connected: !!e && e.be.isConnected(),
+    apiId: a.apiId ? String(a.apiId) : '',
+    apiHashHint: maskKey(String(a.apiHash ?? '')),
+    phone: maskPhone(String(a.phone ?? '')),
+    me: maskMe(a.me),
+    ...(a.connectedAt ? { connectedAt: a.connectedAt } : {})
+  };
 }
 
 export function telegramStatus(): TelegramStatus {
   const cfg = loadConfig();
-  const hasSession = !!cfg.session;
+  const accounts = Object.values(cfg.accounts).map((a) => accountView(cfg, a));
+  const main = (cfg.defaultId && cfg.accounts[cfg.defaultId]) || Object.values(cfg.accounts)[0];
   return {
     ok: true,
-    configured: authorized(cfg),
-    hasSession,
-    connected: !!backend && backend.isConnected(),
-    apiId: cfg.apiId ? String(cfg.apiId) : '',
-    apiHashHint: maskKey(String(cfg.apiHash ?? '')),
-    phone: maskPhone(String(cfg.phone ?? '')),
-    me: cfg.me && cfg.me.id ? { ...cfg.me, phone: cfg.me.phone ? maskPhone(cfg.me.phone) : '' } : null
+    configured: authorized(main),
+    hasSession: !!main?.session,
+    connected: !!main && !!pool.get(main.id)?.be.isConnected(),
+    apiId: main?.apiId ? String(main.apiId) : '',
+    apiHashHint: maskKey(String(main?.apiHash ?? '')),
+    phone: maskPhone(String(main?.phone ?? '')),
+    me: maskMe(main?.me),
+    defaultId: cfg.defaultId,
+    accounts
   };
 }
 
 /* ---------------- вход ---------------- */
 
-let pending: TgLoginPending | null = null;
+interface PendingEntry extends TgLoginPending {
+  accountId: string;
+  label?: string;
+}
+
+const pendings = new Map<string, PendingEntry>();
 
 function cleanPending(): void {
-  if (pending && Date.now() - pending.at > PENDING_TTL) pending = null;
+  const now = Date.now();
+  for (const [k, p] of pendings) {
+    if (now - p.at > PENDING_TTL) pendings.delete(k);
+  }
+  while (pendings.size > PENDING_MAX) {
+    const first = pendings.keys().next().value;
+    if (first === undefined) break;
+    pendings.delete(first);
+  }
+}
+
+/** Взять pending: по аккаунту, либо единственный/последний. */
+function pickPending(accountRef: unknown): PendingEntry | null {
+  cleanPending();
+  const ref = str(accountRef);
+  if (ref) {
+    const p = pendings.get(ref);
+    if (p) return p;
+    const cfg = loadConfig();
+    const a = findAccount(cfg, ref);
+    if (a) {
+      const p2 = pendings.get(a.id);
+      if (p2) return p2;
+    }
+  }
+  let last: PendingEntry | null = null;
+  for (const p of pendings.values()) if (!last || p.at > last.at) last = p;
+  return last;
 }
 
 export async function loginStart(
   apiIdRaw: unknown,
   apiHashRaw: unknown,
-  phoneRaw: unknown
-): Promise<{ ok: boolean; phoneCodeHash?: string; phone?: string; viaApp?: boolean; error?: string }> {
+  phoneRaw: unknown,
+  labelRaw?: unknown,
+  accountRef?: unknown
+): Promise<{ ok: boolean; accountId?: string; phoneCodeHash?: string; phone?: string; viaApp?: boolean; error?: string }> {
   const apiId = validApiId(apiIdRaw);
   if (!apiId) return { ok: false, error: 'api_id — это число из my.telegram.org (например 12345678)' };
   const apiHash = validApiHash(apiHashRaw);
@@ -277,116 +451,210 @@ export async function loginStart(
   const phone = normPhone(phoneRaw);
   if (!validPhone(phone)) return { ok: false, error: 'Номер телефона — с кодом страны, например +375291112233' };
   const cfg = loadConfig();
-  const be = await getBackend();
+  let acct = accountRef ? findAccount(cfg, accountRef) : null;
+  if (!acct) acct = Object.values(cfg.accounts).find((a) => a.phone === phone) ?? null;
+  const accountId = acct ? acct.id : newAccountId(cfg);
+  // Бэкенд входа живёт в пуле: состояние ожидания кода (phoneCodeHash) привязано
+  // к экземпляру, поэтому loginCode/loginPassword должны взять тот же самый.
+  let loginEntry = pool.get(accountId);
+  if (!loginEntry) {
+    loginEntry = { be: await newBackend(), connKey: '' };
+    pool.set(accountId, loginEntry);
+  }
+  const be = loginEntry.be;
   try {
     await be.cancelPending();
     const r = await be.sendCode(apiId, apiHash, phone);
-    pending = { apiId, apiHash, phone, phoneCodeHash: r.phoneCodeHash, viaApp: r.viaApp, at: Date.now() };
-    cfg.apiId = apiId;
-    cfg.apiHash = apiHash;
-    cfg.phone = phone;
-    saveConfig(cfg);
-    return { ok: true, phoneCodeHash: r.phoneCodeHash, phone: maskPhone(phone), viaApp: r.viaApp };
+    const label = str(labelRaw).slice(0, 40);
+    pendings.set(accountId, {
+      apiId,
+      apiHash,
+      phone,
+      phoneCodeHash: r.phoneCodeHash,
+      viaApp: r.viaApp,
+      at: Date.now(),
+      accountId,
+      ...(label ? { label } : {})
+    });
+    return { ok: true, accountId, phoneCodeHash: r.phoneCodeHash, phone: maskPhone(phone), viaApp: r.viaApp };
   } catch (e) {
     return { ok: false, error: tgErrorText(e) };
   }
 }
 
-function saveLogin(cfg: TgCfg, auth: TgAuthResult, apiId: number, apiHash: string, phone: string): void {
-  cfg.apiId = apiId;
-  cfg.apiHash = apiHash;
-  cfg.phone = phone;
-  cfg.session = auth.session;
-  cfg.me = auth.me;
-  cfg.connectedAt = Date.now();
+function saveLogin(p: PendingEntry, auth: TgAuthResult, cfg: TgCfg): TgAccount {
+  const prev = cfg.accounts[p.accountId] ?? { id: p.accountId };
+  const acct: TgAccount = {
+    ...prev,
+    id: p.accountId,
+    apiId: p.apiId,
+    apiHash: p.apiHash,
+    phone: p.phone,
+    session: auth.session,
+    me: auth.me,
+    connectedAt: Date.now(),
+    ...(p.label ? { label: p.label } : prev.label ? { label: prev.label } : {})
+  };
+  cfg.accounts[acct.id] = acct;
+  if (!cfg.defaultId || !cfg.accounts[cfg.defaultId]) cfg.defaultId = acct.id;
   saveConfig(cfg);
-  connKey = '';
+  const e = pool.get(acct.id);
+  if (e) e.connKey = '';
+  return acct;
 }
 
 export async function loginCode(
-  codeRaw: unknown
-): Promise<{ ok: boolean; needPassword?: boolean; error?: string }> {
-  cleanPending();
-  if (!pending) return { ok: false, error: 'Сначала запроси код: «Получить код» (или код уже устарел)' };
+  codeRaw: unknown,
+  accountRef?: unknown
+): Promise<{ ok: boolean; accountId?: string; needPassword?: boolean; error?: string }> {
+  const p = pickPending(accountRef);
+  if (!p) return { ok: false, error: 'Сначала запроси код: «Получить код» (или код уже устарел)' };
   const code = String(codeRaw ?? '').replace(/[\s\-]/g, '');
   if (!/^\d{4,8}$/.test(code)) return { ok: false, error: 'Код из Telegram — от 4 до 8 цифр' };
-  const be = await getBackend();
+  let cEntry = pool.get(p.accountId);
+  if (!cEntry) {
+    cEntry = { be: await newBackend(), connKey: '' };
+    pool.set(p.accountId, cEntry);
+  }
+  const be = cEntry.be;
   try {
-    const r = await be.signInCode(pending, code);
-    if (!r.ok) return { ok: false, needPassword: true, error: 'Включён облачный пароль — введи пароль Telegram' };
-    const p = pending;
-    pending = null;
+    const r = await be.signInCode(p, code);
+    if (!r.ok) return { ok: false, needPassword: true, accountId: p.accountId, error: 'Включён облачный пароль — введи пароль Telegram' };
+    pendings.delete(p.accountId);
     const cfg = loadConfig();
-    saveLogin(cfg, r.auth, p.apiId, p.apiHash, p.phone);
-    return { ok: true };
+    saveLogin(p, r.auth, cfg);
+    return { ok: true, accountId: p.accountId };
   } catch (e) {
-    return { ok: false, error: tgErrorText(e) };
+    return { ok: false, accountId: p.accountId, error: tgErrorText(e) };
   }
 }
 
 export async function loginPassword(
-  pwdRaw: unknown
-): Promise<{ ok: boolean; error?: string }> {
-  cleanPending();
-  if (!pending) return { ok: false, error: 'Код устарел — запроси новый и войди снова' };
+  pwdRaw: unknown,
+  accountRef?: unknown
+): Promise<{ ok: boolean; accountId?: string; error?: string }> {
+  const p = pickPending(accountRef);
+  if (!p) return { ok: false, error: 'Код устарел — запроси новый и войди снова' };
   const password = String(pwdRaw ?? '');
   if (!password) return { ok: false, error: 'Введи облачный пароль Telegram' };
-  const be = await getBackend();
+  let pEntry = pool.get(p.accountId);
+  if (!pEntry) {
+    pEntry = { be: await newBackend(), connKey: '' };
+    pool.set(p.accountId, pEntry);
+  }
+  const be = pEntry.be;
   try {
-    const auth = await be.signInPassword(pending, password);
-    const p = pending;
-    pending = null;
+    const auth = await be.signInPassword(p, password);
+    pendings.delete(p.accountId);
     const cfg = loadConfig();
-    saveLogin(cfg, auth, p.apiId, p.apiHash, p.phone);
-    return { ok: true };
+    saveLogin(p, auth, cfg);
+    return { ok: true, accountId: p.accountId };
   } catch (e) {
-    return { ok: false, error: tgErrorText(e) };
+    return { ok: false, accountId: p.accountId, error: tgErrorText(e) };
   }
 }
 
-export async function loginCancel(): Promise<{ ok: true }> {
-  pending = null;
-  try {
-    const be = await getBackend();
-    await be.cancelPending();
-  } catch {
-    /* ignore */
+export async function loginCancel(accountRef?: unknown): Promise<{ ok: true }> {
+  if (str(accountRef)) {
+    const p = pickPending(accountRef);
+    if (p) pendings.delete(p.accountId);
+  } else {
+    pendings.clear();
   }
   return { ok: true };
 }
 
-export async function testTelegram(): Promise<{ ok: boolean; summary?: string; error?: string }> {
+export async function testTelegram(
+  accountRef?: unknown
+): Promise<{ ok: boolean; accountId?: string; summary?: string; error?: string }> {
   const cfg = loadConfig();
-  if (!authorized(cfg)) {
-    return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
+  const acct = findAccount(cfg, accountRef);
+  if (!acct) return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
+  if (!authorized(acct)) {
+    const name = acct.label || acct.id;
+    return { ok: false, error: 'Аккаунт «' + name + '» не подключён: войди в него в Интеграции → Телеграм' };
   }
   try {
-    const be = await ensureConnected(cfg);
+    const be = await ensureConnected(acct);
     const me = await be.me();
-    cfg.me = me;
-    cfg.connectedAt = Date.now();
+    acct.me = me;
+    acct.connectedAt = Date.now();
     saveConfig(cfg);
     const name = [me.firstName, me.lastName].filter(Boolean).join(' ');
     const who = me.username ? '@' + me.username : name || me.id;
-    return { ok: true, summary: 'Telegram на связи: ' + (name ? name + ' (' + who + ')' : who) + (me.phone ? ' · ' + funcMaskPhone(me.phone) : '') };
+    const label = acct.label || acct.id;
+    return {
+      ok: true,
+      accountId: acct.id,
+      summary: 'Telegram на связи (' + label + '): ' + (name ? name + ' (' + who + ')' : who) + (me.phone ? ' · ' + maskPhone(me.phone) : '')
+    };
   } catch (e) {
-    return { ok: false, error: tgErrorText(e) };
+    return { ok: false, accountId: acct.id, error: tgErrorText(e) };
   }
 }
 
-function funcMaskPhone(v: string): string {
-  return maskPhone(v);
+/** Задать подпись аккаунту. */
+export function renameAccount(accountRef: unknown, labelRaw: unknown): TelegramStatus | { ok: false; error: string } {
+  const cfg = loadConfig();
+  const acct = findAccount(cfg, accountRef);
+  if (!acct) return { ok: false, error: 'Аккаунт не найден' };
+  const label = str(labelRaw).slice(0, 40);
+  if (label) acct.label = label;
+  else delete acct.label;
+  saveConfig(cfg);
+  return telegramStatus();
 }
 
-export async function resetTelegram(): Promise<TelegramStatus> {
-  pending = null;
-  connKey = '';
-  try {
-    if (backend) await backend.disconnect();
-  } catch {
-    /* ignore */
+/** Сделать аккаунт основным. */
+export function setDefaultAccount(accountRef: unknown): TelegramStatus | { ok: false; error: string } {
+  const cfg = loadConfig();
+  const acct = findAccount(cfg, accountRef);
+  if (!acct) return { ok: false, error: 'Аккаунт не найден' };
+  cfg.defaultId = acct.id;
+  saveConfig(cfg);
+  return telegramStatus();
+}
+
+/** Выйти из аккаунта (сессия и запись удаляются). Без account — все аккаунты. */
+export async function resetTelegram(accountRef?: unknown): Promise<TelegramStatus | { ok: false; error: string }> {
+  const ref = str(accountRef);
+  if (ref) {
+    const cfg = loadConfig();
+    const acct = findAccount(cfg, ref);
+    if (!acct) return { ok: false, error: 'Аккаунт не найден' };
+    const e = pool.get(acct.id);
+    if (e) {
+      try {
+        await e.be.disconnect();
+      } catch {
+        /* ignore */
+      }
+      pool.delete(acct.id);
+    }
+    delete cfg.accounts[acct.id];
+    const ids = Object.keys(cfg.accounts);
+    if (!ids.length) {
+      try {
+        if (existsSync(configFile())) rmSync(configFile(), { force: true });
+      } catch {
+        /* ignore */
+      }
+    } else {
+      if (!cfg.accounts[cfg.defaultId]) cfg.defaultId = ids[0];
+      saveConfig(cfg);
+    }
+    return telegramStatus();
   }
-  backend = null;
+  pendings.clear();
+  const entries = [...pool.values()];
+  pool.clear();
+  for (const e of entries) {
+    try {
+      await e.be.disconnect();
+    } catch {
+      /* ignore */
+    }
+  }
   try {
     if (existsSync(configFile())) rmSync(configFile(), { force: true });
   } catch {
@@ -409,6 +677,7 @@ export function normalizeTelegramAction(a: string): string {
   const map: Record<string, string> = {
     info: 'status', state: 'status', setup: 'status', auth: 'status',
     ping: 'test', check: 'test',
+    list_accounts: 'accounts', account_list: 'accounts', аккаунты: 'accounts',
     list_chats: 'chats', dialogs: 'chats', chats_list: 'chats', list_dialogs: 'chats', chat_list: 'chats', list: 'chats', диалоги: 'chats',
     chat: 'chat_info', info_chat: 'chat_info', chat_get: 'chat_info', get_chat: 'chat_info',
     participants: 'members', members_list: 'members', list_members: 'members', участники: 'members',
@@ -423,30 +692,66 @@ export function normalizeTelegramAction(a: string): string {
   return map[s] ?? s;
 }
 
+/** Аккаунт из запроса: account / accountId / fromAccount. */
+function requestedAccount(input: Record<string, unknown>): unknown {
+  const raw = input.account ?? input.accountId ?? input.fromAccount ?? input.tgAccount;
+  return typeof raw === 'object' && raw && (raw as any).id !== undefined ? (raw as any).id : raw;
+}
+
+function accountMissingError(cfg: TgCfg, ref: unknown): string {
+  const names = Object.values(cfg.accounts).map((a) => '«' + (a.label || a.me?.username || a.id) + '» (' + a.id + ')');
+  if (!names.length) return 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм';
+  return 'Аккаунт ' + String(ref) + ' не найден. Подключены: ' + names.join(', ');
+}
+
 export async function runTelegramAction(input: Record<string, unknown>): Promise<ActionOut> {
   const action = normalizeTelegramAction(String(input.action ?? ''));
   if (action === 'status') return { ok: true, status: telegramStatus() };
-  if (action === 'test') return await testTelegram();
-  if (!action) return { ok: false, error: 'Укажи действие: status | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' };
+  if (action === 'accounts') {
+    const st = telegramStatus();
+    return {
+      ok: true,
+      defaultId: st.defaultId,
+      accounts: st.accounts.map((a) => ({
+        id: a.id,
+        label: a.label,
+        isDefault: a.isDefault,
+        connected: a.connected,
+        username: a.me?.username ?? '',
+        name: [a.me?.firstName, a.me?.lastName].filter(Boolean).join(' '),
+        phone: a.phone
+      }))
+    };
+  }
+  if (action === 'test') return await testTelegram(requestedAccount(input));
+  if (!action) {
+    return { ok: false, error: 'Укажи действие: status | accounts | chats | chat_info | members | read | search | send | forward | delete | mark_read | download' };
+  }
 
   const cfg = loadConfig();
-  if (!authorized(cfg)) {
-    return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
+  const ref = requestedAccount(input);
+  const acct = findAccount(cfg, ref);
+  if (!acct) {
+    return { ok: false, error: str(ref) ? accountMissingError(cfg, ref) : 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
   }
+  if (!authorized(acct)) {
+    return { ok: false, error: 'Аккаунт «' + (acct.label || acct.id) + '» не подключён: войди в него в Интеграции → Телеграм' };
+  }
+  const tag = accountTag(acct);
   try {
-    const be = await ensureConnected(cfg);
+    const be = await ensureConnected(acct);
     if (action === 'chats') {
       const filterRaw = String(input.filter ?? 'all').trim().toLowerCase();
       const filter = filterRaw === 'unread' || filterRaw === 'archive' ? filterRaw : 'all';
       const limit = Math.min(100, Math.max(1, Number(input.limit) || 30));
       const r = await be.listChats({ query: String(input.query ?? input.chat ?? '').trim(), filter, limit });
-      return { ok: true, filter, chats: r.chats, total: r.total ?? r.chats.length };
+      return { ok: true, account: tag, filter, chats: r.chats, total: r.total ?? r.chats.length };
     }
     if (action === 'chat_info') {
       const chat = String(input.chat ?? '').trim();
       if (!chat) return { ok: false, error: 'Укажи чат: chat — имя, @username, id или ссылка t.me/…' };
       const r = await be.chatInfo(chat);
-      return { ok: true, ...r };
+      return { ok: true, account: tag, ...r };
     }
     if (action === 'members') {
       const chat = String(input.chat ?? '').trim();
@@ -454,7 +759,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const limit = Math.min(100, Math.max(1, Number(input.limit) || 30));
       const r = await be.chatInfo(chat);
       const list = await be.members(chat, limit);
-      return { ok: true, chat: r.chat, members: list };
+      return { ok: true, account: tag, chat: r.chat, members: list };
     }
     if (action === 'read') {
       const chat = String(input.chat ?? '').trim();
@@ -463,7 +768,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const offsetId = Number(input.offsetId ?? input.before ?? 0) || undefined;
       const topic = Number(input.topic ?? 0) || undefined;
       const r = await be.readMessages(chat, { limit, offsetId, topic });
-      return { ok: true, chat: r.chat, messages: r.messages };
+      return { ok: true, account: tag, chat: r.chat, messages: r.messages };
     }
     if (action === 'search') {
       const query = String(input.query ?? input.text ?? '').trim();
@@ -471,7 +776,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const limit = Math.min(100, Math.max(1, Number(input.limit) || 20));
       const chat = String(input.chat ?? '').trim() || undefined;
       const r = await be.searchMessages({ chat, query, limit });
-      return { ok: true, query, ...(r.chat ? { chat: r.chat } : {}), messages: r.messages };
+      return { ok: true, account: tag, query, ...(r.chat ? { chat: r.chat } : {}), messages: r.messages };
     }
     if (action === 'send') {
       const chat = String(input.chat ?? input.to ?? '').trim();
@@ -481,7 +786,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       if (text.length > 4096) return { ok: false, error: 'Слишком длинное сообщение для Telegram (больше 4096 символов) — сократи или разбей на части' };
       const replyTo = Number(input.replyTo ?? input.reply_to ?? 0) || undefined;
       const r = await be.sendMessage({ chat, text, replyTo });
-      return { ok: true, chat: r.chat, message: r.message };
+      return { ok: true, account: tag, chat: r.chat, message: r.message };
     }
     if (action === 'forward') {
       const from = String(input.from ?? '').trim();
@@ -491,7 +796,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const ids = rawIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
       if (!ids.length) return { ok: false, error: 'Укажи id сообщений для пересылки: ids [1, 2]' };
       const r = await be.forwardMessages({ from, to, ids });
-      return { ok: true, chat: r.chat, ids: r.ids, from };
+      return { ok: true, account: tag, chat: r.chat, ids: r.ids, from };
     }
     if (action === 'delete') {
       const chat = String(input.chat ?? '').trim();
@@ -500,14 +805,14 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       const ids = rawIds.map((x) => Number(x)).filter((n) => Number.isInteger(n) && n > 0).slice(0, 100);
       if (!ids.length) return { ok: false, error: 'Укажи id сообщений для удаления: ids [1, 2]' };
       const r = await be.deleteMessages(chat, ids);
-      return { ok: true, chat: r.chat, deleted: r.deleted, ids };
+      return { ok: true, account: tag, chat: r.chat, deleted: r.deleted, ids };
     }
     if (action === 'mark_read') {
       const chat = String(input.chat ?? '').trim();
       if (!chat) return { ok: false, error: 'Укажи чат: chat' };
       const maxId = Number(input.maxId ?? input.id ?? 0) || undefined;
       const r = await be.markRead(chat, maxId);
-      return { ok: true, chat: r.chat };
+      return { ok: true, account: tag, chat: r.chat };
     }
     if (action === 'download') {
       const chat = String(input.chat ?? '').trim();
@@ -515,14 +820,14 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       if (!chat) return { ok: false, error: 'Укажи чат: chat' };
       if (!Number.isInteger(id) || id <= 0) return { ok: false, error: 'Укажи id сообщения с вложением: id' };
       const r = await be.downloadMedia(chat, id);
-      return { ok: true, chat, messageId: id, ...r };
+      return { ok: true, account: tag, chat, messageId: id, ...r };
     }
-    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, chats, chat_info, members, read, search, send, forward, delete, mark_read, download)' };
+    return { ok: false, error: 'Неизвестное действие Телеграма: ' + action + ' (можно: status, accounts, chats, chat_info, members, read, search, send, forward, delete, mark_read, download)' };
   } catch (e) {
     if (String((e as Error)?.message) === 'TELEGRAM_NEEDS_LOGIN') {
-      return { ok: false, error: 'Телеграм не подключён: войди в аккаунт в Интеграции → Телеграм' };
+      return { ok: false, error: 'Аккаунт «' + (acct.label || acct.id) + '» не подключён: войди в него в Интеграции → Телеграм' };
     }
-    return { ok: false, error: tgErrorText(e) };
+    return { ok: false, account: tag, error: tgErrorText(e) };
   }
 }
 
@@ -536,54 +841,67 @@ export function registerTelegram(app: any, guard: Guard): void {
   app.post('/api/telegram/config', { preHandler: guard }, async (req: any, reply: any) => {
     const b = req.body ?? {};
     const cfg = loadConfig();
+    const acct = findAccount(cfg, b.account ?? b.id);
+    const target: TgAccount = acct ?? { id: newAccountId(cfg) };
     if (b.apiId !== undefined) {
-      if (b.apiId === null || String(b.apiId).trim() === '') delete cfg.apiId;
+      if (b.apiId === null || String(b.apiId).trim() === '') delete target.apiId;
       else {
         const id = validApiId(b.apiId);
         if (!id) return reply.code(400).send({ ok: false, error: 'api_id — число из my.telegram.org' });
-        cfg.apiId = id;
+        target.apiId = id;
       }
     }
     if (b.apiHash !== undefined) {
-      if (b.apiHash === null || String(b.apiHash).trim() === '') delete cfg.apiHash;
+      if (b.apiHash === null || String(b.apiHash).trim() === '') delete target.apiHash;
       else {
         const h = validApiHash(b.apiHash);
         if (!h) return reply.code(400).send({ ok: false, error: 'api_hash — 32 шестнадцатеричных символа из my.telegram.org' });
-        cfg.apiHash = h;
+        target.apiHash = h;
       }
     }
     if (b.phone !== undefined) {
-      if (b.phone === null || String(b.phone).trim() === '') delete cfg.phone;
+      if (b.phone === null || String(b.phone).trim() === '') delete target.phone;
       else {
         const p = normPhone(b.phone);
         if (!validPhone(p)) return reply.code(400).send({ ok: false, error: 'Номер телефона — с кодом страны, например +375291112233' });
-        cfg.phone = p;
+        target.phone = p;
       }
     }
+    if (b.label !== undefined) {
+      const l = str(b.label).slice(0, 40);
+      if (l) target.label = l;
+      else delete target.label;
+    }
+    cfg.accounts[target.id] = target;
+    if (!cfg.defaultId || !cfg.accounts[cfg.defaultId]) cfg.defaultId = target.id;
     saveConfig(cfg);
     return telegramStatus();
   });
 
   app.post('/api/telegram/login/start', { preHandler: guard }, async (req: any) => {
     const b = req.body ?? {};
-    return await loginStart(b.apiId, b.apiHash, b.phone);
+    return await loginStart(b.apiId, b.apiHash, b.phone, b.label, b.account ?? b.id);
   });
 
   app.post('/api/telegram/login/code', { preHandler: guard }, async (req: any) => {
-    const r = await loginCode(req.body?.code);
+    const r = await loginCode(req.body?.code, req.body?.account);
     return r.ok ? { ...r, status: telegramStatus() } : r;
   });
 
   app.post('/api/telegram/login/password', { preHandler: guard }, async (req: any) => {
-    const r = await loginPassword(req.body?.password);
+    const r = await loginPassword(req.body?.password, req.body?.account);
     return r.ok ? { ...r, status: telegramStatus() } : r;
   });
 
-  app.post('/api/telegram/login/cancel', { preHandler: guard }, async () => await loginCancel());
+  app.post('/api/telegram/login/cancel', { preHandler: guard }, async (req: any) => await loginCancel(req.body?.account));
 
-  app.post('/api/telegram/test', { preHandler: guard }, async () => await testTelegram());
+  app.post('/api/telegram/test', { preHandler: guard }, async (req: any) => await testTelegram(req.body?.account));
 
-  app.post('/api/telegram/reset', { preHandler: guard }, async () => await resetTelegram());
+  app.post('/api/telegram/default', { preHandler: guard }, async (req: any) => setDefaultAccount(req.body?.account));
+
+  app.post('/api/telegram/rename', { preHandler: guard }, async (req: any) => renameAccount(req.body?.account, req.body?.label));
+
+  app.post('/api/telegram/reset', { preHandler: guard }, async (req: any) => await resetTelegram(req.body?.account));
 
   app.post('/api/telegram/run', { preHandler: guard }, async (req: any) => {
     try {
