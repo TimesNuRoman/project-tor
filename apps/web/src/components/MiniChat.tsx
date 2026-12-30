@@ -261,6 +261,13 @@ export default function MiniChat() {
   /** Входящие из Telegram, присланные основным окном: показываем и отвечаем сразу. */
   const incomingRef = useRef<{ shown: string; prompt: string }[]>([]);
   const pumpIncomingRef = useRef<() => void>(() => {});
+  /** Входящие Telegram, пришедшие во время работы агента: отвечаем в Telegram сразу фоном. */
+  const bgIncomingRef = useRef<{ shown: string; prompt: string }[]>([]);
+  const bgRunningRef = useRef(false);
+  const pumpBgRef = useRef<() => void>(() => {});
+  /** Реплики фонового автоответа, которые покажем в ленте, когда основной ответ дописан. */
+  const deferredFeedRef = useRef<MiniMsg[]>([]);
+  const flushDeferredRef = useRef<() => void>(() => {});
   // Живой расход токенов текущего ответа: обновляется после каждого запроса к модели.
   const liveUsage = busy ? peekTurnUsage() : null;
 
@@ -291,8 +298,15 @@ export default function MiniChat() {
         return;
       }
       if (msg.kind === 'incoming') {
-        incomingRef.current.push({ shown: msg.shown, prompt: msg.prompt });
-        pumpIncomingRef.current();
+        if (busyRef.current) {
+          // Агент занят — не ждём конца его работы: отвечаем в Telegram сразу фоном,
+          // а этап диалога встанет в ленту после текущего ответа.
+          bgIncomingRef.current.push({ shown: msg.shown, prompt: msg.prompt });
+          pumpBgRef.current();
+        } else {
+          incomingRef.current.push({ shown: msg.shown, prompt: msg.prompt });
+          pumpIncomingRef.current();
+        }
       }
     });
   }, []);
@@ -630,6 +644,8 @@ export default function MiniChat() {
       abortRef.current = null;
       busyRef.current = false;
       setBusy(false);
+      // Фоновый автоответ на Telegram уже готов — показываем его в ленте.
+      flushDeferredRef.current();
       window.setTimeout(() => inputRef.current?.focus(), 0);
     }
     const lastAssistant = [...messagesRef.current].reverse().find((m) => m.role === 'assistant');
@@ -650,9 +666,49 @@ export default function MiniChat() {
   const runReplyRef = useRef(runReply);
   runReplyRef.current = runReply;
   callSendRef.current = runReply;
+  // Показать в ленте фоновые автоответы, накопившиеся, пока основной ответ ещё писался.
+  flushDeferredRef.current = () => {
+    if (!deferredFeedRef.current.length) return;
+    const add = deferredFeedRef.current.splice(0);
+    applyMsgs([...messagesRef.current, ...add]);
+  };
+  // Входящее из Telegram во время работы агента: отвечаем в Telegram сразу, не дожидаясь
+  // конца текущего хода («рассеянность внимания»), результат кладём в отложенную ленту.
+  pumpBgRef.current = () => {
+    if (bgRunningRef.current) return;
+    bgRunningRef.current = true;
+    void (async () => {
+      try {
+        while (bgIncomingRef.current.length) {
+          const job = bgIncomingRef.current.shift()!;
+          const startedAt = Date.now();
+          let text = '';
+          let err = false;
+          try {
+            const res = await miniAgentReply([{ role: 'user', content: job.prompt }], useCloud.getState().chatModel, {
+              autoReply: true
+            });
+            text = String(res.text ?? '').trim();
+          } catch (e) {
+            text = 'Не получилось ответить в Telegram: ' + ((e as Error)?.message || 'ошибка');
+            err = true;
+          }
+          if (!text) text = 'Готово.';
+          deferredFeedRef.current.push(
+            { role: 'user', text: job.shown, at: startedAt },
+            { role: 'assistant', text, at: startedAt + 1, durationMs: Date.now() - startedAt, ...(err ? { error: true } : {}) }
+          );
+          if (!busyRef.current) flushDeferredRef.current();
+        }
+      } finally {
+        bgRunningRef.current = false;
+      }
+    })();
+  };
   // Сообщение из Telegram: показать в ленте мини-чата и сразу ответить без пользователя.
   pumpIncomingRef.current = () => {
     if (busyRef.current) return;
+    flushDeferredRef.current();
     const next = incomingRef.current.shift();
     if (!next) return;
     void showMiniChat();

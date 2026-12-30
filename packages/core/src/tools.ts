@@ -4239,6 +4239,7 @@ export const TOOL_LABELS: Record<string, string> = {
   sandbox: 'Песочница',
   planner: 'Календарь и дела',
   schedule: 'Отложенные задания',
+  tasks: 'ТаскМенеджер',
   subagent: 'Сабагент',
   tool_def: 'Пишу инструмент',
   import_page: 'Беру код страницы',

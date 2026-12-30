@@ -490,6 +490,27 @@ export function vmAddTask(text: string): VmTask | null {
   return task;
 }
 
+/** Переписать текст задачи (можно многострочно: первая строка — название, дальше шаги «[ ] шаг» / «[x] шаг»). */
+export function vmUpdateTask(id: string, text: string): VmTask | null {
+  const clean = String(text ?? '')
+    .replace(/\r/g, '')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 1200);
+  if (!id || !clean) return null;
+  let updated: VmTask | null = null;
+  const list = vmTasks().map((t) => {
+    if (t.id !== id) return t;
+    updated = { ...t, text: clean };
+    return updated;
+  });
+  if (!updated) return null;
+  saveTasks(list);
+  return updated;
+}
+
 /** Отметить задачу выполненной или снять отметку. */
 export function vmToggleTask(id: string, done?: boolean): VmTask[] {
   const list = vmTasks().map((t) => {
