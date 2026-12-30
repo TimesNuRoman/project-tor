@@ -2,7 +2,7 @@
  * Проверка Telegram-аккаунтов без настоящего Telegram (PANEL_TELEGRAM_FAKE=1):
  * вход, несколько аккаунтов, выбор основного, действия агента по каждому.
  *
- * Запуск: npm run test:telegram -w @panel/server
+ * Запуск: cd server && npm run test:telegram
  */
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';

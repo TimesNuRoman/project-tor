@@ -597,8 +597,9 @@ export default function IntegrationsScreen({
       setTg({ state: 'ready', st });
       setTgStep('creds');
       setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
+      setTgPending('');
+      setTgRenaming('');
       setTgNote({ ok: true, text: account ? 'Аккаунт Телеграм отключён — сессия удалена' : 'Все аккаунты Телеграм отключены — сессии удалены' });
-      if (account) setTgAdd(true);
     } catch (err) {
       setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось выйти из аккаунта' });
     } finally {
@@ -1472,12 +1473,7 @@ export default function IntegrationsScreen({
                           key={a.id}
                           data-telegram="account"
                           data-account={a.id}
-                          style={{
-                            border: '1px solid rgba(255,255,255,0.08)',
-                            borderRadius: 10,
-                            padding: 10,
-                            marginBottom: 8
-                          }}
+                          className="tg-acc"
                         >
                           <div className="gh-login" data-telegram="account-name">
                             {tgTitle(a)}
