@@ -1433,4 +1433,25 @@ html.tor-mini #root {
 }
 .mc-show-file-win:hover { color: var(--ink, var(--text)); background: var(--panel); }
 
+/* ── Свой браузер мини-чата: окно под перепиской ── */
+.mc .site-browser {
+  max-height: 46%;
+  margin: 4px 10px 6px;
+  flex: none;
+  min-height: 0;
+}
+.mc .site-frame {
+  height: auto;
+  flex: 1 1 auto;
+  min-height: 180px;
+  max-height: 38vh;
+}
+.mc.is-call .site-browser {
+  display: none;
+}
+.mc-icon.is-on {
+  background: rgba(255, 77, 46, 0.12);
+  color: var(--accent, #ff4d2e);
+}
+
 
