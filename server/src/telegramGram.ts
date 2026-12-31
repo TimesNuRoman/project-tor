@@ -10,6 +10,7 @@ import { computeCheck } from 'telegram/Password';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { transcribeLocal } from './stt.js';
+import { TelegramCallManager } from './telegramCalls.js';
 import { oggOpusToWav } from './voiceOgg.js';
 import type {
   TgAuthResult,
@@ -177,6 +178,17 @@ export function createTelegramBackend(): TgBackend {
   /** Эхо наших отправок: событие может прийти раньше, чем вернётся id сообщения. */
   const ownEchoes: { chatId: string; text: string; voice: boolean; at: number }[] = [];
   const transcribeWaiters = new Map<string, (text: string) => void>();
+  const callManager = new TelegramCallManager({
+    invoke: async (req: any) => requireClient().invoke(req),
+    resolveUser: async (ref: string) => {
+      const entity = await resolveEntity(ref);
+      const cn = String(entity?.className || entity?.constructor?.name || '');
+      if (cn !== 'User') throw new Error('Звонки возможны только с пользователем Telegram, а не с группой или каналом');
+      const userId = BigInt(String(entity.id ?? 0));
+      if (userId <= 0n) throw new Error('Не удалось определить пользователя для звонка');
+      return { userId, accessHash: BigInt(String(entity.accessHash ?? 0)), title: entityTitle(entity) };
+    }
+  });
 
   function rememberSent(chatId: string, id: number): void {
     if (!chatId || !id) return;
@@ -208,14 +220,20 @@ export function createTelegramBackend(): TgBackend {
     rawClient = c;
     c.addEventHandler((upd: any) => {
       try {
-        if (String(upd?.className ?? '') !== 'UpdateTranscribedAudio') return;
-        if (upd?.pending === true) return;
-        const key = String(upd?.transcriptionId ?? '');
-        if (!key) return;
-        const fn = transcribeWaiters.get(key);
-        if (!fn) return;
-        transcribeWaiters.delete(key);
-        fn(String(upd?.text ?? '').trim());
+        const cn = String(upd?.className ?? '');
+        if (cn === 'UpdateTranscribedAudio') {
+          if (upd?.pending === true) return;
+          const key = String(upd?.transcriptionId ?? '');
+          if (!key) return;
+          const fn = transcribeWaiters.get(key);
+          if (!fn) return;
+          transcribeWaiters.delete(key);
+          fn(String(upd?.text ?? '').trim());
+          return;
+        }
+        if (cn === 'UpdatePhoneCall' || cn === 'UpdatePhoneCallSignalingData') {
+          callManager.handleUpdate(upd);
+        }
       } catch {
         /* не ломаем обработчик апдейтов */
       }
@@ -1031,6 +1049,26 @@ export function createTelegramBackend(): TgBackend {
       }
     },
 
+    async callStart(opts) {
+      return await callManager.callStart(opts);
+    },
+
+    async callAnswer(opts) {
+      return await callManager.callAnswer(opts);
+    },
+
+    async callHangup() {
+      return await callManager.callHangup();
+    },
+
+    async callSay(text) {
+      return await callManager.callSay(text);
+    },
+
+    callStatus() {
+      return callManager.callStatus();
+    },
+
     onIncoming(cb: (msg: TgIncomingRaw) => void) {
       incomingCb = cb;
       if (client) attachIncoming(client);
@@ -1038,6 +1076,11 @@ export function createTelegramBackend(): TgBackend {
 
     async disconnect() {
       await this.cancelPending();
+      try {
+        await callManager.stop();
+      } catch {
+        /* ignore */
+      }
       if (client) {
         const c = client;
         client = null;

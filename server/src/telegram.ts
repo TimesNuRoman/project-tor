@@ -179,6 +179,12 @@ export interface TgBackend {
   wasSentByAgent?(chatId: string, id: number): boolean;
   /** Создать нового бота через диалог с @BotFather. */
   createBot?(opts: { name: string; username: string }): Promise<{ ok: boolean; token?: string; username?: string; name?: string; error?: string }>;
+  /** Голосовой звонок Telegram: позвонить пользователю и говорить голосом. */
+  callStart?(opts: { chat: string; goal?: string; greeting?: string; waitMs?: number }): Promise<Record<string, unknown>>;
+  callAnswer?(opts: { callId?: string; goal?: string; greeting?: string; waitMs?: number }): Promise<Record<string, unknown>>;
+  callHangup?(): Promise<Record<string, unknown>>;
+  callSay?(text: string): Promise<Record<string, unknown>>;
+  callStatus?(): Record<string, unknown>;
   /** Подписаться на входящие сообщения; бэкенд зовёт cb на каждое новое входящее. */
   onIncoming(cb: (msg: TgIncomingRaw) => void): void;
   /** Тестовый бэкенд: вызвать cb, будто пришло сообщение. */
@@ -1444,6 +1450,11 @@ export function normalizeTelegramAction(a: string): string {
     send_file: 'send_file', send_document: 'send_file', document: 'send_file', send_doc: 'send_file', file_message: 'send_file', отправь_файл: 'send_file',
     send_media: 'send_media', media_message: 'send_media', attach: 'send_media',
     send_voice: 'send_voice', voice: 'send_voice', voice_message: 'send_voice', send_voice_message: 'send_voice', голосовое: 'send_voice', озвучь: 'send_voice',
+    call: 'call', call_start: 'call', phone_call: 'call', позвони: 'call', звонок: 'call',
+    call_answer: 'call_answer', answer_call: 'call_answer', ответь_на_звонок: 'call_answer',
+    call_hangup: 'call_hangup', hangup: 'call_hangup', drop_call: 'call_hangup', положить_трубку: 'call_hangup',
+    call_say: 'call_say', say_call: 'call_say', скажи_в_звонок: 'call_say',
+    call_status: 'call_status', call_info: 'call_status', статус_звонка: 'call_status',
     forward: 'forward', forward_messages: 'forward', переслать: 'forward',
     delete: 'delete', delete_messages: 'delete', remove: 'delete', удалить: 'delete',
     read_mark: 'mark_read', mark_as_read: 'mark_read', seen: 'mark_read', mark: 'mark_read',
@@ -1554,7 +1565,7 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
     });
   }
   if (!action) {
-    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | send_voice | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove | test_bot_incoming' };
+    return { ok: false, error: 'Укажи действие: status | accounts | inbox | chats | chat_info | members | read | search | send | send_voice | call | call_answer | call_hangup | call_say | call_status | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove | test_bot_incoming' };
   }
   // Действия с ботами (кроме создания через @BotFather) не требуют аккаунта Telegram.
   if (action !== 'bot_create') {
@@ -1600,6 +1611,45 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
         bot: added.bot,
         ...(created.username ? { username: created.username } : {})
       };
+    }
+    if (action === 'call') {
+      if (typeof be.callStart !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
+      const chat = String(input.chat ?? input.to ?? input.user ?? '').trim();
+      if (!chat) return { ok: false, error: 'Укажи кому звонить: chat — имя, @username или id пользователя' };
+      const r = await be.callStart({
+        chat,
+        goal: String(input.goal ?? input.task ?? input.purpose ?? input.text ?? '').trim(),
+        greeting: String(input.greeting ?? '').trim(),
+        ...(input.waitMs !== undefined ? { waitMs: Number(input.waitMs) } : {})
+      });
+      return { account: tag, ok: r.ok !== false, ...r };
+    }
+    if (action === 'call_answer') {
+      if (typeof be.callAnswer !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
+      const r = await be.callAnswer({
+        callId: String(input.callId ?? input.id ?? '').trim(),
+        goal: String(input.goal ?? input.task ?? input.purpose ?? input.text ?? '').trim(),
+        greeting: String(input.greeting ?? '').trim(),
+        ...(input.waitMs !== undefined ? { waitMs: Number(input.waitMs) } : {})
+      });
+      return { account: tag, ok: r.ok !== false, ...r };
+    }
+    if (action === 'call_hangup') {
+      if (typeof be.callHangup !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
+      const rh = await be.callHangup();
+      return { account: tag, ok: rh.ok !== false, ...rh };
+    }
+    if (action === 'call_say') {
+      if (typeof be.callSay !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
+      const text = String(input.text ?? input.message ?? '').trim();
+      if (!text) return { ok: false, error: 'Укажи что сказать: text' };
+      const rs = await be.callSay(text);
+      return { account: tag, ok: rs.ok !== false, ...rs };
+    }
+    if (action === 'call_status') {
+      if (typeof be.callStatus !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
+      const rc = be.callStatus();
+      return { account: tag, ok: rc.ok !== false, ...rc };
     }
     if (action === 'test_incoming') {
       if (process.env.PANEL_TELEGRAM_FAKE !== '1') return { ok: false, error: 'Только для тестов' };

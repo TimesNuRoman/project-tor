@@ -16,7 +16,9 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   description:
     'Telegram пользователя (его аккаунт, вход Интеграции → Телеграм): чаты и сообщения от его имени. ' +
     'О новых входящих приложение показывает уведомление; action inbox — недавние входящие, send — ответить (replyTo). ' +
-    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|send_voice|send_photo|send_file|forward|delete|mark_read|download|bots|bot_create|bot_add|bot_info|bot_set|bot_commands|bot_webhook|bot_send|bot_updates|bot_remove. ' +
+    'Звонки Telegram: call — позвонить пользователю и говорить голосом (chat, goal — зачем звонок и что нужно сказать, greeting — первая фраза, waitMs — сколько ждать ответа); call_status — активный и входящие звонки; ' +
+    'call_answer — ответить на входящий звонок (callId, goal, greeting); call_hangup — завершить звонок; call_say — сказать фразу в активном звонке (text). Голос собеседника распознаётся, ответ озвучивается. ' +
+    'action: status|accounts|inbox|test|chats|chat_info|members|read|search|send|send_voice|call|call_status|call_answer|call_hangup|call_say|send_photo|send_file|forward|delete|mark_read|download|bots|bot_create|bot_add|bot_info|bot_set|bot_commands|bot_webhook|bot_send|bot_updates|bot_remove. ' +
     'Аккаунтов может быть несколько: без account — основной, с account — указанный (подпись, id, @username, телефон), ' +
     'accounts — список всех подключённых. ' +
     'chat — имя, @username, id, t.me/…; chats — filter all|unread|archive, query; read — offsetId, topic; ' +
@@ -32,7 +34,7 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | send_voice | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' },
+      action: { type: 'string', description: 'status | accounts | inbox | test | chats | chat_info | members | read | search | send | send_voice | call | call_status | call_answer | call_hangup | call_say | send_photo | send_file | forward | delete | mark_read | download | bots | bot_create | bot_add | bot_info | bot_set | bot_commands | bot_webhook | bot_send | bot_updates | bot_remove' },
       account: { type: 'string', description: 'Аккаунт: подпись, id, @username или телефон. Пусто — основной' },
       chat: { type: 'string', description: 'Чат: имя, @username, id или ссылка t.me/…' },
       to: { type: 'string', description: 'Чат-получатель для forward' },
@@ -58,7 +60,11 @@ export const TELEGRAM_TOOL_SCHEMA: ToolSchema = {
       shortDescription: { type: 'string', description: 'Короткое описание бота для bot_set (до 120 символов)' },
       commands: { type: 'string', description: 'Команды бота для bot_commands: по одной в строке, например «start — Запуск бота»' },
       webhook: { type: 'string', description: 'URL webhook для bot_webhook (https://…); "-" — удалить; пусто — показать' },
-      clear: { type: 'boolean', description: 'Очистить команды (bot_commands) или удалить webhook (bot_webhook)' }
+      clear: { type: 'boolean', description: 'Очистить команды (bot_commands) или удалить webhook (bot_webhook)' },
+      goal: { type: 'string', description: 'Цель звонка: зачем звонишь и что нужно сказать/узнать (call, call_answer)' },
+      greeting: { type: 'string', description: 'Первая фраза в звонке (call, call_answer)' },
+      callId: { type: 'string', description: 'Id входящего звонка для call_answer' },
+      waitMs: { type: 'number', description: 'Сколько ждать ответа/соединения, мс (call, call_answer)' }
     },
     required: ['action']
   }
@@ -206,6 +212,25 @@ function fmtResult(action: string, r: Record<string, unknown>): TelegramOut {
       );
     });
     return { summary: cap('Входящие сообщения Телеграм (' + list.length + '):\n' + lines.join('\n') + (auto ? '\n' + auto.trim() : '')) };
+  }
+  if (action === 'call' || action === 'call_answer' || action === 'call_hangup' || action === 'call_say' || action === 'call_status') {
+    const c = r.call && typeof r.call === 'object' ? (r.call as Record<string, unknown>) : r.active && typeof r.active === 'object' ? (r.active as Record<string, unknown>) : null;
+    if (action === 'call_hangup') return { summary: 'Звонок завершён.' };
+    if (action === 'call_say') return { summary: 'Фраза сказана в звонке.' };
+    if (action === 'call_status') {
+      const inc = Array.isArray(r.incoming) ? (r.incoming as Record<string, unknown>[]) : [];
+      let out = c ? 'Активный звонок: ' + String(c.title ?? c.userId ?? '') + ' · ' + String(c.phase ?? '') + (c.error ? ' · ' + String(c.error) : '') + '.' : 'Активного звонка нет.';
+      if (inc.length) out += ' Входящие: ' + inc.map((i) => String(i.id ?? '') + ' от ' + String(i.userId ?? '')).join(', ') + '.';
+      return { summary: out };
+    }
+    if (!c) return { summary: 'Звонок не начат.' };
+    const phase = String(c.phase ?? '');
+    return {
+      summary:
+        (action === 'call_answer' ? 'Отвечаем на звонок ' : 'Звоним ') + String(c.title || c.userId || '') + ': ' + phase +
+        (c.error ? ' · ' + String(c.error) : '') +
+        (phase === 'connected' ? ' — соединение установлено, агент говорит голосом.' : phase === 'calling' ? ' — ждём, пока собеседник ответит.' : '')
+    };
   }
   if (action === 'test') return { summary: 'Телеграм на связи: ' + String(r.summary ?? 'вход работает') + '.' };
   if (action === 'chats') {

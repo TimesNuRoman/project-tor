@@ -12,6 +12,7 @@ apps/desktop/node_modules/
 
 # Данные личного сервера и временные файлы
 server/data/
+/data/
 .dsml.tmp
 
 # собранный установщик

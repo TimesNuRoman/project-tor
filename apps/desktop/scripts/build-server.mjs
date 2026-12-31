@@ -41,7 +41,7 @@ await build({
     })
   },
   // нативный движок вырезания фона: .node и .dll в бандл не завернуть — кладём node_modules рядом
-  external: ['onnxruntime-node'],
+  external: ['onnxruntime-node', 'ntgcalls'],
   // CJS-зависимости зовут require('node:…') и __dirname — в ESM-сборке даём им настоящие require/__dirname.
   banner: {
     js:
@@ -141,6 +141,37 @@ function copyOrtRuntime() {
 }
 
 copyOrtRuntime();
+
+// ntgcalls: нативный модуль звонков Telegram — кладём пакет и его бинарник рядом с бандлом.
+function copyNtgcalls() {
+  const nm = resolve(here, '../src-tauri/resources/server/node_modules');
+  const srcPkg = resolve(root, 'server/node_modules/ntgcalls');
+  if (!existsSync(srcPkg)) {
+    console.warn('ntgcalls не установлен — звонки Telegram в сервере будут недоступны');
+    return;
+  }
+  const destPkg = resolve(nm, 'ntgcalls');
+  mkdirSync(destPkg, { recursive: true });
+  for (const f of ['package.json', 'index.js', 'index.mjs', 'index.d.ts']) {
+    if (existsSync(resolve(srcPkg, f))) copyFileSync(resolve(srcPkg, f), resolve(destPkg, f));
+  }
+  // Только бинарник целевой платформы: на Windows-сборке это @ntgcalls/win32-x64
+  // (linux-варианты в установщик не попадают).
+  const plat = process.platform + '-' + process.arch;
+  const candidates = [plat, plat + '-musl'].filter((n, i) => i === 1 ? (process.platform === 'linux' && !existsSync(resolve(root, 'server/node_modules/@ntgcalls', plat))) : existsSync(resolve(root, 'server/node_modules/@ntgcalls', n)));
+  if (!candidates.length) {
+    console.warn('ntgcalls: нет бинарника @ntgcalls/' + plat + ' — звонки Telegram будут недоступны');
+    return;
+  }
+  for (const name of candidates) {
+    const from = resolve(root, 'server/node_modules/@ntgcalls', name);
+    const to = resolve(nm, '@ntgcalls', name);
+    mkdirSync(to, { recursive: true });
+    cpSync(from, to, { recursive: true });
+  }
+  console.log('ntgcalls →', destPkg, candidates.join(', '));
+}
+copyNtgcalls();
 
 // Фронт для телефона: личный сервер на компьютере отдаёт само приложение
 // (доступ с других устройств). Большие каталоги, нужные только окну редактора,
