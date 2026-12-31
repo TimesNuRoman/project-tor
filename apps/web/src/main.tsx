@@ -5,6 +5,7 @@ import AppTitleBar from './components/AppTitleBar';
 import MiniChat from './components/MiniChat';
 import DavydPage from './components/DavydPage';
 import DavydHost from './components/DavydHost';
+import ExportDialog from './components/ExportDialog';
 import { LivePage, LiveWindowHost } from './lib/liveWin';
 import JoinScreen from './components/JoinScreen';
 import NotifyLayer from './components/NotifyLayer';
@@ -44,6 +45,7 @@ import './styles/mini.css';
 import './styles/remote.css';
 import './styles/cloud.css';
 import './styles/notify.css';
+import './styles/export.css';
 
 type TauriWindow = Window & {
   __TAURI__?: { core?: { invoke: (cmd: string) => Promise<unknown> } };
@@ -145,6 +147,7 @@ if (isLive) {
       <React.StrictMode>
         <App />
         <DavydHost />
+        <ExportDialog />
         <LiveWindowHost />
         <NotifyLayer />
       </React.StrictMode>

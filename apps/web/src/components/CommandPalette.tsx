@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { exportHtml, exportSvg, type Document } from '@panel/core';
-import { downloadText } from '../lib/persist';
-import { saveDesign } from '../lib/designFile';
+import { downloadText, localActiveId } from '../lib/persist';
+import { designTitle, saveDesign } from '../lib/designFile';
+import { openExportDialog } from '../lib/exportUi';
 import { useEditor, type Tool } from '../state';
 import { openAnimStudio } from '../lib/animUi';
 import { openBackdrop, openBrandBook, openComposition, openDesignCode, openFontGen, openLettering } from '../lib/designUi';
@@ -37,6 +38,12 @@ export default function CommandPalette({
       { id: 'undo', title: 'Отменить', hint: 'Ctrl+Z', run: () => s.undo() },
       { id: 'redo', title: 'Повторить', hint: 'Ctrl+Shift+Z', run: () => s.redo() },
       { id: 'save-design', title: 'Сохранить .design', hint: 'Ctrl+S', run: () => saveDesign(store().doc) },
+      {
+        id: 'export-project',
+        title: 'Экспорт проекта…',
+        hint: 'PDF, PNG, SVG, HTML, .design',
+        run: () => openExportDialog({ title: designTitle() || 'Проект', doc: store().doc, projectId: localActiveId() })
+      },
       { id: 'export-html', title: 'Экспорт в HTML+CSS', run: () => downloadText('design.html', exportHtml(store().doc), 'text/html') },
       { id: 'export-svg', title: 'Экспорт в SVG', run: () => downloadText('design.svg', exportSvg(store().doc), 'image/svg+xml') },
       { id: 'anim-studio', title: 'Векторная анимация', run: () => openAnimStudio() },

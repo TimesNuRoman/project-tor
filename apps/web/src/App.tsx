@@ -38,7 +38,8 @@ import { setFileContextProvider } from './lib/storage';
 import { syncChatScope } from './lib/chat';
 import { backfillLiveProjectsFromChats } from './lib/liveProjects';
 import { trackFeatureUse } from './lib/usageStats';
-import { saveDesign } from './lib/designFile';
+import { designTitle, saveDesign } from './lib/designFile';
+import { openExportDialog } from './lib/exportUi';
 import { useCloud } from './lib/cloud';
 import { connectBridge, disconnectBridge } from './lib/bridge';
 import {
@@ -919,6 +920,22 @@ export default function App() {
             </button>
           </div>
           <div className="canvas-actions">
+            <button
+              className="icon-btn"
+              title="Экспорт проекта"
+              aria-label="Экспорт проекта"
+              onClick={() => {
+                const cl = useCloud.getState();
+                const proj = cl.projectId ? cl.projects.find((p) => p.id === cl.projectId) : null;
+                openExportDialog({
+                  title: proj?.title || designTitle() || 'Проект',
+                  doc: useEditor.getState().doc,
+                  projectId: cl.projectId || localActiveId() || null
+                });
+              }}
+            >
+              <Icon name="export" size={22} />
+            </button>
             <button className="icon-btn" title="Отменить (Ctrl+Z)" onClick={undo}>
               <Icon name="undo" size={22} />
             </button>

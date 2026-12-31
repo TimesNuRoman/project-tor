@@ -2965,3 +2965,44 @@
     animation: none;
   }
 }
+
+/* ===== Экспорт из карточки «Недавние проекты» ===== */
+.pm-cover-wrap {
+  position: relative;
+  flex: none;
+  width: 152px;
+}
+.pm-cover-exp {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  background: color-mix(in srgb, var(--panel) 80%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 6px 16px -6px rgba(16, 24, 40, 0.35);
+  opacity: 0;
+  transition: opacity 0.16s ease, transform 0.16s ease, background 0.16s ease;
+}
+.pm-cover-exp:hover {
+  background: var(--panel);
+  transform: scale(1.06);
+}
+.pm-cover-wrap:hover .pm-cover-exp,
+.pm-cover-exp:focus-visible {
+  opacity: 1;
+}
+@media (hover: none) {
+  .pm-cover-exp { opacity: 1; }
+}
+@media (min-width: 900px) {
+  .pm-cover-wrap { width: 176px; }
+}

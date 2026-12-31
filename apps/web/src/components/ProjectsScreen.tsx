@@ -23,6 +23,7 @@ import { makeThumb } from '../lib/thumbs';
 import { api } from '../lib/api';
 import { openDesign } from '../lib/designFile';
 import { openCurrentPreview, openPreviewSource } from '../lib/mockPreview';
+import { openExportDialog } from '../lib/exportUi';
 import { dropChatScope, pruneOrphanChats, syncChatScope } from '../lib/chat';
 import type { Document } from '@panel/core';
 
@@ -376,6 +377,31 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
     return openCloud(id, src, info);
   };
 
+  /** Экспорт проекта из «Недавних»: догружаем документ (локальный/облачный) и открываем диалог. */
+  const exportRecent = async (r: { id: string; title: string }) => {
+    try {
+      let d: Document | null = null;
+      let pid: string | null = null;
+      if (r.id === 'draft' || r.id === 'local') {
+        d = useEditor.getState().doc;
+      } else if (r.id.startsWith('lp:')) {
+        pid = r.id.slice(3);
+        d = await loadLocalProjectDoc(pid);
+      } else if (r.id.startsWith('cl:')) {
+        pid = r.id.slice(3);
+        const res = await api.loadProject(pid);
+        d = (res.project.doc as Document) ?? null;
+      }
+      if (!d) {
+        setNote('Не удалось загрузить проект для экспорта');
+        return;
+      }
+      openExportDialog({ title: r.title, doc: d, projectId: pid });
+    } catch (e) {
+      setNote('Не удалось загрузить проект для экспорта: ' + ((e as Error)?.message || 'ошибка'));
+    }
+  };
+
   const openFile = async () => {
     try {
       const parsed = await openDesign();
@@ -491,6 +517,14 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
   const menuItems = (kind: 'local' | 'cloud', p: { id: string; title: string; pinned?: boolean }): MenuItem[] => {
     const key = kind + ':' + p.id;
     const items: MenuItem[] = [];
+    items.push({
+      label: 'Экспорт…',
+      icon: 'download',
+      action: () => {
+        setMenuFor(null);
+        void exportRecent({ id: kind + ':' + p.id, title: p.title });
+      }
+    });
     items.push({
       label: 'Смотреть в браузере',
       icon: 'monitor',
@@ -707,24 +741,37 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
             <h2 className="pm-h">Недавние проекты</h2>
             <div className="pm-carousel">
               {recent.map((r) => (
-                <button
-                  key={r.id}
-                  className="pm-cover"
-                  onClick={(e) =>
-                    void openById(r.id, e.currentTarget.querySelector('.pm-art'), {
-                      thumb: r.thumb,
-                      icon: 'frame',
-                      tone: r.tone,
-                      title: r.title
-                    })
-                  }
-                >
-                  <span className={'pm-art ' + r.tone}>
-                    {r.thumb ? <img className="pm-art-img" src={r.thumb} alt="" /> : <Icon name="frame" size={34} />}
-                    <span className="pm-art-label">{r.title}</span>
-                  </span>
-                  <span className="pm-art-sub">{r.sub}</span>
-                </button>
+                <div key={r.id} className="pm-cover-wrap">
+                  <button
+                    className="pm-cover"
+                    onClick={(e) =>
+                      void openById(r.id, e.currentTarget.querySelector('.pm-art'), {
+                        thumb: r.thumb,
+                        icon: 'frame',
+                        tone: r.tone,
+                        title: r.title
+                      })
+                    }
+                  >
+                    <span className={'pm-art ' + r.tone}>
+                      {r.thumb ? <img className="pm-art-img" src={r.thumb} alt="" /> : <Icon name="frame" size={34} />}
+                      <span className="pm-art-label">{r.title}</span>
+                    </span>
+                    <span className="pm-art-sub">{r.sub}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="pm-cover-exp"
+                    aria-label="Экспорт проекта"
+                    title="Экспорт проекта"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void exportRecent(r);
+                    }}
+                  >
+                    <Icon name="download" size={16} />
+                  </button>
+                </div>
               ))}
             </div>
           </section>
