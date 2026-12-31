@@ -12,6 +12,7 @@ import { notifyUser } from './notify';
 import { miniAgentReply } from './agent';
 import { sendMiniBridge } from './miniBridge';
 import { useCloud } from './cloud';
+import { chatCtxAddIncoming, chatCtxKey, chatCtxPromptBlock, chatCtxRecordSteps } from './chatContexts';
 
 const CURSOR_KEY = 'panel.ig.cursor';
 const WAIT_MS = 20000;
@@ -22,7 +23,7 @@ const BATCH_MAX_MS = 3500;
 
 let started = false;
 let autoRunning = false;
-const autoQueue: { ev: IgIncomingEvent; prompt: string }[] = [];
+const autoQueue: { ev: IgIncomingEvent; prompt: string; ctxKey: string }[] = [];
 
 interface Batch {
   key: string;
@@ -104,8 +105,14 @@ function replyPromptFor(ev: IgIncomingEvent): string {
     ' (диалог id: ' + ev.chatId + (ev.userId ? ', id собеседника: ' + ev.userId : '') + '): ' + text + '. ' +
     'Посмотри переписку инструментом instagram: action messages, chat "' + ev.chatId + '", затем ответь инструментом instagram: action send' +
     (ev.userId ? ', to "' + ev.userId + '"' : '') + ', text "…". ' +
-    'Сначала пойми суть и отправь готовый ответ от моего имени.'
+    'Сначала пойми суть и отправь готовый ответ от моего имени.' + chatCtxPromptBlock(igCtxKey(ev))
   );
+}
+
+function igCtxKey(b: Batch | IgIncomingEvent): string {
+  const account = 'account' in b ? b.account : null;
+  const chatId = String(b.chatId);
+  return chatCtxKey('instagram', String(account || 'default') + ':' + chatId);
 }
 
 function buildAutoPrompt(b: Batch, evs: IgIncomingEvent[]): string {
@@ -119,6 +126,7 @@ function buildAutoPrompt(b: Batch, evs: IgIncomingEvent[]): string {
       return '- id ' + ev.messageId + ' · ' + (ev.at ? new Date(ev.at).toLocaleString('ru-RU') + ' · ' : '') + '«' + (body || '(без текста)') + '»' + attachmentNote(ev);
     })
     .join('\n');
+  const ctxBlock = chatCtxPromptBlock(igCtxKey(first));
   const attachNote = evs.some((e) => !(String(e.text || '').trim()) && (e.attachments?.length ?? 0) > 0)
     ? ' У части сообщений только вложение без текста — не выдумывай подробностей, суди по подписи к типу вложения.'
     : '';
@@ -139,7 +147,7 @@ function buildAutoPrompt(b: Batch, evs: IgIncomingEvent[]): string {
     'Написал(а) ' + who + (first.name ? ' (' + first.name + ')' : '') +
     ' в личные сообщения (диалог id: ' + first.chatId + (first.userId ? ', id собеседника: ' + first.userId : '') + ').' +
     attachNote + (many ? '\nСообщения подряд (' + evs.length + '):\n' : ' Сообщение (id ' + last.messageId + '): ') +
-    list + batchRule + styleRule + sendRule + skipRule
+    list + ctxBlock + batchRule + styleRule + sendRule + skipRule
   );
 }
 
@@ -150,7 +158,8 @@ async function pumpAutoReplies(): Promise<void> {
     while (autoQueue.length) {
       const job = autoQueue.shift()!;
       try {
-        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: 'instagram' });
+        const res = await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: 'instagram' });
+        chatCtxRecordSteps(job.ctxKey, 'instagram', res.steps);
       } catch (e) {
         console.warn('[instagram] автоответ не удался:', (e as Error)?.message ?? e);
       }
@@ -187,14 +196,19 @@ async function flushBatch(key: string): Promise<void> {
   }
   if (!fresh.length) return;
   const prompt = buildAutoPrompt(b, fresh);
+  const ctxKey = igCtxKey(fresh[0]);
+  for (const ev of fresh) {
+    const body = String(ev.text || '').trim() || (ev.attachments?.length ? '[вложение: ' + ev.attachments.map((a) => a.type || 'файл').join(', ') + ']' : '(без текста)');
+    chatCtxAddIncoming(ctxKey, 'instagram', whoOf(ev), body);
+  }
   let handed = false;
   try {
-    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt, source: 'instagram' });
+    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt, source: 'instagram', ctxKey });
   } catch {
     handed = false;
   }
   if (handed) return;
-  autoQueue.push({ ev: fresh[fresh.length - 1], prompt });
+  autoQueue.push({ ev: fresh[fresh.length - 1], prompt, ctxKey });
   void pumpAutoReplies();
 }
 

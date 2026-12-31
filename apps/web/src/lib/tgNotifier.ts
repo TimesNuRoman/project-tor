@@ -12,6 +12,7 @@ import { notifyUser } from './notify';
 import { miniAgentReply } from './agent';
 import { sendMiniBridge } from './miniBridge';
 import { useCloud } from './cloud';
+import { chatCtxAddIncoming, chatCtxKey, chatCtxPromptBlock, chatCtxRecordSteps } from './chatContexts';
 
 const CURSOR_KEY = 'panel.tg.cursor';
 const WAIT_MS = 20000;
@@ -38,7 +39,7 @@ const MEDIA_LABEL: Record<string, string> = {
 
 let started = false;
 let autoRunning = false;
-const autoQueue: { ev: TgIncomingEvent; prompt: string }[] = [];
+const autoQueue: { ev: TgIncomingEvent; prompt: string; ctxKey: string }[] = [];
 
 interface Batch {
   key: string;
@@ -121,6 +122,12 @@ function isGroupAddressed(ev: TgIncomingEvent): boolean {
   return ev.chatType === 'group' && (ev.mentionsMe === true || ev.replyToMe === true);
 }
 
+/** Ключ контекста именно этого чата (аккаунт/бот + chatId). */
+function tgCtxKey(ev: TgIncomingEvent): string {
+  if (isBotEvent(ev)) return chatCtxKey('telegram', 'bot:' + botTagOf(ev).replace(/^@/, '') + ':' + ev.chatId);
+  return chatCtxKey('telegram', String(ev.accountId || ev.accountLabel || 'default') + ':' + ev.chatId);
+}
+
 /**
  * Кому из входящих вообще передаём агенту. Отсекаем только служебное:
  * исходящие владельца в обычных чатах (не «Избранное») и ботов (иначе возможен
@@ -140,17 +147,18 @@ function autoEligible(ev: TgIncomingEvent, autoReply: boolean): boolean {
 
 function replyPromptFor(ev: TgIncomingEvent): string {
   const text = ev.text && ev.text.trim() ? '«' + ev.text.trim().slice(0, 700) + '»' : 'вложение (' + messageText(ev) + ')';
+  const ctxBlock = chatCtxPromptBlock(tgCtxKey(ev));
   if (isBotEvent(ev)) {
     return (
       'Пользователь ' + ev.from + ' написал боту ' + botTagOf(ev) + ' (chat id: ' + ev.chatId + ', сообщение id ' + ev.messageId + '): ' + text + '. ' +
-      'Ответь от имени бота инструментом telegram: action bot_send, bot "' + botTagOf(ev) + '", chat "' + ev.chatId + '", text "…", replyTo ' + ev.messageId + '.'
+      'Ответь от имени бота инструментом telegram: action bot_send, bot "' + botTagOf(ev) + '", chat "' + ev.chatId + '", text "…", replyTo ' + ev.messageId + '.' + ctxBlock
     );
   }
   return (
     'В Telegram написал(а) ' + ev.from + ' в чат «' + ev.chatTitle + '» (chat id: ' + ev.chatId +
     ', сообщение id ' + ev.messageId + '): ' + text + '. ' +
     'Ответь ему в Telegram через инструмент telegram: action send, chat "' + ev.chatId + '", replyTo ' + ev.messageId + '. ' +
-    'Сначала пойми суть и отправь готовый ответ от моего имени.'
+    'Сначала пойми суть и отправь готовый ответ от моего имени.' + ctxBlock
   );
 }
 
@@ -206,6 +214,7 @@ async function buildBotPrompt(b: Batch, evs: TgIncomingEvent[], bot: TgIncomingE
   const exclude = new Set(evs.map((e) => Number(e.messageId)));
   const botTag = botTagOf(bot);
   const history = await botHistoryLines(String(bot.botUsername || bot.botId || '').replace(/^@/, ''), first.chatId, exclude);
+  const ctxBlock = chatCtxPromptBlock(tgCtxKey(bot));
   const list = evs
     .map((ev) => {
       const body = String(ev.text || '').trim().slice(0, 1200);
@@ -218,7 +227,7 @@ async function buildBotPrompt(b: Batch, evs: TgIncomingEvent[], bot: TgIncomingE
   return (
     'Это автоматический ответ на сообщение, которое написали Telegram-боту ' + botTag + (bot.botName ? ' (' + bot.botName + ')' : '') + '. ' +
     'Пишет ' + (first.from || 'пользователь') + ' в чате «' + first.chatTitle + '» (chat id: ' + first.chatId + ').' +
-    (many ? '\nСообщения подряд (' + evs.length + '):\n' : ' Сообщение (id ' + last.messageId + '):\n') + list + historyBlock + '\n' +
+    (many ? '\nСообщения подряд (' + evs.length + '):\n' : ' Сообщение (id ' + last.messageId + '):\n') + list + ctxBlock + historyBlock + '\n' +
     'Ты отвечаешь от имени этого бота, а не от имени владельца. Ответь инструментом telegram: action bot_send, bot "' + botTag + '", chat "' + first.chatId + '", text "…"' +
     (many ? '' : ', replyTo ' + last.messageId) + '. ' +
     'Если это /start или приветствие — поздоровайся и коротко скажи, что умеет бот (посмотри bot_info: описание и команды). ' +
@@ -237,6 +246,7 @@ async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[], preloaded?: str
   const many = evs.length > 1;
   const exclude = new Set(evs.map((e) => Number(e.messageId)));
   const history = preloaded ?? (await chatHistoryLines(first.chatId, exclude));
+  const ctxBlock = chatCtxPromptBlock(tgCtxKey(first));
 
   const addressed = evs.some((e) => e.mentionsMe || e.replyToMe);
   const kind = selfChat
@@ -294,7 +304,7 @@ async function buildAutoPrompt(b: Batch, evs: TgIncomingEvent[], preloaded?: str
     'Это автоматический ответ на входящее сообщение в Telegram — отвечай сразу, одним действием. ' +
     'Аккаунт Telegram: ' + first.accountLabel + '. ' + kind + ' (chat id: ' + first.chatId + ').' + voiceNote + attachmentNote +
     (many ? '\nСообщения подряд (' + evs.length + '):\n' : ' Сообщение (id ' + last.messageId + '): ') +
-    list + historyBlock + '\n' + groupRule + batchRule + styleRule + sendRule + skipRule
+    list + ctxBlock + historyBlock + '\n' + groupRule + batchRule + styleRule + sendRule + skipRule
   );
 }
 
@@ -305,7 +315,8 @@ async function pumpAutoReplies(): Promise<void> {
     while (autoQueue.length) {
       const job = autoQueue.shift()!;
       try {
-        await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: 'telegram' });
+        const res = await miniAgentReply([{ role: 'user', content: job.prompt }], modelNow(), { autoReply: 'telegram' });
+        chatCtxRecordSteps(job.ctxKey, 'telegram', res.steps);
       } catch (e) {
         console.warn('[telegram] автоответ не удался:', (e as Error)?.message ?? e);
       }
@@ -369,17 +380,23 @@ async function flushBatch(key: string): Promise<void> {
     prompt = replyPromptFor(fresh[fresh.length - 1]) +
       ' Ответь в манере владельца. Если отвечать не нужно — ничего не отправляй.';
   }
+  const ctxKey = tgCtxKey(fresh[0]);
+  for (const ev of fresh) {
+    const who = ev.out || isSelfEvent(ev) ? 'Владелец' : ev.from || ev.chatTitle || 'собеседник';
+    const body = String(ev.text || '').trim() || (ev.media ? '[' + (MEDIA_LABEL[ev.media] ?? ev.media) + ']' : '(без текста)');
+    chatCtxAddIncoming(ctxKey, 'telegram', ev.botUsername ? (ev.from || 'пользователь') : who, body);
+  }
   // Сначала отдаём входящее в окно мини-чата: там оно появляется в ленте и агент
   // сразу отвечает сам. Если мини-чат не открыт (браузер без вкладки #/mini) —
   // отвечаем прямо из этого окна, чтобы сообщение не осталось без ответа.
   let handed = false;
   try {
-    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt, source: 'telegram' });
+    handed = await sendMiniBridge({ kind: 'incoming', shown: batchLabel(fresh), prompt, source: 'telegram', ctxKey });
   } catch {
     handed = false;
   }
   if (handed) return;
-  autoQueue.push({ ev: fresh[fresh.length - 1], prompt });
+  autoQueue.push({ ev: fresh[fresh.length - 1], prompt, ctxKey });
   void pumpAutoReplies();
 }
 

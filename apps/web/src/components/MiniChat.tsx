@@ -11,6 +11,7 @@ import { VoiceCall, useVoiceCall } from './VoiceCall';
 import { VoiceSheet } from './VoiceHex';
 import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
 import { registerMiniBridge } from '../lib/miniBridge';
+import { chatCtxRecordSteps } from '../lib/chatContexts';
 import { isDesktopShell } from '../lib/desktopWin';
 import type { BranchEvent } from '../lib/fork';
 import { peekTurnUsage, resetTurnUsage, startTurnUsage, takeTurnUsage, type TurnUsage } from '../lib/aiUsage';
@@ -280,10 +281,10 @@ export default function MiniChat() {
   /** Сообщения, написанные во время работы агента: уходят в модель на следующем шаге. */
   const pendingRef = useRef<{ qid: string; text: string }[]>([]);
   /** Входящие (Telegram/Instagram), присланные основным окном: показываем и отвечаем сразу. */
-  const incomingRef = useRef<{ shown: string; prompt: string; source?: 'telegram' | 'instagram' }[]>([]);
+  const incomingRef = useRef<{ shown: string; prompt: string; source?: 'telegram' | 'instagram'; ctxKey?: string }[]>([]);
   const pumpIncomingRef = useRef<() => void>(() => {});
   /** Входящие, пришедшие во время работы агента: отвечаем в мессенджер сразу фоном. */
-  const bgIncomingRef = useRef<{ shown: string; prompt: string; source?: 'telegram' | 'instagram' }[]>([]);
+  const bgIncomingRef = useRef<{ shown: string; prompt: string; source?: 'telegram' | 'instagram'; ctxKey?: string }[]>([]);
   const bgRunningRef = useRef(false);
   const pumpBgRef = useRef<() => void>(() => {});
   /** Реплики фонового автоответа, которые покажем в ленте, когда основной ответ дописан. */
@@ -322,10 +323,10 @@ export default function MiniChat() {
         if (busyRef.current) {
           // Агент занят — не ждём конца его работы: отвечаем в Telegram сразу фоном,
           // а этап диалога встанет в ленту после текущего ответа.
-          bgIncomingRef.current.push({ shown: msg.shown, prompt: msg.prompt, source: msg.source });
+          bgIncomingRef.current.push({ shown: msg.shown, prompt: msg.prompt, source: msg.source, ctxKey: msg.ctxKey });
           pumpBgRef.current();
         } else {
-          incomingRef.current.push({ shown: msg.shown, prompt: msg.prompt, source: msg.source });
+          incomingRef.current.push({ shown: msg.shown, prompt: msg.prompt, source: msg.source, ctxKey: msg.ctxKey });
           pumpIncomingRef.current();
         }
       }
@@ -447,7 +448,7 @@ export default function MiniChat() {
   /** Отправить сообщение модели и дописать потоковый ответ. Возвращает текст ответа. */
   const runReply = async (
     text: string,
-    opts?: { queued?: boolean; display?: string; autoReply?: boolean | 'telegram' | 'instagram' }
+    opts?: { queued?: boolean; display?: string; autoReply?: boolean | 'telegram' | 'instagram'; ctxKey?: string }
   ): Promise<string> => {
     if (busyRef.current || (!text && !opts?.queued)) return '';
     const now = Date.now();
@@ -568,6 +569,9 @@ export default function MiniChat() {
         },
         onReasoning: (delta) => pushTimeline({ kind: 'think', text: delta }, true),
         onStep: (step) => {
+          if (opts?.ctxKey && (step.tool === 'telegram' || step.tool === 'instagram')) {
+            chatCtxRecordSteps(opts.ctxKey, step.tool, [step]);
+          }
           const label = stepLabel(step);
           const summary = String(step.summary ?? '').slice(0, 400);
           patchLast((last) => ({
@@ -715,7 +719,12 @@ export default function MiniChat() {
           let err = false;
           try {
             const res = await miniAgentReply([{ role: 'user', content: job.prompt }], useCloud.getState().chatModel, {
-              autoReply: job.source ?? true
+              autoReply: job.source ?? true,
+              onStep: (step) => {
+                if (job.ctxKey && (step.tool === 'telegram' || step.tool === 'instagram')) {
+                  chatCtxRecordSteps(job.ctxKey, step.tool, [step]);
+                }
+              }
             });
             text = String(res.text ?? '').trim();
           } catch (e) {
@@ -741,7 +750,7 @@ export default function MiniChat() {
     const next = incomingRef.current.shift();
     if (!next) return;
     void showMiniChat();
-    void runReplyRef.current(next.prompt, { display: next.shown, autoReply: next.source ?? true });
+    void runReplyRef.current(next.prompt, { display: next.shown, autoReply: next.source ?? true, ctxKey: next.ctxKey });
   };
 
   const send = async () => {
