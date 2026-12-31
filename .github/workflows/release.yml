@@ -76,6 +76,10 @@ jobs:
           PANEL_CF_OAUTH_CLIENT_ID: ${{ secrets.PANEL_CF_OAUTH_CLIENT_ID }}
           GITHUB_CLIENT_ID: ${{ secrets.PANEL_GH_CLIENT_ID }}
           GITHUB_CLIENT_SECRET: ${{ secrets.PANEL_GH_CLIENT_SECRET }}
+          GOOGLE_CLIENT_ID: ${{ secrets.PANEL_GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.PANEL_GOOGLE_CLIENT_SECRET }}
+          YANDEX_CLIENT_ID: ${{ secrets.PANEL_YANDEX_CLIENT_ID }}
+          YANDEX_CLIENT_SECRET: ${{ secrets.PANEL_YANDEX_CLIENT_SECRET }}
         run: |
           npm run server -- --ort win32-x64
           npm run sidecar -- --target x86_64-pc-windows-msvc

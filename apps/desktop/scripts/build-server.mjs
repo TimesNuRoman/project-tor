@@ -33,7 +33,11 @@ await build({
     __PANEL_BUILT_ENV__: JSON.stringify({
       PANEL_CF_OAUTH_CLIENT_ID: process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '',
       GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID ?? '',
-      GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET ?? ''
+      GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET ?? '',
+      GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? '',
+      GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET ?? '',
+      YANDEX_CLIENT_ID: process.env.YANDEX_CLIENT_ID ?? '',
+      YANDEX_CLIENT_SECRET: process.env.YANDEX_CLIENT_SECRET ?? ''
     })
   },
   // нативный движок вырезания фона: .node и .dll в бандл не завернуть — кладём node_modules рядом
