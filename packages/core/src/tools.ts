@@ -51,7 +51,6 @@ import type {
   LayoutJustify
 } from './autolayout';
 import type { BlendMode, Layer, SceneNode as SNode } from './types';
-import { filterNotes, formatNotes, shortLine, writeNote } from './notes';
 import { describeDocState, describeNodeState } from './truth';
 import { sanitizeCustomArgs, sanitizeCustomSteps, sanitizeToolName } from './forum';
 import {
@@ -476,33 +475,6 @@ export const TOOLS: ToolSpec[] = [
       { name: 'radius', type: 'number', desc: 'Радиус круга' }
     ],
     example: '{"tool":"arrange","args":{"ids":["n1","n2","n3"],"mode":"grid","gap":24}}'
-  },
-  {
-    name: 'write_note',
-    description:
-      'Заметка ИИ: по id; tags, pin (в контексте), done (закрыть), remove; повторы не дублирует.',
-    args: [
-      { name: 'text', type: 'string', desc: 'Текст заметки' },
-      { name: 'id', type: 'string', desc: 'id заметки — тогда правим её (text, tags, pin, done, remove)' },
-      { name: 'tags', type: 'string', desc: 'Теги через запятую' },
-      { name: 'pin', type: 'boolean', desc: 'Закрепить: заметка всегда видна агенту в контексте доски' },
-      { name: 'done', type: 'boolean', desc: 'Закрыть (true) или снова открыть (false)' },
-      { name: 'remove', type: 'boolean', desc: 'Удалить заметку по id' }
-    ],
-    example: '{"tool":"write_note","args":{"text":"Не хватает данных для фото","tags":"фото, данные","pin":true}}'
-  },
-  {
-    name: 'list_notes',
-    description:
-      'Заметки (id, агент, теги, pin, done); фильтры query, tag, all, id.',
-    args: [
-      { name: 'query', type: 'string', desc: 'Слова для поиска по заметкам' },
-      { name: 'tag', type: 'string', desc: 'Фильтр по тегу' },
-      { name: 'all', type: 'boolean', desc: 'Показать и закрытые' },
-      { name: 'id', type: 'string', desc: 'Показать одну заметку по id' },
-      { name: 'limit', type: 'number', desc: 'Сколько заметок вернуть' }
-    ],
-    example: '{"tool":"list_notes","args":{"all":true}}'
   },
   {
     name: 'explode',
@@ -1239,7 +1211,6 @@ export function toolContract(): string {
     'Блоки: read_canvas → id, правки — apply_ops, размеры — формулой.',
     'Не про дизайн — ответь текстом, без инструментов.',
     'Вид — take_screenshot; id — view_canvas; проверка — inspect_layout; фото/файл в чат — show.',
-    'Не получается — write_note (tags, pin), а не жалуйся в чат.',
     'Рецепты: страница — code write; блоки — add_frame; живопись — add_strokes; фото — photo.',
     'Раскладка: фрейм (direction, gap, padding).',
     'Плагин (plugin): просили «плагин, вариант, шаблон» — plugin list → use; нет — save. Не рисуй макет вместо плагина.',
@@ -1520,8 +1491,6 @@ const CODE_MODE_TOOLS = new Set([
   'seo',
   'search',
   'project',
-  'write_note',
-  'list_notes',
   'take_screenshot',
   'render_preview',
   'inspect_layout',
@@ -2076,100 +2045,6 @@ function runToolInner(doc: Document, call: ToolCall): ToolResult {
           '.',
         target: { x: cx, y: cy }
       };
-    }
-    case 'write_note': {
-      const flag = (v: unknown): boolean | undefined => (typeof v === 'boolean' ? v : v === 'true' ? true : v === 'false' ? false : undefined);
-      const res = writeNote(
-        doc.notes ?? [],
-        {
-          id: str(args.id).trim() || undefined,
-          agent: str(args.agent).trim() || undefined,
-          text: str(args.text),
-          tags: args.tags,
-          pinned: flag(args.pin),
-          done: flag(args.done),
-          remove: flag(args.remove) === true
-        },
-        Date.now()
-      );
-      if (res.missing) {
-        return {
-          doc,
-          summary: 'Заметка ' + str(args.id) + ' не найдена. Список — list_notes (all=true — с закрытыми).'
-        };
-      }
-      if (res.removed) {
-        return {
-          doc: { ...doc, notes: res.notes },
-          summary: 'Заметка удалена: ' + (res.note?.id ?? '') + ' (' + shortLine(res.note?.text, 60) + ').'
-        };
-      }
-      if (res.duplicate && res.note) {
-        return {
-          doc: { ...doc, notes: res.notes },
-          summary:
-            'Такая заметка уже есть: ' +
-            res.note.id +
-            ' — ' +
-            res.note.agent +
-            ': ' +
-            shortLine(res.note.text, 80) +
-            '. Дублировать не стал; правка — write_note id=' +
-            res.note.id +
-            '.'
-        };
-      }
-      if (!res.note) {
-        return { doc, summary: 'Пустая заметка — не записана. Дай текст (text).' };
-      }
-      const n = res.note;
-      const marks = (n.pinned ? ' [pin]' : '') + (n.done ? ' [done]' : '');
-      const tags = n.tags?.length ? ' (теги: ' + n.tags.join(', ') + ')' : '';
-      if (!res.created) {
-        return {
-          doc: { ...doc, notes: res.notes },
-          summary: 'Заметка обновлена: ' + n.id + marks + ' — ' + n.agent + ': ' + shortLine(n.text, 80) + tags
-        };
-      }
-      return {
-        doc: { ...doc, notes: res.notes },
-        summary:
-          'Заметка записана: ' +
-          n.id +
-          ' — ' +
-          n.agent +
-          ': ' +
-          shortLine(n.text, 80) +
-          (n.pinned ? ' [закреплена — видна в контексте доски]' : '') +
-          tags
-      };
-    }
-    case 'list_notes': {
-      const allNotes = doc.notes ?? [];
-      if (!allNotes.length) {
-        return { doc, summary: 'Заметок пока нет. Записать — write_note (text, tags, pin).' };
-      }
-      const limRaw = num(args.limit, 0);
-      const found = filterNotes(allNotes, {
-        id: str(args.id).trim() || undefined,
-        query: str(args.query ?? args.q),
-        tag: str(args.tag),
-        all: args.all === true || args.all === 'true',
-        limit: limRaw > 0 ? Math.round(limRaw) : undefined
-      });
-      if (!found.length) {
-        const openN = allNotes.filter((n) => !n.done).length;
-        return {
-          doc,
-          summary:
-            'Заметок по фильтру не нашлось (всего ' +
-            allNotes.length +
-            ', открытых ' +
-            openN +
-            '). Список — list_notes; с закрытыми — all=true.'
-        };
-      }
-      return { doc, summary: formatNotes(found, allNotes) };
     }
     case 'explode': {
       const id = str(args.id);
@@ -4276,8 +4151,6 @@ export const TOOL_LABELS: Record<string, string> = {
   arrange: 'Раскладываю',
   explode: 'Разбираю',
   flatten: 'Снимаю группы',
-  write_note: 'Записываю заметку',
-  list_notes: 'Читаю заметки',
   select_nodes: 'Выделяю элементы',
   read_canvas: 'Читаю доску',
   list_nodes: 'Смотрю узлы',

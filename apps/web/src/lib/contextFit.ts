@@ -45,8 +45,6 @@ export const LOCAL_ESSENTIAL_TOOLS = [
   'show',
   'list_sheets',
   'switch_sheet',
-  'write_note',
-  'list_notes',
   'project'
 ];
 

@@ -62,8 +62,6 @@ describe('проекты для агента: сводка и текст', () =>
     expect(dg).toContain('Заголовок прайса');
     expect(dg).toContain('Прайс студии');
     expect(dg).toContain('Записаться');
-    expect(dg).toContain('Не хватает данных для фото');
-    expect(dg).toContain('фото');
     expect(dg).not.toContain('Прямоугольник');
     expect(dg).not.toContain('Лист 1');
     expect(projectDigest(null)).toBe('');
@@ -105,20 +103,13 @@ describe('проекты для агента: сводка и текст', () =>
     const txt = projectDetail(sampleRef());
     expect(txt).toContain('Проект «Лендинг студии» (lp_1) — локальный, открыт сейчас, закреплён, изменён 25.12 14:05.');
     expect(txt).toContain('объектов: 4 (фреймов 1, текстов 2)');
-    expect(txt).toContain('заметок: 2 (открытых 1)');
     expect(txt).toContain('Фреймы: «Экран лендинга» 1440×900');
     expect(txt).toContain('Тексты: Прайс студии | Записаться');
-    expect(txt).toContain('Заметки (2):');
-    expect(txt).toContain('• note_1 — Критик [pin]: Не хватает данных для фото (теги: фото)');
-    expect(txt).toContain('• note_2 — Редактор [done]: Закрытый вопрос');
     expect(txt).toContain('project open id=lp_1');
     expect(txt).toContain('kind=projects');
     const noDoc = projectDetail({ id: 'cl_1', title: 'Облачный', kind: 'cloud', doc: null });
     expect(noDoc).toContain('Содержимое не загружено');
     expect(noDoc).toContain('project open id=cl_1');
-    const lim = projectDetail(sampleRef(), 1);
-    expect(lim).toContain('note_1');
-    expect(lim).toContain('… ещё 1');
   });
 
   it('projectEntry и entriesFromProjects: вид project, подсказка, теги, use на project open', () => {
@@ -128,9 +119,7 @@ describe('проекты для агента: сводка и текст', () =>
     expect(e.title).toBe('Лендинг студии');
     expect(e.hint).toContain('локальный · текущий');
     expect(e.hint).toContain('объектов 4');
-    expect(e.hint).toContain('заметок 2 (открытых 1)');
     expect(e.tags).toContain('проект');
-    expect(e.tags).toContain('заметки');
     expect(e.tags).toContain('закреплён');
     expect(e.use).toBe('project open id=lp_1');
     expect(e.text).toContain('Прайс студии');
@@ -158,7 +147,6 @@ describe('проекты для агента: сводка и текст', () =>
     expect(projectMatchesQuery(ref, 'лендинг')).toBe(true);
     expect(projectMatchesQuery(ref, 'прайс')).toBe(true);
     expect(projectMatchesQuery(ref, 'записаться')).toBe(true);
-    expect(projectMatchesQuery(ref, 'данных')).toBe(true);
     expect(projectMatchesQuery(ref, 'прайс студии')).toBe(true);
     expect(projectMatchesQuery(ref, 'абракадабра')).toBe(false);
     expect(projectMatchesQuery(ref, 'прайс абракадабра')).toBe(false);
@@ -166,15 +154,13 @@ describe('проекты для агента: сводка и текст', () =>
 });
 
 describe('проекты в поиске и инструменте project', () => {
-  it('searchEntries находит проект по тексту и заметке, фильтр kind=projects', () => {
+  it('searchEntries находит проект по тексту, фильтр kind=projects', () => {
     const refs = [sampleRef()];
     const entries = entriesFromProjects(refs);
     const res = searchEntries('прайс студии', entries);
     expect(res.hits.length).toBeGreaterThan(0);
     expect(res.hits[0].kind).toBe('project');
     expect(res.hits[0].id).toBe('lp_1');
-    const byNote = searchEntries('не хватает данных', entries);
-    expect(byNote.hits.some((h) => h.kind === 'project' && h.id === 'lp_1')).toBe(true);
     expect(searchKindFilter('projects')).toEqual(['project']);
     expect(searchKindFilter('проекты')).toEqual(['project']);
     const other = { kind: 'skill' as const, id: 'sk1', title: 'Прайс', hint: 'прайс', text: 'прайс' };

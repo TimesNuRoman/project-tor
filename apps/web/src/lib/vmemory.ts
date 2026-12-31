@@ -5,7 +5,6 @@
  *   • chat    — переписка основного чата (по всем проектам, из памяти и IndexedDB);
  *   • mini    — история мини-чата;
  *   • memory  — записи хранилища знаний;
- *   • notes   — заметки проектов;
  *   • projects — проекты и их краткие описания;
  *   • facts   — собственные записи vMemory (remember/forget), хранятся в localStorage;
  *   • steps   — журнал шагов: каждый вызов инструмента с меткой label и его результат (пишется сам).
@@ -24,13 +23,12 @@ import { collectProjectRefs } from './projectTool';
 import { knowledgeNow, loadKnowledge } from './knowledge';
 import { VM_MANUALS } from './vmemoryManuals';
 
-export type VmScope = 'chat' | 'mini' | 'memory' | 'notes' | 'projects' | 'facts' | 'steps' | 'tasks' | 'manuals';
-const SCOPES: VmScope[] = ['chat', 'mini', 'memory', 'notes', 'projects', 'facts', 'steps', 'tasks', 'manuals'];
+export type VmScope = 'chat' | 'mini' | 'memory' | 'projects' | 'facts' | 'steps' | 'tasks' | 'manuals';
+const SCOPES: VmScope[] = ['chat', 'mini', 'memory', 'projects', 'facts', 'steps', 'tasks', 'manuals'];
 const SCOPE_LABEL: Record<VmScope, string> = {
   chat: 'основной чат',
   mini: 'мини-чат',
   memory: 'знания',
-  notes: 'заметки',
   projects: 'проекты',
   facts: 'vMemory',
   steps: 'журнал шагов',
@@ -43,7 +41,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
   description:
     'Свой слой памяти агента: action=layer — прочитать инструкции в конце системного промта (до 2000 токенов); ' +
     'layer_set (text) — переписать слой целиком; layer_add (text) — дописать; layer_clear — очистить. ' +
-    'Память приложения: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|tasks|manuals, limit, since) — поиск по прошлым перепискам, знаниям, заметкам, проектам; queries: […] — батчем; ' +
+    'Память приложения: search (query, scope: all|chat|mini|memory|projects|facts|steps|tasks|manuals, limit, since) — поиск по прошлым перепискам, знаниям, проектам; queries: […] — батчем; ' +
     'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
     'remember (text, title, tags, kind) — сохранить факт; addline (id, line) — добавить строку; remline (id, line | lineNo) — удалить строку; ' +
     'forget (id) — удалить запись; stats — сколько чего в памяти. ' +
@@ -57,7 +55,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
       queries: { type: 'array', items: { type: 'string' }, description: 'Несколько запросов сразу (search, до 6) — батчем' },
       scope: {
         type: 'string',
-        description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | notes (заметки) | projects (проекты) | facts (записи vMemory) | steps (журнал шагов) | tasks (задачи vMemory, дела planner, kind=task) | manuals (мануалы и инструкции)'
+        description: 'Где искать: all (по умолчанию) | chat (основной чат) | mini (мини-чат) | memory (знания) | projects (проекты) | facts (записи vMemory) | steps (журнал шагов) | tasks (задачи vMemory, дела planner, kind=task) | manuals (мануалы и инструкции)'
       },
       limit: { type: 'number', description: 'Сколько результатов вернуть (по умолчанию 12)' },
       since: { type: 'string', description: 'Только свежее: 7d, 12h, 30d или дата' },
@@ -116,7 +114,6 @@ function parseScope(v: unknown): VmScope | undefined {
     chat: 'chat', chats: 'chat', 'чат': 'chat', 'чаты': 'chat', main: 'chat', 'основной': 'chat',
     mini: 'mini', 'мини-чат': 'mini', minichat: 'mini', 'мини': 'mini',
     memory: 'memory', knowledge: 'memory', 'знания': 'memory', 'знание': 'memory',
-    notes: 'notes', note: 'notes', 'заметки': 'notes', 'заметка': 'notes',
     projects: 'projects', project: 'projects', 'проекты': 'projects', 'проект': 'projects',
     facts: 'facts', fact: 'facts', vmemory: 'facts', memories: 'facts', 'память': 'facts',
     steps: 'steps', step: 'steps', 'шаг': 'steps', 'шаги': 'steps', 'журнал': 'steps', 'журнал шагов': 'steps', actions: 'steps', 'действия': 'steps',
@@ -317,7 +314,7 @@ function rankDocs(qTokens: string[], qNormRaw: string, docs: VmDoc[]): { hits: S
     const ageDays = doc.at ? (Date.now() - doc.at) / 86400000 : 365;
     score += Math.max(0, 2.2 - Math.min(2.2, ageDays / 20));
     const scopeBoost: Partial<Record<VmScope, number>> = {
-      facts: 1.4, memory: 1.15, notes: 1.05, projects: 1.0, tasks: 1.0, chat: 0.95, mini: 0.9, manuals: 0.85, steps: 0.78
+      facts: 1.4, memory: 1.15, projects: 1.0, tasks: 1.0, chat: 0.95, mini: 0.9, manuals: 0.85, steps: 0.78
     };
     score *= scopeBoost[doc.scope] ?? 1;
     hits.push({ doc, score, matched });
@@ -904,8 +901,7 @@ async function collectMemoryDocs(): Promise<VmDoc[]> {
   }));
 }
 
-async function collectProjectContext(): Promise<{ notes: VmDoc[]; projects: VmDoc[] }> {
-  const notesOut: VmDoc[] = [];
+async function collectProjectContext(): Promise<{ projects: VmDoc[] }> {
   const projOut: VmDoc[] = [];
   let refs: ProjectRef[] = [];
   try {
@@ -938,24 +934,8 @@ async function collectProjectContext(): Promise<{ notes: VmDoc[]; projects: VmDo
       where: 'Проекты · ' + (ref.kind === 'cloud' ? 'облачный' : 'локальный'),
       tags
     });
-    const doc = ref.doc as Document | undefined;
-    for (const n of doc?.notes ?? []) {
-      if (!n || !n.text) continue;
-      notesOut.push({
-        id: 'note:' + ref.id + ':' + n.id,
-        scope: 'notes',
-        title: 'Заметка · ' + (ref.title || 'проект') + (n.done ? ' (закрыта)' : n.pinned ? ' (закреплена)' : ''),
-        text: n.text,
-        at: Number(n.updatedAt || n.at) || 0,
-        where: 'Заметки · ' + (ref.title || 'проект'),
-        role: n.agent || 'Заметка',
-        tags: n.tags,
-        editKind: 'note' as const,
-        editText: n.text
-      });
-    }
   }
-  return { notes: notesOut, projects: projOut };
+  return { projects: projOut };
 }
 
 async function collectDocs(scope?: VmScope): Promise<VmDoc[]> {
@@ -982,11 +962,7 @@ async function collectDocs(scope?: VmScope): Promise<VmDoc[]> {
   if (want('chat')) out.push(...(await collectChatDocs()));
   if (want('mini')) out.push(...collectMiniDocs());
   if (want('memory')) out.push(...(await collectMemoryDocs()));
-  if (want('notes') || want('projects')) {
-    const pc = await collectProjectContext();
-    if (want('notes')) out.push(...pc.notes);
-    if (want('projects')) out.push(...pc.projects);
-  }
+  if (want('projects')) out.push(...(await collectProjectContext()).projects);
   return out;
 }
 
@@ -1201,7 +1177,7 @@ function forgetFact(input: Record<string, unknown>): string {
   const hit = facts.find((f) => f.id === id);
   if (!hit) {
     return (
-      'Записи ' + id + ' в vMemory нет. Удалять можно только собственные записи (id vm_…) — чаты, заметки и знания не трогаем. ' +
+      'Записи ' + id + ' в vMemory нет. Удалять можно только собственные записи (id vm_…) — чаты и знания не трогаем. ' +
       'Список записей: vmemory action=search query="…" scope=facts или action=recent scope=facts.'
     );
   }
@@ -1224,7 +1200,6 @@ function factLines(text: string): string[] {
 
 /** Чем правится запись по id: факт, задача, шаг, заметка или дело planner. */
 function editKindOf(id: string): EditKind | null {
-  if (id.startsWith('note:')) return 'note';
   if (id.startsWith('vm_task_')) return 'task';
   if (id.startsWith('vm_step_')) return 'step';
   if (id.startsWith('plan:')) return 'plan';

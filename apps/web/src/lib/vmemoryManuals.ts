@@ -86,7 +86,7 @@ export const VM_MANUALS: VmManual[] = [
     tags: ['показать', 'show', 'уведомление', 'notify', 'звонок', 'app', 'приложение', 'настройки', 'раздел'],
     text:
       'show — показать пользователю отчёт, страницу, картинку или файл: action page (html в content) открывает страницу, window:true — снимок/картинку/файл в отдельном окне рядом с мини-чатом (видно даже во время звонка); отчёты и собранные html-страницы показывай так, а не просто текстом. notify — позвать пользователя звонком или уведомлением. ' +
-      'app — само приложение Project Tor через ядро: screen (экран и кнопки), click, fill, nav (home | projects | map | editor | settings | storage | forum | library | notes | brand | icons | dev), projects (list, current, get, open, create, rename, duplicate, delete), editor (op=state — что на доске открытого проекта, либо tool=<инструмент редактора> с args: read_canvas, list_nodes, list_sheets, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и др.). В мини-чате это единственный способ править проекты: открой проект (projects op=open) и правь его через editor. Открыть/создать/переименовать проект, перейти в раздел или нажать кнопку в самом приложении — делай app, а не компьютером.'
+      'app — само приложение Project Tor через ядро: screen (экран и кнопки), click, fill, nav (home | projects | map | editor | settings | storage | forum | library | brand | icons | dev), projects (list, current, get, open, create, rename, duplicate, delete), editor (op=state — что на доске открытого проекта, либо tool=<инструмент редактора> с args: read_canvas, list_nodes, list_sheets, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, code, html, css, part и др.). В мини-чате это единственный способ править проекты: открой проект (projects op=open) и правь его через editor. Открыть/создать/переименовать проект, перейти в раздел или нажать кнопку в самом приложении — делай app, а не компьютером.'
   },
   {
     id: 'manual-canvas',
@@ -101,10 +101,10 @@ export const VM_MANUALS: VmManual[] = [
     title: 'vMemory: память, журнал шагов, мануалы (vmemory)',
     tags: ['vmemory', 'память', 'журнал', 'шаги', 'мануал', 'инструкция', 'вспомнить', 'история'],
     text:
-      'vmemory — виртуальная память приложения. scope: all | chat (основной чат всех проектов) | mini (мини-чат) | memory (хранилище знаний) | notes (заметки проектов) | projects (проекты) | facts (свои записи) | steps (журнал вызовов инструментов) | tasks (список задач пользователя: что сделать, что уже готово) | manuals (эти мануалы). ' +
+      'vmemory — виртуальная память приложения. scope: all | chat (основной чат всех проектов) | mini (мини-чат) | memory (хранилище знаний) | projects (проекты) | facts (свои записи) | steps (журнал вызовов инструментов) | tasks (список задач пользователя: что сделать, что уже готово) | manuals (эти мануалы). ' +
       'search (query, scope, limit, since: 7d/12h/30d) — редкие слова запроса весят больше общих, журнал шагов не забивает выдачу (для него scope=steps); queries: [«…», «…»] — несколько запросов батчем (до 6), recent (что последним), get (id — полный текст; для переписки фрагмент с соседними сообщениями), remember (text, title, tags, kind: fact|decision|preference|episode|link|task — сохранить договорённость/факт), forget (id своей записи), stats (что есть в памяти). ' +
       'Каждый вызов инструмента помечай полем label (3–8 слов: что делаем) — он с результатом сам пишется в журнал steps; прошлые действия ищи там. Перед новой темой или если не знаешь, как делать, — поищи мануал: vmemory action=search query=тема scope=manuals. Факты, решения и договорённости сохраняй remember. ' +
-      'Построчно правятся записи vMemory, задачи (tasks: местные задачи, дела planner и записи kind=task), шаги (итог шага) и заметки: addline (id, line), remline (id, line | lineNo), forget (id) — у остальных областей запись только для чтения.'
+      'Построчно правятся записи vMemory, задачи (tasks: местные задачи, дела planner и записи kind=task) и шаги (итог шага): addline (id, line), remline (id, line | lineNo), forget (id) — у остальных областей запись только для чтения.'
   },
   {
     id: 'manual-worker',

@@ -172,8 +172,6 @@ describe('код листа: ядро', () => {
     expect(blocked.doc).toBe(doc);
     expect(blocked.summary).toContain('режиме кода');
 
-    const allowed = runTool(doc, { tool: 'write_note', args: { text: 'ок', agent: 'Критик' } });
-    expect(allowed.doc.notes?.length).toBe(1);
 
     const read = runTool(doc, { tool: 'code', args: { action: 'read' } });
     expect(read.summary).toContain('<section class="hero">');

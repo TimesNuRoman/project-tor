@@ -13,7 +13,6 @@ import {
   updateNode
 } from './ops';
 import { nodeBounds } from './geometry';
-import { notesDigest } from './notes';
 import { activeSheetOf, codeContext, codeIsEmpty, codeSummary, type CodeContextOpts } from './code';
 
 function boundsOf(nodes: SceneNode[]): { x: number; y: number; w: number; h: number } {
@@ -332,7 +331,6 @@ export function buildAgentContext(doc: Document, maxNodes = 160, opts: { code?: 
     (active ? ' · лист «' + active.name + '» (активный)' : '') +
     sheetList +
     ' · узлов: ' + total + ' (фреймов ' + frames + ', групп ' + groups + ')';
-  const notes = notesDigest(doc?.notes);
   const code = activeSheetOf(doc)?.code;
   if (code && !codeIsEmpty(code)) {
     // Лист в режиме кода: агенту нужен исходник, а не дерево блоков.
@@ -342,17 +340,15 @@ export function buildAgentContext(doc: Document, maxNodes = 160, opts: { code?: 
     if (opts.code?.brief) {
       return (
         codeHead + '\n\n' + codeContext(code, opts.code) +
-        '\n\nТочечно: html (text, set, insert, remove, move — порядок блоков) и css (set, get, remove_rule) по селектору из структуры (part=<id> — часть, без part — по всем частям). Части страницы — part (list, get, add, rename, remove, move); разбить монолит — code action=split. JS и массовые замены — code patch; полная перезапись — code write (с part — части). Блоки — только если попросили: сначала code clear.' +
-        (notes ? '\n' + notes : '')
+        '\n\nТочечно: html (text, set, insert, remove, move — порядок блоков) и css (set, get, remove_rule) по селектору из структуры (part=<id> — часть, без part — по всем частям). Части страницы — part (list, get, add, rename, remove, move); разбить монолит — code action=split. JS и массовые замены — code patch; полная перезапись — code write (с part — части). Блоки — только если попросили: сначала code clear.'
       );
     }
     return (
       codeHead + '\n\n' + codeContext(code, opts.code) +
-      '\n\nПравки — code patch (target, find, replace) или code write (html, css, js). Блоки — только если попросили: сначала code clear.' +
-      (notes ? '\n' + notes : '')
+      '\n\nПравки — code patch (target, find, replace) или code write (html, css, js). Блоки — только если попросили: сначала code clear.'
     );
   }
   const tree = lines.length ? lines.join('\n') : '  (пусто)';
   const tail = total > shown ? '\n… скрыто ' + (total - shown) + ' узлов — list_nodes(offset=' + shown + ')' : '';
-  return head + '\n' + tree + tail + (notes ? '\n' + notes : '');
+  return head + '\n' + tree + tail;
 }

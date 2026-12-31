@@ -11,7 +11,6 @@ import CommandPalette from './components/CommandPalette';
 import Landing from './components/Landing';
 import ProjectsScreen from './components/ProjectsScreen';
 import ForumScreen from './components/ForumScreen';
-import NotesScreen from './components/NotesScreen';
 import BrandScreen from './components/BrandScreen';
 import IconsScreen from './components/IconsScreen';
 import DevScreen from './components/DevScreen';
@@ -70,12 +69,12 @@ const TOOL_KEYS: Record<string, Tool> = {
   b: 'brush'
 };
 
-type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'vmemory' | 'map' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
+type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'vmemory' | 'map' | 'editor' | 'forum' | 'brand' | 'icons' | 'preview' | 'dev';
 
 /** Порядок экранов для направления анимации перехода (как вкладки навбара слева направо). */
 const ROUTE_SEQ: Route[] = [
   'landing', 'projects', 'map', 'storage', 'vmemory', 'forum', 'integrations', 'settings', 'library', 'editor',
-  'brand', 'icons', 'dev', 'notes', 'preview'
+  'brand', 'icons', 'dev', 'preview'
 ];
 
 function routeOf(hash: string): Route {
@@ -88,7 +87,6 @@ function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/vmemory')) return 'vmemory';
   if (hash.startsWith('#/app/map')) return 'map';
   if (hash.startsWith('#/app/forum')) return 'forum';
-  if (hash.startsWith('#/app/notes')) return 'notes';
   if (hash.startsWith('#/app/brand')) return 'brand';
   if (hash.startsWith('#/app/icons')) return 'icons';
   if (hash.startsWith('#/app/dev')) return 'dev';
@@ -644,7 +642,6 @@ export default function App() {
       landing: '#/',
       projects: '#/app/projects',
       forum: '#/app/forum',
-      notes: '#/app/notes',
       brand: '#/app/brand',
       icons: '#/app/icons',
       dev: '#/app/dev',
@@ -730,14 +727,6 @@ export default function App() {
     return (
       <div key={appKey} className={appCls}>
         <DevScreen onBack={() => go('landing')} onOpenEditor={() => go('editor')} />
-      </div>
-    );
-  }
-
-  if (route === 'notes') {
-    return (
-      <div key={appKey} className={appCls}>
-        <NotesScreen onBack={() => go('editor')} onOpenEditor={() => go('editor')} />
       </div>
     );
   }

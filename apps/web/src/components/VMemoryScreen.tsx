@@ -33,14 +33,13 @@ interface Props {
 type Filter = 'all' | VmScope;
 
 /** Порядок плиток «карты памяти»: сначала то, что читают чаще всего. */
-const SCOPE_ORDER: VmScope[] = ['facts', 'chat', 'mini', 'memory', 'notes', 'projects', 'steps', 'tasks', 'manuals'];
+const SCOPE_ORDER: VmScope[] = ['facts', 'chat', 'mini', 'memory', 'projects', 'steps', 'tasks', 'manuals'];
 
 const SCOPE_META: Record<VmScope, { label: string; icon: string; hint: string }> = {
   facts: { label: 'Записи', icon: 'pin', hint: 'что агент запомнил сам' },
   chat: { label: 'Основной чат', icon: 'chat', hint: 'переписка в чате' },
   mini: { label: 'Мини-чат', icon: 'phone', hint: 'короткие диалоги' },
   memory: { label: 'Знания', icon: 'sparkles', hint: 'выученные факты' },
-  notes: { label: 'Заметки', icon: 'edit', hint: 'заметки проектов' },
   projects: { label: 'Проекты', icon: 'layers', hint: 'описания проектов' },
   steps: { label: 'Журнал шагов', icon: 'clock', hint: 'что делал агент' },
   tasks: { label: 'Задачи', icon: 'check', hint: 'из календаря и дел' },

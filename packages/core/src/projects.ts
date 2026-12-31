@@ -7,7 +7,7 @@
 import type { Document, Note, SceneNode } from './types';
 import type { SearchEntry } from './search';
 import { normalizeWord, queryWords } from './search';
-import { noteLine, shortLine, sortNotes } from './notes';
+import { shortLine } from './notes';
 import { designScore, scoreBrief } from './scoring';
 import { codeIsEmpty, codeLineCount, codeOutline, codeText } from './code';
 
@@ -159,11 +159,6 @@ export function projectDigest(doc?: Document | null, maxItems = 90): string {
     push(codeText(s.code), 240);
     push(codeOutline(s.code, 30), 160);
   }
-  for (const note of doc.notes ?? []) {
-    if (!note) continue;
-    push(note.text, 220);
-    for (const tag of note.tags ?? []) push(tag, 24);
-  }
   return out.slice(0, Math.max(1, maxItems)).join(' · ');
 }
 
@@ -248,10 +243,6 @@ export function projectDetail(p: ProjectRef, notesLimit = 12): string {
       st.frames +
       ', текстов ' +
       st.texts +
-      ') · заметок: ' +
-      st.notes +
-      ' (открытых ' +
-      st.openNotes +
       ').'
   );
   for (const s of p.doc.sheets ?? []) {
@@ -284,15 +275,7 @@ export function projectDetail(p: ProjectRef, notesLimit = 12): string {
     .map((n) => shortLine((n as { text?: unknown }).text, 80))
     .filter(Boolean);
   if (texts.length) lines.push('Тексты: ' + texts.slice(0, 10).join(' | ') + (texts.length > 10 ? ' …' : ''));
-  const notes = sortNotes(p.doc.notes ?? []);
-  if (notes.length) {
-    lines.push('Заметки (' + notes.length + '):');
-    const lim = Math.max(1, Math.round(notesLimit));
-    for (const n of notes.slice(0, lim)) lines.push('  ' + noteLine(n));
-    if (notes.length > lim) lines.push('  … ещё ' + (notes.length - lim) + ' — project open и list_notes');
-  } else {
-    lines.push('Заметок нет.');
-  }
+  void notesLimit;
   lines.push('Открыть — project open id=' + p.id + '; искать по содержимому всех проектов — search (query, kind=projects).');
   return lines.join('\n');
 }
@@ -306,7 +289,6 @@ export function projectEntry(p: ProjectRef): SearchEntry {
     hintBits.push('объектов ' + st.nodes);
     if (p.score ?? st.score) hintBits.push('оценка ' + (p.score ?? st.score) + '/10');
     if (p.category) hintBits.push(p.category);
-    if (st.notes) hintBits.push('заметок ' + st.notes + (st.openNotes !== st.notes ? ' (открытых ' + st.openNotes + ')' : ''));
   } else {
     hintBits.push('содержимое не загружено');
   }
@@ -322,7 +304,6 @@ export function projectEntry(p: ProjectRef): SearchEntry {
       'проекты',
       'project',
       projectKindLabel(p.kind),
-      ...(st.notes ? ['заметка', 'заметки'] : []),
       ...(p.pinned ? ['закреплён'] : []),
       ...(p.current ? ['текущий'] : [])
     ],

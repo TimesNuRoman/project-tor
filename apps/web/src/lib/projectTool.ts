@@ -126,7 +126,7 @@ function orderRefs(refs: ProjectRef[]): ProjectRef[] {
 }
 
 function hintLine(): string {
-  return 'Найти по содержимому (тексты, имена, заметки) — search (query, kind=projects); подробнее — project get id=<id>; открыть — project open id=<id> (текущий сохранится).';
+  return 'Найти по содержимому (тексты, имена) — search (query, kind=projects); подробнее — project get id=<id>; открыть — project open id=<id> (текущий сохранится).';
 }
 
 function availableLine(refs: ProjectRef[]): string {
@@ -262,11 +262,7 @@ async function openAction(input: Record<string, unknown>, doc: Document): Promis
       st.nodes +
       ', листов ' +
       st.sheets +
-      ', заметок ' +
-      st.notes +
-      ' (открытых ' +
-      st.openNotes +
-      '). Текущий проект перед этим сохранён. Дальше работай с его доской: read_canvas → правки; заметки — list_notes.'
+      '. Текущий проект перед этим сохранён. Дальше работай с его доской: read_canvas → правки.'
   };
 }
 

@@ -1,7 +1,7 @@
 /**
  * Действие инструмента search для агента: единый поиск по словам во всех
  * источниках приложения — скиллы, плагины с пресетами, подходы, хранилище
- * знаний, библиотека, фото-стили и фильтры, плюс заметки на текущей доске.
+ * знаний, библиотека, фото-стили и фильтры.
  */
 import {
   entriesFromApproaches,
@@ -13,7 +13,6 @@ import {
   entriesFromProjects,
   entriesFromSkills,
   formatSearchResult,
-  notesToSearchEntries,
   searchEntries,
   type Document,
   type Plugin,
@@ -79,7 +78,7 @@ export async function runSearchAction(input: Record<string, unknown>, doc?: Docu
     /* без плагинов тоже ищем: остальные источники в памяти */
   }
   const st = knowledgeNow();
-  // Все проекты: локальные (с текстами и заметками) и облачные — чтобы агент
+  // Все проекты: локальные (с текстами) и облачные — чтобы агент
   // мог найти нужное в другом макете и открыть его.
   let projects: ProjectRef[] = [];
   if (doc) {
@@ -95,7 +94,6 @@ export async function runSearchAction(input: Record<string, unknown>, doc?: Docu
     ...entriesFromPlugins(plugins),
     ...entriesFromApproaches(st.approaches ?? []),
     ...entriesFromMemory(st.memory ?? []),
-    ...notesToSearchEntries(doc?.notes),
     ...entriesFromProjects(projects),
     ...entriesFromPhotoStyles(),
     ...entriesFromPhotoFilters(),

@@ -34,7 +34,6 @@ const SCREENS: Record<string, { label: string; hash: string }> = {
   storage: { label: 'Хранилище', hash: '#/app/storage' },
   forum: { label: 'Форум', hash: '#/app/forum' },
   library: { label: 'Библиотека', hash: '#/app/library' },
-  notes: { label: 'Заметки', hash: '#/app/notes' },
   brand: { label: 'Брендбук', hash: '#/app/brand' },
   icons: { label: 'Иконки', hash: '#/app/icons' },
   dev: { label: 'Dev-среда', hash: '#/app/dev' }
@@ -51,7 +50,6 @@ const SCREEN_ALIASES: Record<string, string> = {
   хранилище: 'storage',
   форум: 'forum',
   библиотека: 'library',
-  заметки: 'notes',
   брендбук: 'brand',
   иконки: 'icons',
   dev: 'dev',
@@ -449,7 +447,7 @@ const EDITOR_TOOLS = new Set([
   'add_nodes', 'add_slide', 'add_image', 'add_strokes', 'update_node', 'update_nodes', 'delete_node',
   'delete_nodes', 'move_node', 'move_nodes', 'duplicate_nodes', 'duplicate', 'rename_node', 'group',
   'ungroup', 'reorder', 'bring_to_front', 'send_to_back', 'align', 'distribute', 'arrange', 'apply_ops',
-  'set_layout', 'select_nodes', 'move_to_sheet', 'list_notes', 'write_note',
+  'set_layout', 'select_nodes', 'move_to_sheet',
   'code', 'html', 'css', 'part', 'canvas', 'zoom', 'fit', 'set_shadow', 'set_blur', 'set_gradient',
   'set_blend', 'set_spacing'
 ]);
@@ -474,7 +472,7 @@ async function editorCommand(cmd: Record<string, unknown>): Promise<AppCommandRe
     return {
       ok: false,
       summary:
-        'Инструмент «' + toolName + '» через редактор недоступен. Доступно: read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски.'
+        'Инструмент «' + toolName + '» через редактор недоступен. Доступно: read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, code, html, css, part и другие правки доски.'
     };
   }
   let args: Record<string, unknown> = {};
@@ -507,7 +505,7 @@ let projectAgentBusy = false;
 
 /**
  * Поручить задачу агенту проекта в основном окне. Агент работает выбранной
- * моделью с полным набором инструментов проекта (доска, листы, код, заметки,
+ * моделью с полным набором инструментов проекта (доска, листы, код,
  * файлы), правки коммитятся в открытый проект, а наружу возвращается его итог.
  */
 async function projectAgentCommand(cmd: Record<string, unknown>): Promise<AppCommandResult> {

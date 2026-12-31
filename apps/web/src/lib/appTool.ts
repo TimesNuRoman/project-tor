@@ -18,7 +18,7 @@ export const APP_TOOL_SCHEMA: ToolSchema = {
     'action=fill — вписать value в поле: text (подпись или placeholder) или selector; ' +
     'action=nav — открыть раздел: target = home | projects | editor | settings | storage | forum | library | notes | brand | icons | dev; ' +
     'action=projects — проекты: op = list (query), current, get (id), open (id или название), create (title, copy), rename (id, title), duplicate (id), delete (id). ' +
-    'action=editor — редактор открытого проекта: op=state (что на доске) или tool=<инструмент редактора> с args (объект аргументов): read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, list_notes, write_note, code, html, css, part и другие правки доски. ' +
+    'action=editor — редактор открытого проекта: op=state (что на доске) или tool=<инструмент редактора> с args (объект аргументов): read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, code, html, css, part и другие правки доски. ' +
     'Чтобы дать задачу проекту: сначала projects op=open (id или название), затем editor tool=… с правками. ' +
     'Сначала при необходимости посмотри экран (screen), потом действуй.',
   input_schema: {
