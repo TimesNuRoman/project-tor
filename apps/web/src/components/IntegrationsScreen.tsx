@@ -52,6 +52,14 @@ import {
   type DriveProviderId,
   type DriveStatus
 } from '../lib/drive';
+import {
+  googleConfig,
+  googleDisconnect,
+  googleOauthStart,
+  googleOauthStatus,
+  googleStatus,
+  type GoogleStatus
+} from '../lib/google';
 
 interface Props {
   onBack: () => void;
@@ -84,7 +92,7 @@ async function fileToB64(f: File): Promise<string> {
   return btoa(bin);
 }
 
-type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'instagram' | 'cloud' | 'drive';
+type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'instagram' | 'cloud' | 'drive' | 'google';
 
 /** Ссылка на создание токена GitHub с уже отмеченными правами. */
 const GH_TOKEN_URL =
@@ -175,6 +183,16 @@ export default function IntegrationsScreen({
   const [drvMkOpen, setDrvMkOpen] = useState(false);
   const [drvMkName, setDrvMkName] = useState('');
   const drvFileRef = useRef<HTMLInputElement | null>(null);
+  // Google: вход одного аккаунта, Gmail, Drive, Поиск, SEO.
+  const [gg, setGg] = useState<{ state: 'loading' | 'ready' | 'off'; st?: GoogleStatus; error?: string }>({ state: 'loading' });
+  const [ggClientId, setGgClientId] = useState('');
+  const [ggClientSecret, setGgClientSecret] = useState('');
+  const [ggOauthBusy, setGgOauthBusy] = useState(false);
+  const [ggNote, setGgNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [ggApiKey, setGgApiKey] = useState('');
+  const [ggCx, setGgCx] = useState('');
+  const [ggCfgBusy, setGgCfgBusy] = useState(false);
+  const ggOauthTimer = useRef<number | null>(null);
   // Threads (Meta): одна строка-подпись в списке интеграций; сама страница — ThreadsPanel.
   const [thSummary, setThSummary] = useState('проверяем подключение…');
   // Instagram (Meta): та же схема — строка-подпись в списке, страница — IgPanel.
@@ -907,9 +925,102 @@ export default function IntegrationsScreen({
     }
   }
 
+  /* ---------- Google ---------- */
+  async function loadGoogle() {
+    try {
+      const st = await googleStatus();
+      setGg({ state: 'ready', st });
+      if (st.clientId) setGgClientId((v) => v || st.clientId || '');
+    } catch (err) {
+      setGg({ state: 'off', error: (err as Error)?.message ?? 'не удалось проверить Google' });
+    }
+  }
+
+  const startGoogleOauth = async () => {
+    if (ggOauthBusy) return;
+    const cid = ggClientId.trim();
+    const secret = ggClientSecret.trim();
+    if (!cid) {
+      setGgNote({ ok: false, text: 'Вставь Client ID OAuth-клиента Google' });
+      return;
+    }
+    if (!secret && !gg.st?.clientSecretSet) {
+      setGgNote({ ok: false, text: 'Вставь Client Secret OAuth-клиента Google' });
+      return;
+    }
+    setGgOauthBusy(true);
+    setGgNote(null);
+    try {
+      const r = await googleOauthStart(cid, secret);
+      if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку Google');
+      openExternal(r.url);
+      setGgNote({ ok: true, text: 'Открыли Google в браузере — выбери аккаунт и разреши доступ. Ждём подтверждение…' });
+      const started = Date.now();
+      const poll = async () => {
+        try {
+          const st = await googleOauthStatus();
+          if (st.status === 'done') {
+            const fresh = await googleStatus();
+            setGg({ state: 'ready', st: fresh });
+            setGgOauthBusy(false);
+            setGgClientSecret('');
+            const doneText = 'Google подключён' + (st.email || fresh.email ? ': ' + (st.email || fresh.email) : '');
+            setGgNote({ ok: true, text: doneText });
+            return;
+          }
+          if (st.status === 'error') {
+            setGgOauthBusy(false);
+            setGgNote({ ok: false, text: st.error || 'Вход через Google не выполнен' });
+            return;
+          }
+        } catch {
+          /* сервер ещё думает — продолжим опрос */
+        }
+        if (Date.now() - started > 5 * 60 * 1000) {
+          setGgOauthBusy(false);
+          setGgNote({ ok: false, text: 'Время на вход истекло — попробуй снова' });
+          return;
+        }
+        ggOauthTimer.current = window.setTimeout(() => void poll(), 2000);
+      };
+      ggOauthTimer.current = window.setTimeout(() => void poll(), 1500);
+    } catch (err) {
+      setGgOauthBusy(false);
+      setGgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось начать вход через Google' });
+    }
+  };
+
+  const saveGoogleSearch = async () => {
+    if (ggCfgBusy) return;
+    setGgCfgBusy(true);
+    setGgNote(null);
+    try {
+      const st = await googleConfig({ apiKey: ggApiKey.trim(), searchCx: ggCx.trim() });
+      setGg({ state: 'ready', st });
+      setGgApiKey('');
+      setGgCx('');
+      setGgNote({ ok: true, text: st.searchReady ? 'Google Поиск настроен — ключ и CX сохранены' : 'Сохранено; укажи и API-ключ, и CX, чтобы включить Google Поиск' });
+    } catch (err) {
+      setGgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить настройки Google' });
+    } finally {
+      setGgCfgBusy(false);
+    }
+  };
+
+  const disconnectGoogle = async () => {
+    try {
+      const st = await googleDisconnect();
+      setGg({ state: 'ready', st });
+      setGgNote({ ok: true, text: 'Google отключён — токены удалены' });
+    } catch (err) {
+      setGgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось отключить Google' });
+    }
+  };
+
   // Статусы подтягиваются при открытии страницы: сервер отвечает только в своём окне.
   useEffect(() => {
     void loadHostingAll();
+    void loadGoogle();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
@@ -1169,7 +1280,8 @@ export default function IntegrationsScreen({
     threads: 'Threads',
     instagram: 'Instagram',
     cloud: 'Облако',
-    drive: 'Облачный диск'
+    drive: 'Облачный диск',
+    google: 'Google'
   };
 
   const listRows: { id: Page; icon: string; title: string; sub: string; tone: string }[] = [
@@ -1269,6 +1381,22 @@ export default function IntegrationsScreen({
               ? drv.st.providerLabel + (drv.st.account ? ' · ' + drv.st.account : '') + ' · подключён'
               : 'не подключён — выбери сервис',
       tone: 'st-i6'
+    },
+    {
+      id: 'google',
+      icon: 'search',
+      title: 'Google',
+      sub:
+        gg.state === 'loading'
+          ? 'проверяем…'
+          : gg.state === 'off'
+            ? 'нужен сервер Project Tor'
+            : gg.st?.connected
+              ? (gg.st.email || 'аккаунт') + ' · подключён'
+              : gg.st?.clientId
+                ? 'вход не выполнен — войди через Google'
+                : 'не подключён — Gmail, Drive, поиск, SEO',
+      tone: 'st-i5'
     },
   ];
 
@@ -2438,6 +2566,159 @@ export default function IntegrationsScreen({
             )}
           </div>
         ) : null}
+        {page === 'google' ? (
+          <div data-google="page">
+            {gg.state === 'loading' ? (
+              <section className="st-card">
+                <p className="st-note">Проверяем подключение Google…</p>
+              </section>
+            ) : gg.state === 'off' ? (
+              <section className="st-card" data-google="offline">
+                <p className="st-note">
+                  Google настраивается на личном сервере Project Tor. Сервер сейчас не отвечает
+                  {gg.error ? ': ' + gg.error : ''}. Открой приложение на компьютере и проверь снова.
+                </p>
+                <div className="st-row" style={{ marginTop: 10 }}>
+                  <button className="st-btn ghost" data-google="reload" onClick={() => void loadGoogle()}>
+                    Проверить снова
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                {gg.st?.connected ? (
+                  <section className="st-card" data-google="connected">
+                    <div className="st-row-between">
+                      <span className="st-row" style={{ gap: 12, minWidth: 0 }}>
+                        {gg.st.picture ? <img className="gh-avatar" src={gg.st.picture} alt="" /> : null}
+                        <span style={{ minWidth: 0 }}>
+                          <span className="gh-login" data-google="email" style={{ display: 'block' }}>
+                            {gg.st.email || gg.st.name || 'Google'}
+                          </span>
+                          <span className="st-note" style={{ display: 'block' }}>
+                            Gmail · Google Drive · Поиск · Search Console · Analytics
+                          </span>
+                        </span>
+                      </span>
+                      <span className="st-badge is-on" data-google="status">
+                        подключён
+                      </span>
+                    </div>
+                    <div className="st-row" style={{ marginTop: 12 }}>
+                      <button className="st-btn ghost" data-google="reload" onClick={() => void loadGoogle()}>
+                        Проверить снова
+                      </button>
+                      <button
+                        className="st-btn ghost st-btn-danger"
+                        data-google="disconnect"
+                        onClick={() => void disconnectGoogle()}
+                      >
+                        Отключить Google
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  <section className="st-card" data-google="disconnected">
+                    <div className="st-row-between">
+                      <span className="st-label">Вход через Google</span>
+                      <span className={'st-badge' + (gg.st?.clientId ? ' is-on' : '')} data-google="oauth-badge">
+                        {gg.st?.clientId ? 'OAuth настроен' : 'не настроен'}
+                      </span>
+                    </div>
+                    <p className="st-note">
+                      Создай OAuth-клиент типа <b>Web application</b> в Google Cloud Console → Credentials и добавь
+                      Authorized redirect URI <b>{gg.st?.oauthCallback || 'http://localhost:8978/oauth/google/callback'}</b>.
+                      В том же проекте включи API: Gmail API, Google Drive API, Google Search Console API, Analytics Data API,
+                      Analytics Admin API, PageSpeed Insights API и Custom Search API.
+                    </p>
+                    <div className="st-row" style={{ marginTop: 10 }}>
+                      <input
+                        className="st-input"
+                        data-google="client-id"
+                        placeholder="Client ID (…apps.googleusercontent.com)"
+                        value={ggClientId}
+                        onChange={(e) => setGgClientId(e.target.value)}
+                      />
+                    </div>
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <input
+                        className="st-input"
+                        type="password"
+                        data-google="client-secret"
+                        placeholder={gg.st?.clientSecretSet ? 'Client Secret сохранён — введи новый, чтобы сменить' : 'Client Secret'}
+                        value={ggClientSecret}
+                        onChange={(e) => setGgClientSecret(e.target.value)}
+                      />
+                    </div>
+                    <div className="st-row" style={{ marginTop: 10 }}>
+                      <button className="st-btn" data-google="start" disabled={ggOauthBusy} onClick={() => void startGoogleOauth()}>
+                        {ggOauthBusy ? 'Ждём подтверждение…' : 'Войти через Google'}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                <section className="st-card" data-google="search">
+                  <div className="st-row-between">
+                    <span className="st-label">Google Поиск и PageSpeed</span>
+                    <span className={'st-badge' + (gg.st?.searchReady ? ' is-on' : '')} data-google="search-badge">
+                      {gg.st?.searchReady ? 'готов' : 'не настроен'}
+                    </span>
+                  </div>
+                  <p className="st-note">
+                    Для Google Поиска (Custom Search JSON API) нужны API-ключ и ID поисковой системы (cx) из{' '}
+                    <a className="st-link" href="https://programmablesearchengine.google.com/" target="_blank" rel="noreferrer">
+                      Programmable Search Engine
+                    </a>
+                    . Этот же API-ключ используется для PageSpeed Insights. Если ключа нет, поиск агента работает
+                    через обычный веб-поиск.
+                  </p>
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <input
+                      className="st-input"
+                      type="password"
+                      data-google="api-key"
+                      placeholder={gg.st?.searchKeySet ? 'API-ключ сохранён — введи новый, чтобы сменить' : 'API-ключ Google'}
+                      value={ggApiKey}
+                      onChange={(e) => setGgApiKey(e.target.value)}
+                    />
+                  </div>
+                  <div className="st-row" style={{ marginTop: 8 }}>
+                    <input
+                      className="st-input"
+                      data-google="search-cx"
+                      placeholder={gg.st?.searchCxSet ? 'CX сохранён — введи новый, чтобы сменить' : 'CX поисковой системы (Programmable Search Engine ID)'}
+                      value={ggCx}
+                      onChange={(e) => setGgCx(e.target.value)}
+                    />
+                  </div>
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <button className="st-btn" data-google="save-search" disabled={ggCfgBusy} onClick={() => void saveGoogleSearch()}>
+                      {ggCfgBusy ? 'Сохраняем…' : 'Сохранить ключи'}
+                    </button>
+                  </div>
+                </section>
+
+                {ggNote ? (
+                  <p className={'st-note ' + (ggNote.ok ? 'gh-ok' : 'gh-err')} data-google="note">
+                    {ggNote.text}
+                  </p>
+                ) : null}
+
+                <section className="st-card">
+                  <div className="st-label">Что умеет агент</div>
+                  <p className="st-note" style={{ marginTop: 8 }}>
+                    Gmail: искать письма запросами Gmail, читать письмо целиком, отправлять письма и смотреть ярлыки.
+                    Google Drive: искать файлы, читать документы, таблицы и текстовые файлы, загружать файлы и создавать папки.
+                    Google Поиск: выдача со ссылками и сниппетами. SEO: сайты и запросы Search Console, проверка индексации URL,
+                    свойства и отчёты Analytics 4, аудит скорости и SEO через PageSpeed Insights.
+                  </p>
+                </section>
+              </>
+            )}
+          </div>
+        ) : null}
+
         {page === 'drive' ? (
           <div data-drive="page">
             {drv.state === 'loading' ? (

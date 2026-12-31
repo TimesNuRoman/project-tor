@@ -70,6 +70,7 @@ import { VMEMORY_TOOL_SCHEMA, VM_LAYER_MAX_TOKENS, recordVmStep, runVmAction, vm
 import { PROJECTMAP_TOOL_SCHEMA, runMapAction, scheduleMapSync } from './projectMap';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
+import { GOOGLE_TOOL_SCHEMA, runGoogleAction } from './googleTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
 import { TASKS_TOOL_SCHEMA, runTasksAction } from './tasksTool';
@@ -1440,6 +1441,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(PROJECTMAP_TOOL_SCHEMA, 460, 46),
     compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
+    compactSchema(GOOGLE_TOOL_SCHEMA, 520, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
     compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
     compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
@@ -1492,6 +1494,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/телеграм|\btelegram\b|\bтг\b|в телегу|непрочитанн|перешл[иё]|сообщени\w* в чат|botfather|ботфатер|(?:^|[^а-яёa-z])бот(?:[а-яёa-z]*)(?![а-яёa-z])|send_photo|send_file|отправ\w*\s+(?:фото|картинк|скриншот|снимок|файл|вложени)|(?:фото|картинк|скриншот|файл)\w*\s+в\s+(?:чат|телеграм|тг)/i, ['telegram']],
   [/инстаграм|\bинст[аеуы]\b|\binsta\b|instagram|\bинсту\b|\bрилс|\breels?\b|карусел|подписчик\w* в инсте/i, ['instagram']],
   [/облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|файл\w* на диск|загрузи\w* на диск|скачай\w* с диск|папк\w* на диск/i, ['drive']],
+  [/gmail|гугл|google|search console|вебмастер|webmaster|analytics|google analytics|ga4|pagespeed|page speed|speed insights|почт[ауы]?\b|письмо|письм[ао]|входящ|непрочитанн|отправ\w* письм|загугл|google drive|гугл\w*[- ]?диск/i, ['google']],
   [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
   [/календар|\bplanner\b|список дел|дела на|добавь дело|задач[аи] на|событи|встреч|напомин|\bschedule\b|расписан|отложенн|каждый день|регулярн/i, ['planner', 'schedule']],
   [/таскменеджер|таск-?менеджер|план[ауеы]?\b|задач|шаг[ио]?\b|прогресс|чек-?лист|чеклист|выполнен|сделано|\btasks?\b/i, ['tasks']],
@@ -2215,6 +2218,11 @@ async function applyCallRaw(
   // Облачный диск пользователя: Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV.
   if (name === 'drive') {
     const out = await runDriveAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Google: Gmail, Drive, Поиск, Search Console, Analytics, PageSpeed.
+  if (name === 'google') {
+    const out = await runGoogleAction(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Песочница агента: изолированная папка и команды только внутри неё.
