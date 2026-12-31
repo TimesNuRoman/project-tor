@@ -26,4 +26,10 @@ landing/app/
 landing/brand/
 landing/fonts/
 landing/photos/
+landing/apple-touch-icon.png
+landing/favicon.ico
+landing/favicon.svg
+landing/favicon-16x16.png
+landing/favicon-32x32.png
+landing/manifest.json
 apps/web/dist-app/
