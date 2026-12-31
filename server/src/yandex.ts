@@ -57,7 +57,7 @@ const YANDEX_SCOPES = [
   'mail:smtp',
   'cloud_api:disk.read',
   'cloud_api:disk.write',
-  'cloud_api:disk.info',
+  'webmaster:verify',
   'webmaster:hostinfo',
   'metrika:read'
 ];
@@ -895,6 +895,7 @@ export async function yandexAction(body: Record<string, unknown>): Promise<Recor
 }
 
 export function registerYandex(app: any, guard: Guard): void {
+  app.get('/api/yandex', { preHandler: guard }, async () => yandexStatus());
   app.get('/api/yandex/status', { preHandler: guard }, async () => yandexStatus());
   app.post('/api/yandex/oauth/start', { preHandler: guard }, async (req: any) => oauthStart(req.body ?? {}));
   app.get('/api/yandex/oauth/status', { preHandler: guard }, async () => oauthStatus());

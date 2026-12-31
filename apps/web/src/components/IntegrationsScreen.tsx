@@ -2767,7 +2767,7 @@ export default function IntegrationsScreen({
                       </a>{' '}
                       (тип «Веб-сервисы») и добавь Redirect URI{' '}
                       <b>{yy.st?.oauthCallback || 'http://localhost:8979/oauth/yandex/callback'}</b>. Отметь доступы: Почта
-                      (IMAP и SMTP), Яндекс Диск, Вебмастер, Метрика, логин и email.
+                      (IMAP и SMTP), Яндекс Диск (чтение и запись), Вебмастер (проверка и статистика), Метрика, логин и email.
                     </p>
                     <div className="st-row" style={{ marginTop: 10 }}>
                       <input
