@@ -663,46 +663,56 @@
   background: rgba(255, 255, 255, 0.07);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14), 0 8px 18px -8px rgba(0, 0, 0, 0.5);
 }
+/* Скольжение с пружиной: плашка чуть перелетает цель и мягко возвращается,
+   как стеклянная плашка выбранной вкладки в iOS-телеграме */
 .pm-nav-ind.is-anim {
   transition:
-    left 0.36s cubic-bezier(0.3, 1.12, 0.36, 1),
-    width 0.36s cubic-bezier(0.3, 1.12, 0.36, 1),
-    transform 0.32s cubic-bezier(0.3, 1.12, 0.36, 1),
+    left 0.46s cubic-bezier(0.3, 1.16, 0.45, 1),
+    width 0.46s cubic-bezier(0.3, 1.16, 0.45, 1),
+    transform 0.46s cubic-bezier(0.34, 1.5, 0.64, 1),
     background-color 0.22s ease,
     box-shadow 0.22s ease,
     opacity 0.18s ease;
 }
-/* Пока плашка едет (переключение вкладки или палец по навбару), она выше капсулы
-   и шире вкладки: накрывает рамку навбара и слегка продавливает её границы */
-/* Жидкая линза: пока плашка едет, она крупнее капсулы, почти круглая,
-   сильнее преломляет фон и даёт цветные блики по краям, как стекло в iOS */
+/* Жидкая линза: пока плашка едет, она вытягивается по направлению движения и
+   чуть приседает по высоте (объём «сохраняется»), преломляет фон и ловит
+   тонкие цветные блики по краям, как стекло в iOS-телеграме */
 .pm-nav-pill.is-moving .pm-nav-ind,
 .pm-nav-pill.is-dragging .pm-nav-ind {
-  transform: scale(1.16, 1.5);
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.16);
-  -webkit-backdrop-filter: blur(3px) saturate(2.6) brightness(1.16) contrast(1.12);
-  backdrop-filter: blur(3px) saturate(2.6) brightness(1.16) contrast(1.12);
+  background: rgba(255, 255, 255, 0.17);
+  -webkit-backdrop-filter: blur(6px) saturate(2.4) brightness(1.12) contrast(1.1);
+  backdrop-filter: blur(6px) saturate(2.4) brightness(1.12) contrast(1.1);
   box-shadow:
     inset 0 2px 1px rgba(255, 255, 255, 0.9),
-    inset 0 -10px 12px -6px rgba(255, 255, 255, 0.5),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.55),
-    inset 7px 0 12px -6px rgba(255, 40, 90, 0.55),
-    inset -7px 0 12px -6px rgba(0, 170, 255, 0.55),
-    0 20px 36px -12px rgba(18, 22, 28, 0.45);
+    inset 0 -9px 12px -6px rgba(255, 255, 255, 0.45),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.5),
+    inset 7px 0 12px -6px rgba(255, 40, 90, 0.42),
+    inset -7px 0 12px -6px rgba(0, 170, 255, 0.42),
+    0 18px 32px -12px rgba(18, 22, 28, 0.4);
+}
+/* Переключение вкладки: линза растянута по ходу движения и наклонена вперёд */
+.pm-nav-pill.is-moving .pm-nav-ind {
+  transform: scale(1.22, 0.92) skewX(var(--lg-skew, 0deg));
+  transition:
+    left 0.46s cubic-bezier(0.3, 1.16, 0.45, 1),
+    width 0.46s cubic-bezier(0.3, 1.16, 0.45, 1),
+    transform 0.2s cubic-bezier(0.2, 0.9, 0.3, 1),
+    background-color 0.22s ease,
+    box-shadow 0.22s ease;
 }
 :root[data-theme="dark"] .pm-nav-pill.is-moving .pm-nav-ind,
 :root[data-theme="dark"] .pm-nav-pill.is-dragging .pm-nav-ind {
   background: rgba(255, 255, 255, 0.1);
-  -webkit-backdrop-filter: blur(3px) saturate(2.6) brightness(1.22) contrast(1.1);
-  backdrop-filter: blur(3px) saturate(2.6) brightness(1.22) contrast(1.1);
+  -webkit-backdrop-filter: blur(6px) saturate(2.4) brightness(1.18) contrast(1.08);
+  backdrop-filter: blur(6px) saturate(2.4) brightness(1.18) contrast(1.08);
   box-shadow:
     inset 0 2px 1px rgba(255, 255, 255, 0.6),
-    inset 0 -10px 12px -6px rgba(255, 255, 255, 0.22),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.3),
-    inset 7px 0 12px -6px rgba(255, 70, 120, 0.45),
-    inset -7px 0 12px -6px rgba(0, 170, 255, 0.45),
-    0 20px 36px -12px rgba(0, 0, 0, 0.65);
+    inset 0 -9px 12px -6px rgba(255, 255, 255, 0.2),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.28),
+    inset 7px 0 12px -6px rgba(255, 70, 120, 0.36),
+    inset -7px 0 12px -6px rgba(0, 170, 255, 0.36),
+    0 18px 32px -12px rgba(0, 0, 0, 0.6);
 }
 /* Блик-стекло сверху линзы */
 .pm-nav-ind::after {
@@ -721,8 +731,8 @@
 /* При ведении пальцем линза идёт мгновенно за пальцем, а форму меняет плавно;
    наклон/растяжение по инерции задаёт JS через --lg-skew */
 .pm-nav-pill.is-dragging .pm-nav-ind {
-  transition: transform 0.12s ease-out, background-color 0.2s ease, box-shadow 0.2s ease;
-  transform: scale(1.16, 1.5) skewX(var(--lg-skew, 0deg));
+  transition: transform 0.14s ease-out, background-color 0.2s ease, box-shadow 0.2s ease;
+  transform: scale(var(--lg-sx, 1.1), var(--lg-sy, 0.96)) skewX(var(--lg-skew, 0deg));
 }
 .pm-nav-desktop { display: none; }
 .pm-nav-sep { display: none; }
@@ -776,14 +786,32 @@
   transition: color 0.22s ease;
 }
 .pm-nav-btn:hover { color: var(--ink); }
-.pm-nav-btn:active { transform: scale(0.96); opacity: 0.85; }
+.pm-nav-btn:active { opacity: 0.9; }
 /* Активный раздел: своя стеклянная капсула (без цветной подсветки), иконка оранжевая, текст ink */
 /* Фон активной вкладки теперь у скользящей плашки .pm-nav-ind */
+/* Иконка выбранной вкладки подпрыгивает и оседает, как в iOS-телеграме */
+@keyframes nav-ic-pop {
+  0% { transform: translateY(0) scale(1); }
+  38% { transform: translateY(-2px) scale(1.2); }
+  68% { transform: translateY(0.5px) scale(0.95); }
+  100% { transform: translateY(0) scale(1.06); }
+}
+@keyframes nav-lb-pop {
+  0% { opacity: 0.5; transform: translateY(2px); }
+  100% { opacity: 1; transform: translateY(0); }
+}
 .pm-nav-btn.is-current { color: var(--ink); }
-.pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff4d2e); transform: scale(1.06); }
-.pm-nav-btn.is-current span { font-weight: 700; color: var(--ink); }
-.pm-nav-btn.is-drag-target .pm-nav-ic { color: var(--accent, #ff4d2e); transform: scale(1.12); }
+.pm-nav-btn.is-current .pm-nav-ic {
+  color: var(--accent, #ff4d2e);
+  transform: scale(1.06);
+  animation: nav-ic-pop 0.5s cubic-bezier(0.3, 1.25, 0.45, 1);
+}
+.pm-nav-btn.is-current span { font-weight: 700; color: var(--ink); animation: nav-lb-pop 0.34s ease-out; }
+/* Иконка под пальцем при перетаскивании приподнимается и подсвечивается */
+.pm-nav-btn.is-drag-target .pm-nav-ic { color: var(--accent, #ff4d2e); transform: translateY(-2px) scale(1.14); }
 .pm-nav-btn.is-drag-target span { color: var(--ink); }
+/* Нажатие: иконка слегка «вдавливается» (важно: правило после активных, чтобы перекрыть их transform) */
+.pm-nav-btn:active .pm-nav-ic { transform: scale(0.88); transition-duration: 0.08s; }
 :root[data-theme="dark"] .pm-nav-btn { color: var(--ink); }
 :root[data-theme="dark"] .pm-nav-btn:hover { color: var(--ink); }
 :root[data-theme="dark"] .pm-nav-btn.is-current { color: var(--ink); }
@@ -825,7 +853,7 @@
   .pm-nav-btn span { font-size: calc(10px * var(--ui-fs, 1)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .pm-row, .pm-art, .pm-chip, .pm-nav-btn { transition: none; }
+  .pm-row, .pm-art, .pm-chip, .pm-nav-btn, .pm-nav-ind, .pm-nav-ic { transition: none; animation: none; }
 }
 
 /* ===== Главная (лендинг) в стиле окна проектов ===== */

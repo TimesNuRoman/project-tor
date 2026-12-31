@@ -49,6 +49,13 @@ const MOBILE_ITEMS = ITEMS.filter((it) => MOBILE_KEYS.includes(it.key));
 let lastMobileKey: NavKey | null = null;
 
 /**
+ * Геометрия вкладок последнего смонтированного навбара. Нужна, чтобы на новом
+ * экране плашка с первого же кадра стояла ровно на прошлой вкладке (ширина и
+ * позиция известны сразу, без перехода из нулевого размера).
+ */
+let lastGeom: { key: NavKey; left: number; width: number } | null = null;
+
+/**
  * Навигация: на телефоне — плавающая стеклянная капсула с четырьмя разделами
  * (Главная, Проекты, Интеграции, Настройки), активная вкладка подсвечена
  * скользящей стеклянной плашкой; плашку можно вести пальцем и отпустить на нужной.
@@ -91,22 +98,38 @@ export default function AppNav({
     lastT: number;
     vx: number;
   } | null>(null);
-  const skewTimerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const curRef = useRef(current);
   curRef.current = current;
 
-  const [ind, setInd] = useState<{ left: number; width: number } | null>(null);
+  const [ind, setInd] = useState<{ left: number; width: number } | null>(() => {
+    if (!lastMobileKey || lastMobileKey === current) return null;
+    if (lastGeom && lastGeom.key === lastMobileKey) return { left: lastGeom.left, width: lastGeom.width };
+    return null;
+  });
   const [ready, setReady] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [moving, setMoving] = useState(false);
   const [dragKey, setDragKey] = useState<NavKey | null>(null);
-  // Наклон линзы по инерции пальца (градусы).
-  const [skew, setSkew] = useState(0);
+  // Форма линзы: наклон по направлению движения (градусы) и растяжение по инерции.
+  const [lens, setLens] = useState({ skew: 0, sx: 1, sy: 1 });
   const moveTimerRef = useRef<number | null>(null);
+  const lensTimerRef = useRef<number | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const animRef = useRef(false);
+  const pillSizeRef = useRef<{ w: number; h: number } | null>(null);
+  const LENS_REST = { skew: 0, sx: 1, sy: 1 };
 
-  // Пока плашка едет, она чуть крупнее капсулы — «продавливает» её границы.
-  const pulse = useCallback((ms = 460) => {
+  const resetLensSoon = useCallback((ms: number, next = LENS_REST) => {
+    if (lensTimerRef.current) window.clearTimeout(lensTimerRef.current);
+    lensTimerRef.current = window.setTimeout(() => {
+      lensTimerRef.current = null;
+      setLens(next);
+    }, ms);
+  }, []);
+
+  // Пока плашка едет, она растянута по направлению движения и «пружинит» на месте.
+  const pulse = useCallback((ms = 400) => {
     setMoving(true);
     if (moveTimerRef.current) window.clearTimeout(moveTimerRef.current);
     moveTimerRef.current = window.setTimeout(() => {
@@ -116,6 +139,8 @@ export default function AppNav({
   }, []);
   useEffect(() => () => {
     if (moveTimerRef.current) window.clearTimeout(moveTimerRef.current);
+    if (lensTimerRef.current) window.clearTimeout(lensTimerRef.current);
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
   }, []);
 
   const measure = useCallback((key: NavKey | null): { left: number; width: number } | null => {
@@ -136,30 +161,55 @@ export default function AppNav({
     const prevKey = lastMobileKey;
     const fromPrev = !initedRef.current && prevKey && prevKey !== current ? measure(prevKey) : null;
     lastMobileKey = current;
+    lastGeom = { key: current, left: cur.left, width: cur.width };
     initedRef.current = true;
     if (fromPrev) {
       setInd(fromPrev);
       setReady(false);
-      pulse();
-      const raf = requestAnimationFrame(() => {
-        setReady(true);
-        setInd(measure(curRef.current) || cur);
+      // Линза наклоняется в сторону новой вкладки, затем выравнивается, пока летит.
+      const dx = cur.left + cur.width / 2 - (fromPrev.left + fromPrev.width / 2);
+      setLens({ skew: Math.sign(dx) * 4.5, sx: 1, sy: 1 });
+      pulse(360);
+      resetLensSoon(210);
+      // Два кадра: первый гарантированно рисует плашку на старой вкладке,
+      // второй включает переход — иначе браузер склеивает состояния и плашка прыгает.
+      animRef.current = true;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = requestAnimationFrame(() => {
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = null;
+          animRef.current = false;
+          setReady(true);
+          setInd(measure(curRef.current) || cur);
+        });
       });
-      return () => cancelAnimationFrame(raf);
+      return () => {
+        if (rafRef.current) {
+          cancelAnimationFrame(rafRef.current);
+          rafRef.current = null;
+        }
+      };
     }
     setInd(cur);
     if (!ready) {
       const raf = requestAnimationFrame(() => setReady(true));
       return () => cancelAnimationFrame(raf);
     }
-  }, [current, measure, ready, pulse]);
+  }, [current, measure, ready, pulse, resetLensSoon]);
 
   // При изменении ширины (поворот экрана, изменение шрифта) плашку ставим заново.
   useEffect(() => {
     const pill = pillRef.current;
     if (!pill || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
-      if (dragRef.current) return;
+      if (dragRef.current || animRef.current) return;
+      const w = pill.clientWidth;
+      const h = pill.clientHeight;
+      const prev = pillSizeRef.current;
+      pillSizeRef.current = { w, h };
+      // Реагируем только на реальное изменение размера капсулы, а не на первый
+      // вызов наблюдателя при монтировании (иначе плашка прыгает в цель сразу).
+      if (prev && Math.abs(prev.w - w) < 0.5 && Math.abs(prev.h - h) < 0.5) return;
       const cur = measure(curRef.current);
       if (cur) setInd(cur);
     });
@@ -212,19 +262,20 @@ export default function AppNav({
         /* захват не критичен */
       }
     }
-    // Инерция: линза слегка наклоняется в сторону движения пальца и выравнивается, когда он замер.
+    // Инерция: линза вытягивается по ходу пальца, чуть наклоняется и возвращается в покой, когда он замер.
     const now = performance.now();
     const dt = Math.max(8, now - st.lastT);
     const v = (e.clientX - st.lastX) / dt; // px/мс
-    st.vx = st.vx * 0.5 + v * 0.5;
+    st.vx = st.vx * 0.45 + v * 0.55;
     st.lastX = e.clientX;
     st.lastT = now;
-    setSkew(Math.max(-9, Math.min(9, st.vx * 8)));
-    if (skewTimerRef.current) window.clearTimeout(skewTimerRef.current);
-    skewTimerRef.current = window.setTimeout(() => {
-      skewTimerRef.current = null;
-      setSkew(0);
-    }, 110);
+    const pull = Math.min(0.26, Math.abs(st.vx) * 0.5);
+    setLens({
+      skew: Math.max(-8, Math.min(8, st.vx * 9)),
+      sx: 1.1 + pull,
+      sy: 0.95 - pull * 0.42
+    });
+    resetLensSoon(110, { skew: 0, sx: 1.1, sy: 0.96 });
     const pill = pillRef.current;
     if (!pill) return;
     const pr = pill.getBoundingClientRect();
@@ -258,10 +309,10 @@ export default function AppNav({
     suppressClickRef.current = true;
     setDragging(false);
     setDragKey(null);
-    setSkew(0);
-    if (skewTimerRef.current) {
-      window.clearTimeout(skewTimerRef.current);
-      skewTimerRef.current = null;
+    setLens(LENS_REST);
+    if (lensTimerRef.current) {
+      window.clearTimeout(lensTimerRef.current);
+      lensTimerRef.current = null;
     }
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
@@ -328,7 +379,9 @@ export default function AppNav({
                   left: ind.left + 'px',
                   width: ind.width + 'px',
                   opacity: 1,
-                  '--lg-skew': skew.toFixed(2) + 'deg'
+                  '--lg-skew': lens.skew.toFixed(2) + 'deg',
+                  '--lg-sx': lens.sx.toFixed(3),
+                  '--lg-sy': lens.sy.toFixed(3)
                 } as React.CSSProperties)
               : { opacity: 0 }
           }
