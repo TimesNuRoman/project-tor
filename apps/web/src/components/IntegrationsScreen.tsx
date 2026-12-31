@@ -60,6 +60,14 @@ import {
   googleStatus,
   type GoogleStatus
 } from '../lib/google';
+import {
+  yandexConfig,
+  yandexDisconnect,
+  yandexOauthStart,
+  yandexOauthStatus,
+  yandexStatus,
+  type YandexStatus
+} from '../lib/yandex';
 
 interface Props {
   onBack: () => void;
@@ -92,7 +100,7 @@ async function fileToB64(f: File): Promise<string> {
   return btoa(bin);
 }
 
-type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'instagram' | 'cloud' | 'drive' | 'google';
+type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'instagram' | 'cloud' | 'drive' | 'google' | 'yandex';
 
 /** Ссылка на создание токена GitHub с уже отмеченными правами. */
 const GH_TOKEN_URL =
@@ -193,6 +201,17 @@ export default function IntegrationsScreen({
   const [ggCx, setGgCx] = useState('');
   const [ggCfgBusy, setGgCfgBusy] = useState(false);
   const ggOauthTimer = useRef<number | null>(null);
+  // Яндекс: вход одного аккаунта, Почта, Диск, Поиск, Вебмастер, Метрика.
+  const [yy, setYy] = useState<{ state: 'loading' | 'ready' | 'off'; st?: YandexStatus; error?: string }>({ state: 'loading' });
+  const [yyClientId, setYyClientId] = useState('');
+  const [yyClientSecret, setYyClientSecret] = useState('');
+  const [yyOauthBusy, setYyOauthBusy] = useState(false);
+  const [yyNote, setYyNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [yySearchKey, setYySearchKey] = useState('');
+  const [yyFolderId, setYyFolderId] = useState('');
+  const [yyMailPass, setYyMailPass] = useState('');
+  const [yyCfgBusy, setYyCfgBusy] = useState(false);
+  const yyOauthTimer = useRef<number | null>(null);
   // Threads (Meta): одна строка-подпись в списке интеграций; сама страница — ThreadsPanel.
   const [thSummary, setThSummary] = useState('проверяем подключение…');
   // Instagram (Meta): та же схема — строка-подпись в списке, страница — IgPanel.
@@ -925,6 +944,104 @@ export default function IntegrationsScreen({
     }
   }
 
+  /* ---------- Яндекс ---------- */
+  async function loadYandex() {
+    try {
+      const st = await yandexStatus();
+      setYy({ state: 'ready', st });
+      if (st.clientId) setYyClientId((v) => v || st.clientId || '');
+    } catch (err) {
+      setYy({ state: 'off', error: (err as Error)?.message ?? 'не удалось проверить Яндекс' });
+    }
+  }
+
+  const startYandexOauth = async () => {
+    if (yyOauthBusy) return;
+    const cid = yyClientId.trim();
+    const secret = yyClientSecret.trim();
+    if (!cid) {
+      setYyNote({ ok: false, text: 'Вставь Client ID приложения Яндекса' });
+      return;
+    }
+    if (!secret && !yy.st?.clientSecretSet) {
+      setYyNote({ ok: false, text: 'Вставь Client Secret приложения Яндекса' });
+      return;
+    }
+    setYyOauthBusy(true);
+    setYyNote(null);
+    try {
+      const r = await yandexOauthStart(cid, secret);
+      if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку Яндекса');
+      openExternal(r.url);
+      setYyNote({ ok: true, text: 'Открыли Яндекс в браузере — войди и разреши доступ. Ждём подтверждение…' });
+      const started = Date.now();
+      const poll = async () => {
+        try {
+          const st = await yandexOauthStatus();
+          if (st.status === 'done') {
+            const fresh = await yandexStatus();
+            setYy({ state: 'ready', st: fresh });
+            setYyOauthBusy(false);
+            setYyClientSecret('');
+            const doneText = 'Яндекс подключён' + (st.email || fresh.email ? ': ' + (st.email || fresh.email) : '');
+            setYyNote({ ok: true, text: doneText });
+            return;
+          }
+          if (st.status === 'error') {
+            setYyOauthBusy(false);
+            setYyNote({ ok: false, text: st.error || 'Вход через Яндекс не выполнен' });
+            return;
+          }
+        } catch {
+          /* сервер ещё думает — продолжим опрос */
+        }
+        if (Date.now() - started > 5 * 60 * 1000) {
+          setYyOauthBusy(false);
+          setYyNote({ ok: false, text: 'Время на вход истекло — попробуй снова' });
+          return;
+        }
+        yyOauthTimer.current = window.setTimeout(() => void poll(), 2000);
+      };
+      yyOauthTimer.current = window.setTimeout(() => void poll(), 1500);
+    } catch (err) {
+      setYyOauthBusy(false);
+      setYyNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось начать вход через Яндекс' });
+    }
+  };
+
+  const saveYandexConfig = async () => {
+    if (yyCfgBusy) return;
+    setYyCfgBusy(true);
+    setYyNote(null);
+    try {
+      const body: { searchApiKey?: string; searchFolderId?: string; mailPassword?: string } = {};
+      if (yySearchKey.trim()) body.searchApiKey = yySearchKey.trim();
+      if (yyFolderId.trim()) body.searchFolderId = yyFolderId.trim();
+      if (yyMailPass.trim()) body.mailPassword = yyMailPass.trim();
+      const st = await yandexConfig(body);
+      setYy({ state: 'ready', st });
+      setYySearchKey('');
+      setYyFolderId('');
+      setYyMailPass('');
+      const ready = st.searchReady ? 'Поиск Яндекса настроен' : 'Сохранено';
+      setYyNote({ ok: true, text: ready + (st.mailConfigured ? ' · Почта готова' : '') });
+    } catch (err) {
+      setYyNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить настройки Яндекса' });
+    } finally {
+      setYyCfgBusy(false);
+    }
+  };
+
+  const disconnectYandex = async () => {
+    try {
+      const st = await yandexDisconnect();
+      setYy({ state: 'ready', st });
+      setYyNote({ ok: true, text: 'Яндекс отключён — токены удалены' });
+    } catch (err) {
+      setYyNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось отключить Яндекс' });
+    }
+  };
+
   /* ---------- Google ---------- */
   async function loadGoogle() {
     try {
@@ -1021,6 +1138,7 @@ export default function IntegrationsScreen({
   useEffect(() => {
     void loadHostingAll();
     void loadGoogle();
+    void loadYandex();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
@@ -1281,7 +1399,8 @@ export default function IntegrationsScreen({
     instagram: 'Instagram',
     cloud: 'Облако',
     drive: 'Облачный диск',
-    google: 'Google'
+    google: 'Google',
+    yandex: 'Яндекс'
   };
 
   const listRows: { id: Page; icon: string; title: string; sub: string; tone: string }[] = [
@@ -1397,6 +1516,22 @@ export default function IntegrationsScreen({
                 ? 'вход не выполнен — войди через Google'
                 : 'не подключён — Gmail, Drive, поиск, SEO',
       tone: 'st-i5'
+    },
+    {
+      id: 'yandex',
+      icon: 'search',
+      title: 'Яндекс',
+      sub:
+        yy.state === 'loading'
+          ? 'проверяем…'
+          : yy.state === 'off'
+            ? 'нужен сервер Project Tor'
+            : yy.st?.connected
+              ? (yy.st.email || yy.st.login || 'аккаунт') + ' · подключён'
+              : yy.st?.clientId
+                ? 'вход не выполнен — войди через Яндекс'
+                : 'не подключён — Почта, Диск, поиск, SEO',
+      tone: 'st-i6'
     },
   ];
 
@@ -2566,6 +2701,168 @@ export default function IntegrationsScreen({
             )}
           </div>
         ) : null}
+        {page === 'yandex' ? (
+          <div data-yandex="page">
+            {yy.state === 'loading' ? (
+              <section className="st-card">
+                <p className="st-note">Проверяем подключение Яндекса…</p>
+              </section>
+            ) : yy.state === 'off' ? (
+              <section className="st-card" data-yandex="offline">
+                <p className="st-note">
+                  Яндекс настраивается на личном сервере Project Tor. Сервер сейчас не отвечает
+                  {yy.error ? ': ' + yy.error : ''}. Открой приложение на компьютере и проверь снова.
+                </p>
+                <div className="st-row" style={{ marginTop: 10 }}>
+                  <button className="st-btn ghost" data-yandex="reload" onClick={() => void loadYandex()}>
+                    Проверить снова
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                {yy.st?.connected ? (
+                  <section className="st-card" data-yandex="connected">
+                    <div className="st-row-between">
+                      <span className="st-row" style={{ gap: 12, minWidth: 0 }}>
+                        {yy.st.picture ? <img className="gh-avatar" src={yy.st.picture} alt="" /> : null}
+                        <span style={{ minWidth: 0 }}>
+                          <span className="gh-login" data-yandex="email" style={{ display: 'block' }}>
+                            {yy.st.email || yy.st.login || 'Яндекс'}
+                          </span>
+                          <span className="st-note" style={{ display: 'block' }}>
+                            Почта · Диск · Поиск · Вебмастер · Метрика
+                          </span>
+                        </span>
+                      </span>
+                      <span className="st-badge is-on" data-yandex="status">
+                        подключён
+                      </span>
+                    </div>
+                    <div className="st-row" style={{ marginTop: 12 }}>
+                      <button className="st-btn ghost" data-yandex="reload" onClick={() => void loadYandex()}>
+                        Проверить снова
+                      </button>
+                      <button
+                        className="st-btn ghost st-btn-danger"
+                        data-yandex="disconnect"
+                        onClick={() => void disconnectYandex()}
+                      >
+                        Отключить Яндекс
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  <section className="st-card" data-yandex="disconnected">
+                    <div className="st-row-between">
+                      <span className="st-label">Вход через Яндекс</span>
+                      <span className={'st-badge' + (yy.st?.clientId ? ' is-on' : '')} data-yandex="oauth-badge">
+                        {yy.st?.clientId ? 'OAuth настроен' : 'не настроен'}
+                      </span>
+                    </div>
+                    <p className="st-note">
+                      Создай приложение в{' '}
+                      <a className="st-link" href="https://oauth.yandex.ru/client/new" target="_blank" rel="noreferrer">
+                        oauth.yandex.ru → Мои приложения
+                      </a>{' '}
+                      (тип «Веб-сервисы») и добавь Redirect URI{' '}
+                      <b>{yy.st?.oauthCallback || 'http://localhost:8979/oauth/yandex/callback'}</b>. Отметь доступы: Почта
+                      (IMAP и SMTP), Яндекс Диск, Вебмастер, Метрика, логин и email.
+                    </p>
+                    <div className="st-row" style={{ marginTop: 10 }}>
+                      <input
+                        className="st-input"
+                        data-yandex="client-id"
+                        placeholder="Client ID приложения Яндекса"
+                        value={yyClientId}
+                        onChange={(e) => setYyClientId(e.target.value)}
+                      />
+                    </div>
+                    <div className="st-row" style={{ marginTop: 8 }}>
+                      <input
+                        className="st-input"
+                        type="password"
+                        data-yandex="client-secret"
+                        placeholder={yy.st?.clientSecretSet ? 'Client Secret сохранён — введи новый, чтобы сменить' : 'Client Secret'}
+                        value={yyClientSecret}
+                        onChange={(e) => setYyClientSecret(e.target.value)}
+                      />
+                    </div>
+                    <div className="st-row" style={{ marginTop: 10 }}>
+                      <button className="st-btn" data-yandex="start" disabled={yyOauthBusy} onClick={() => void startYandexOauth()}>
+                        {yyOauthBusy ? 'Ждём подтверждение…' : 'Войти через Яндекс'}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                <section className="st-card" data-yandex="search">
+                  <div className="st-row-between">
+                    <span className="st-label">Яндекс Поиск, Почта и ключи</span>
+                    <span className={'st-badge' + (yy.st?.searchReady ? ' is-on' : '')} data-yandex="search-badge">
+                      {yy.st?.searchReady ? 'поиск готов' : 'поиск не настроен'}
+                    </span>
+                  </div>
+                  <p className="st-note">
+                    Для Поиска нужен API-ключ сервисного аккаунта Yandex Cloud (Search API v2) и folderId каталога. Без них
+                    поиск агента работает через обычный веб-поиск. Пароль приложения для Почты нужен только если вход по IMAP
+                    через OAuth не подходит (Яндекс ID → Безопасность → Пароли приложений, доступ «Почта»).
+                  </p>
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <input
+                      className="st-input"
+                      type="password"
+                      data-yandex="search-key"
+                      placeholder={yy.st?.searchKeySet ? 'API-ключ сохранён — введи новый, чтобы сменить' : 'API-ключ Yandex Search API'}
+                      value={yySearchKey}
+                      onChange={(e) => setYySearchKey(e.target.value)}
+                    />
+                  </div>
+                  <div className="st-row" style={{ marginTop: 8 }}>
+                    <input
+                      className="st-input"
+                      data-yandex="search-folder"
+                      placeholder={yy.st?.searchFolderSet ? 'folderId сохранён — введи новый, чтобы сменить' : 'folderId каталога Yandex Cloud'}
+                      value={yyFolderId}
+                      onChange={(e) => setYyFolderId(e.target.value)}
+                    />
+                  </div>
+                  <div className="st-row" style={{ marginTop: 8 }}>
+                    <input
+                      className="st-input"
+                      type="password"
+                      data-yandex="mail-pass"
+                      placeholder="Пароль приложения для Почты (необязательно)"
+                      value={yyMailPass}
+                      onChange={(e) => setYyMailPass(e.target.value)}
+                    />
+                  </div>
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <button className="st-btn" data-yandex="save-config" disabled={yyCfgBusy} onClick={() => void saveYandexConfig()}>
+                      {yyCfgBusy ? 'Сохраняем…' : 'Сохранить настройки'}
+                    </button>
+                  </div>
+                </section>
+
+                {yyNote ? (
+                  <p className={'st-note ' + (yyNote.ok ? 'gh-ok' : 'gh-err')} data-yandex="note">
+                    {yyNote.text}
+                  </p>
+                ) : null}
+
+                <section className="st-card">
+                  <div className="st-label">Что умеет агент</div>
+                  <p className="st-note" style={{ marginTop: 8 }}>
+                    Почта: искать письма, читать и отправлять их, смотреть папки. Яндекс Диск: список файлов, поиск, чтение
+                    текстов, загрузка и создание папок. Яндекс Поиск: выдача со ссылками и сниппетами. SEO: сайты, сводка и
+                    популярные запросы Вебмастера, история индексации, счётчики и отчёты Метрики.
+                  </p>
+                </section>
+              </>
+            )}
+          </div>
+        ) : null}
+
         {page === 'google' ? (
           <div data-google="page">
             {gg.state === 'loading' ? (

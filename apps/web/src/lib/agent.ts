@@ -71,6 +71,7 @@ import { PROJECTMAP_TOOL_SCHEMA, runMapAction, scheduleMapSync } from './project
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { GOOGLE_TOOL_SCHEMA, runGoogleAction } from './googleTool';
+import { YANDEX_TOOL_SCHEMA, runYandexAction } from './yandexTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
 import { TASKS_TOOL_SCHEMA, runTasksAction } from './tasksTool';
@@ -1442,6 +1443,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(GOOGLE_TOOL_SCHEMA, 520, 46),
+    compactSchema(YANDEX_TOOL_SCHEMA, 560, 46),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
     compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
     compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
@@ -1495,6 +1497,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/инстаграм|\bинст[аеуы]\b|\binsta\b|instagram|\bинсту\b|\bрилс|\breels?\b|карусел|подписчик\w* в инсте/i, ['instagram']],
   [/облачн\w* диск|яндекс[ .-]?диск|yandex\s*disk|google\s*drive|гугл\w*[- ]?диск|dropbox|дропбокс|onedrive|webdav|nextcloud|некстклауд|файл\w* на диск|загрузи\w* на диск|скачай\w* с диск|папк\w* на диск/i, ['drive']],
   [/gmail|гугл|google|search console|вебмастер|webmaster|analytics|google analytics|ga4|pagespeed|page speed|speed insights|почт[ауы]?\b|письмо|письм[ао]|входящ|непрочитанн|отправ\w* письм|загугл|google drive|гугл\w*[- ]?диск/i, ['google']],
+  [/яндекс|yandex|вебмастер|webmaster|метрик|metrika|counter|счётчик|sqi|икс\b|yandex search|яндекс\s*диск|yandex\s*disk|входящ|непрочитанн|отправ\w* письм/i, ['yandex']],
   [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
   [/календар|\bplanner\b|список дел|дела на|добавь дело|задач[аи] на|событи|встреч|напомин|\bschedule\b|расписан|отложенн|каждый день|регулярн/i, ['planner', 'schedule']],
   [/таскменеджер|таск-?менеджер|план[ауеы]?\b|задач|шаг[ио]?\b|прогресс|чек-?лист|чеклист|выполнен|сделано|\btasks?\b/i, ['tasks']],
@@ -2223,6 +2226,11 @@ async function applyCallRaw(
   // Google: Gmail, Drive, Поиск, Search Console, Analytics, PageSpeed.
   if (name === 'google') {
     const out = await runGoogleAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // Яндекс: Почта, Диск, Поиск, Вебмастер, Метрика.
+  if (name === 'yandex') {
+    const out = await runYandexAction(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Песочница агента: изолированная папка и команды только внутри неё.
