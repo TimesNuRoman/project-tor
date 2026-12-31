@@ -609,7 +609,7 @@
   touch-action: none;
   -webkit-user-select: none;
   user-select: none;
-  border-radius: 30px;
+  border-radius: 999px;
   /* Стекло: полупрозрачная заливка + сильное размытие и блик, чтобы содержимое
      за навбаром не просвечивало, но оставалось мягким фоном */
   background: color-mix(in srgb, var(--panel) 62%, transparent);
@@ -631,7 +631,7 @@
   left: 0;
   width: 0;
   z-index: 0;
-  border-radius: 24px;
+  border-radius: 999px;
   /* Прозрачное стекло: лёгкая заливка, сильное размытие и тонкий блик */
   background: rgba(255, 255, 255, 0.22);
   -webkit-backdrop-filter: blur(24px) saturate(1.9);
