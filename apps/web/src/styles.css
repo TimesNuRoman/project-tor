@@ -1631,6 +1631,21 @@ body {
   border-color: var(--accent);
   color: var(--accent);
 }
+/* Значки композера — цветом текста (чёрные в светлой теме, белые в тёмной), без серого */
+.chat .composer-pill .ico-btn,
+.chat .composer-pill .ico-btn.mic { color: var(--ink); }
+.chat .composer-pill .ico-btn:hover,
+.chat .composer-pill .ico-btn.mic:hover {
+  color: var(--ink);
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+/* Отправка: контраст выше — белая стрелка на плотной акцентной кнопке */
+.chat .composer-pill .send-btn:disabled {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 82%, var(--panel));
+  color: #fff;
+}
+.chat .composer-pill .send-btn:not(:disabled):hover { filter: brightness(1.07); }
 /* Сила мышления: горизонтальный ползунок */
 .reason-slider { display: flex; flex-direction: column; gap: 6px; padding: 4px 6px 2px; }
 .reason-slider input[type="range"] {
