@@ -66,6 +66,8 @@ import {
   yandexStatus,
   type YandexStatus
 } from '../lib/yandex';
+import { vkDisconnect, vkOauthStart, vkOauthStatus, vkStatus, type VkStatus } from '../lib/vk';
+import { tiktokDisconnect, tiktokOauthStart, tiktokOauthStatus, tiktokStatus, type TikTokStatus } from '../lib/tiktok';
 
 interface Props {
   onBack: () => void;
@@ -98,7 +100,7 @@ async function fileToB64(f: File): Promise<string> {
   return btoa(bin);
 }
 
-type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'instagram' | 'cloud' | 'drive' | 'google' | 'yandex';
+type Page = 'list' | 'github' | 'hosting' | 'telegram' | 'threads' | 'instagram' | 'cloud' | 'drive' | 'google' | 'yandex' | 'vk' | 'tiktok';
 
 /** Ссылка на создание токена GitHub с уже отмеченными правами. */
 const GH_TOKEN_URL =
@@ -199,6 +201,16 @@ export default function IntegrationsScreen({
   const [yyOauthBusy, setYyOauthBusy] = useState(false);
   const [yyNote, setYyNote] = useState<{ ok: boolean; text: string } | null>(null);
   const yyOauthTimer = useRef<number | null>(null);
+  // VK: вход одного аккаунта, профиль и стена.
+  const [vk, setVk] = useState<{ state: 'loading' | 'ready' | 'off'; st?: VkStatus; error?: string }>({ state: 'loading' });
+  const [vkOauthBusy, setVkOauthBusy] = useState(false);
+  const [vkNote, setVkNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const vkOauthTimer = useRef<number | null>(null);
+  // TikTok: вход одного аккаунта, профиль и видео.
+  const [tt, setTt] = useState<{ state: 'loading' | 'ready' | 'off'; st?: TikTokStatus; error?: string }>({ state: 'loading' });
+  const [ttOauthBusy, setTtOauthBusy] = useState(false);
+  const [ttNote, setTtNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const ttOauthTimer = useRef<number | null>(null);
   // Threads (Meta): одна строка-подпись в списке интеграций; сама страница — ThreadsPanel.
   const [thSummary, setThSummary] = useState('проверяем подключение…');
   // Instagram (Meta): та же схема — строка-подпись в списке, страница — IgPanel.
@@ -1046,11 +1058,138 @@ export default function IntegrationsScreen({
     }
   };
 
+
+  /* ---------- VK ---------- */
+  async function loadVk() {
+    try {
+      const st = await vkStatus();
+      setVk({ state: 'ready', st });
+    } catch (err) {
+      setVk({ state: 'off', error: (err as Error)?.message ?? 'не удалось проверить VK' });
+    }
+  }
+
+  const startVkOauth = async () => {
+    if (vkOauthBusy) return;
+    setVkOauthBusy(true);
+    setVkNote(null);
+    try {
+      const r = await vkOauthStart();
+      if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку VK');
+      openExternal(r.url);
+      setVkNote({ ok: true, text: 'Открыли VK в браузере — войди и разреши доступ. Ждём подтверждение…' });
+      const started = Date.now();
+      const poll = async () => {
+        try {
+          const st = await vkOauthStatus();
+          if (st.status === 'done') {
+            const fresh = await vkStatus();
+            setVk({ state: 'ready', st: fresh });
+            setVkOauthBusy(false);
+            setVkNote({ ok: true, text: 'VK подключён' + (st.name || fresh.name ? ': ' + (st.name || fresh.name) : '') });
+            return;
+          }
+          if (st.status === 'error') {
+            setVkOauthBusy(false);
+            setVkNote({ ok: false, text: st.error || 'Вход через VK не выполнен' });
+            return;
+          }
+        } catch {
+          /* сервер ещё думает — продолжим опрос */
+        }
+        if (Date.now() - started > 5 * 60 * 1000) {
+          setVkOauthBusy(false);
+          setVkNote({ ok: false, text: 'Время на вход истекло — попробуй снова' });
+          return;
+        }
+        vkOauthTimer.current = window.setTimeout(() => void poll(), 2000);
+      };
+      vkOauthTimer.current = window.setTimeout(() => void poll(), 1500);
+    } catch (err) {
+      setVkOauthBusy(false);
+      setVkNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось начать вход через VK' });
+    }
+  };
+
+  const disconnectVk = async () => {
+    try {
+      const st = await vkDisconnect();
+      setVk({ state: 'ready', st });
+      setVkNote({ ok: true, text: 'VK отключён — токены удалены' });
+    } catch (err) {
+      setVkNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось отключить VK' });
+    }
+  };
+
+  /* ---------- TikTok ---------- */
+  async function loadTiktok() {
+    try {
+      const st = await tiktokStatus();
+      setTt({ state: 'ready', st });
+    } catch (err) {
+      setTt({ state: 'off', error: (err as Error)?.message ?? 'не удалось проверить TikTok' });
+    }
+  }
+
+  const startTiktokOauth = async () => {
+    if (ttOauthBusy) return;
+    setTtOauthBusy(true);
+    setTtNote(null);
+    try {
+      const r = await tiktokOauthStart();
+      if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку TikTok');
+      openExternal(r.url);
+      setTtNote({ ok: true, text: 'Открыли TikTok в браузере — войди и разреши доступ. Ждём подтверждение…' });
+      const started = Date.now();
+      const poll = async () => {
+        try {
+          const st = await tiktokOauthStatus();
+          if (st.status === 'done') {
+            const fresh = await tiktokStatus();
+            setTt({ state: 'ready', st: fresh });
+            setTtOauthBusy(false);
+            setTtNote({ ok: true, text: 'TikTok подключён' + (st.name || fresh.name ? ': ' + (st.name || fresh.name) : '') });
+            return;
+          }
+          if (st.status === 'error') {
+            setTtOauthBusy(false);
+            setTtNote({ ok: false, text: st.error || 'Вход через TikTok не выполнен' });
+            return;
+          }
+        } catch {
+          /* сервер ещё думает — продолжим опрос */
+        }
+        if (Date.now() - started > 5 * 60 * 1000) {
+          setTtOauthBusy(false);
+          setTtNote({ ok: false, text: 'Время на вход истекло — попробуй снова' });
+          return;
+        }
+        ttOauthTimer.current = window.setTimeout(() => void poll(), 2000);
+      };
+      ttOauthTimer.current = window.setTimeout(() => void poll(), 1500);
+    } catch (err) {
+      setTtOauthBusy(false);
+      setTtNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось начать вход через TikTok' });
+    }
+  };
+
+  const disconnectTiktok = async () => {
+    try {
+      const st = await tiktokDisconnect();
+      setTt({ state: 'ready', st });
+      setTtNote({ ok: true, text: 'TikTok отключён — токены удалены' });
+    } catch (err) {
+      setTtNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось отключить TikTok' });
+    }
+  };
+
   // Статусы подтягиваются при открытии страницы: сервер отвечает только в своём окне.
   useEffect(() => {
     void loadHostingAll();
     void loadGoogle();
     void loadYandex();
+    void loadVk();
+    void loadTiktok();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
 
@@ -1312,7 +1451,9 @@ export default function IntegrationsScreen({
     cloud: 'Облако',
     drive: 'Облачный диск',
     google: 'Google',
-    yandex: 'Яндекс'
+    yandex: 'Яндекс',
+    vk: 'VK',
+    tiktok: 'TikTok'
   };
 
   const listRows: { id: Page; icon: string; title: string; sub: string; tone: string }[] = [
@@ -1443,6 +1584,34 @@ export default function IntegrationsScreen({
               : yy.st?.clientId
                 ? 'вход не выполнен — войди через Яндекс'
                 : 'не подключён — Почта, Диск, поиск, SEO',
+      tone: 'st-i6'
+    },
+    {
+      id: 'vk',
+      icon: 'vk',
+      title: 'VK',
+      sub:
+        vk.state === 'loading'
+          ? 'проверяем…'
+          : vk.state === 'off'
+            ? 'нужен сервер Project Tor'
+            : vk.st?.connected
+              ? (vk.st.name || vk.st.email || 'аккаунт') + ' · подключён'
+              : 'не подключён — войди через VK',
+      tone: 'st-i5'
+    },
+    {
+      id: 'tiktok',
+      icon: 'tiktok',
+      title: 'TikTok',
+      sub:
+        tt.state === 'loading'
+          ? 'проверяем…'
+          : tt.state === 'off'
+            ? 'нужен сервер Project Tor'
+            : tt.st?.connected
+              ? (tt.st.name || tt.st.username || 'аккаунт') + ' · подключён'
+              : 'не подключён — войди через TikTok',
       tone: 'st-i6'
     },
   ];
@@ -2661,6 +2830,158 @@ export default function IntegrationsScreen({
                     Google Drive: искать файлы, читать документы, таблицы и текстовые файлы, загружать файлы и создавать папки.
                     Google Поиск: выдача со ссылками и сниппетами. SEO: сайты и запросы Search Console, проверка индексации URL,
                     свойства и отчёты Analytics 4, аудит скорости и SEO через PageSpeed Insights.
+                  </p>
+                </section>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {page === 'vk' ? (
+          <div data-vk="page">
+            {vk.state === 'loading' ? (
+              <section className="st-card">
+                <p className="st-note">Проверяем подключение VK…</p>
+              </section>
+            ) : vk.state === 'off' ? (
+              <section className="st-card" data-vk="offline">
+                <p className="st-note">
+                  VK настраивается на личном сервере Project Tor. Сервер сейчас не отвечает
+                  {vk.error ? ': ' + vk.error : ''}. Открой приложение на компьютере и проверь снова.
+                </p>
+                <div className="st-row" style={{ marginTop: 10 }}>
+                  <button className="st-btn ghost" data-vk="reload" onClick={() => void loadVk()}>
+                    Проверить снова
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                {vk.st?.connected ? (
+                  <section className="st-card" data-vk="connected">
+                    <div className="st-row-between">
+                      <span className="st-row" style={{ gap: 12, minWidth: 0 }}>
+                        {vk.st.picture ? <img className="gh-avatar" src={vk.st.picture} alt="" /> : null}
+                        <span style={{ minWidth: 0 }}>
+                          <span className="gh-login" data-vk="name" style={{ display: 'block' }}>
+                            {vk.st.name || vk.st.email || 'VK'}
+                          </span>
+                          <span className="st-note" style={{ display: 'block' }}>
+                            Профиль · стена
+                          </span>
+                        </span>
+                      </span>
+                      <span className="st-badge is-on" data-vk="status">
+                        подключён
+                      </span>
+                    </div>
+                    <div className="st-row" style={{ marginTop: 12 }}>
+                      <button className="st-btn ghost" data-vk="reload" onClick={() => void loadVk()}>
+                        Проверить снова
+                      </button>
+                      <button className="st-btn ghost st-btn-danger" data-vk="disconnect" onClick={() => void disconnectVk()}>
+                        Отключить VK
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  <section className="st-card" data-vk="disconnected">
+                    <p className="st-note">Войдите через VK, чтобы агент мог работать с профилем и стеной.</p>
+                    <div className="st-row" style={{ marginTop: 10 }}>
+                      <button className="st-btn" data-vk="start" disabled={vkOauthBusy} onClick={() => void startVkOauth()}>
+                        {vkOauthBusy ? 'Ждём подтверждение…' : 'Войти через VK'}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {vkNote ? (
+                  <p className={'st-note ' + (vkNote.ok ? 'gh-ok' : 'gh-err')} data-vk="note">
+                    {vkNote.text}
+                  </p>
+                ) : null}
+
+                <section className="st-card">
+                  <div className="st-label">Что умеет агент</div>
+                  <p className="st-note" style={{ marginTop: 8 }}>
+                    Профиль VK: имя, адрес, аватар. Стена: читать последние записи и публиковать новые записи от имени
+                    пользователя.
+                  </p>
+                </section>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {page === 'tiktok' ? (
+          <div data-tiktok="page">
+            {tt.state === 'loading' ? (
+              <section className="st-card">
+                <p className="st-note">Проверяем подключение TikTok…</p>
+              </section>
+            ) : tt.state === 'off' ? (
+              <section className="st-card" data-tiktok="offline">
+                <p className="st-note">
+                  TikTok настраивается на личном сервере Project Tor. Сервер сейчас не отвечает
+                  {tt.error ? ': ' + tt.error : ''}. Открой приложение на компьютере и проверь снова.
+                </p>
+                <div className="st-row" style={{ marginTop: 10 }}>
+                  <button className="st-btn ghost" data-tiktok="reload" onClick={() => void loadTiktok()}>
+                    Проверить снова
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                {tt.st?.connected ? (
+                  <section className="st-card" data-tiktok="connected">
+                    <div className="st-row-between">
+                      <span className="st-row" style={{ gap: 12, minWidth: 0 }}>
+                        {tt.st.picture ? <img className="gh-avatar" src={tt.st.picture} alt="" /> : null}
+                        <span style={{ minWidth: 0 }}>
+                          <span className="gh-login" data-tiktok="name" style={{ display: 'block' }}>
+                            {tt.st.name || tt.st.username || 'TikTok'}
+                          </span>
+                          <span className="st-note" style={{ display: 'block' }}>
+                            Профиль · видео
+                          </span>
+                        </span>
+                      </span>
+                      <span className="st-badge is-on" data-tiktok="status">
+                        подключён
+                      </span>
+                    </div>
+                    <div className="st-row" style={{ marginTop: 12 }}>
+                      <button className="st-btn ghost" data-tiktok="reload" onClick={() => void loadTiktok()}>
+                        Проверить снова
+                      </button>
+                      <button className="st-btn ghost st-btn-danger" data-tiktok="disconnect" onClick={() => void disconnectTiktok()}>
+                        Отключить TikTok
+                      </button>
+                    </div>
+                  </section>
+                ) : (
+                  <section className="st-card" data-tiktok="disconnected">
+                    <p className="st-note">Войдите через TikTok, чтобы агент мог смотреть профиль и ваши видео.</p>
+                    <div className="st-row" style={{ marginTop: 10 }}>
+                      <button className="st-btn" data-tiktok="start" disabled={ttOauthBusy} onClick={() => void startTiktokOauth()}>
+                        {ttOauthBusy ? 'Ждём подтверждение…' : 'Войти через TikTok'}
+                      </button>
+                    </div>
+                  </section>
+                )}
+
+                {ttNote ? (
+                  <p className={'st-note ' + (ttNote.ok ? 'gh-ok' : 'gh-err')} data-tiktok="note">
+                    {ttNote.text}
+                  </p>
+                ) : null}
+
+                <section className="st-card">
+                  <div className="st-label">Что умеет агент</div>
+                  <p className="st-note" style={{ marginTop: 8 }}>
+                    Профиль TikTok: имя, ник и аватар. Видео: список последних публикаций с просмотрами и лайками
+                    (нужен доступ video.list в приложении TikTok).
                   </p>
                 </section>
               </>

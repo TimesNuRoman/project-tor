@@ -37,7 +37,11 @@ await build({
       GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? '',
       GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET ?? '',
       YANDEX_CLIENT_ID: process.env.YANDEX_CLIENT_ID ?? '',
-      YANDEX_CLIENT_SECRET: process.env.YANDEX_CLIENT_SECRET ?? ''
+      YANDEX_CLIENT_SECRET: process.env.YANDEX_CLIENT_SECRET ?? '',
+      VK_CLIENT_ID: process.env.VK_CLIENT_ID ?? '',
+      VK_CLIENT_SECRET: process.env.VK_CLIENT_SECRET ?? '',
+      TIKTOK_CLIENT_KEY: process.env.TIKTOK_CLIENT_KEY ?? '',
+      TIKTOK_CLIENT_SECRET: process.env.TIKTOK_CLIENT_SECRET ?? ''
     })
   },
   // нативный движок вырезания фона: .node и .dll в бандл не завернуть — кладём node_modules рядом

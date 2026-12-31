@@ -69,6 +69,8 @@ export const VM_MANUALS: VmManual[] = [
     tags: ['диск', 'drive', 'яндекс', 'google drive', 'dropbox', 'onedrive', 'webdav', 'instagram', 'инстаграм', 'лендинг'],
     text:
       'drive — облачный диск пользователя (Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV): список, скачивание и чтение, загрузка, папки, удаление, перемещение. Не подключён — Интеграции → Облачный диск. ' +
+      'vk — аккаунт VK владельца: status, profile, wall_list (ownerId, count), wall_post (text, ownerId). Не подключён — Интеграции → VK и кнопка «Войти через VK». ' +
+      'tiktok — аккаунт TikTok владельца: status, profile, videos (count, cursor). Не подключён — Интеграции → TikTok и кнопка «Войти через TikTok». ' +
       'instagram — аккаунт Instagram владельца: профиль и последние публикации, публикация поста (imageUrl или carousel), переписка (action chats — диалоги, messages — переписка с человеком, send — ответ в личные, окно 24 часа), комментарии (action comments — комментарии к публикации, media — id поста, без него к последней; action reply_comment — ответить на комментарий: comment — id комментария, text). О новых личных входящих приходят уведомления, автоответ (включён по умолчанию) передаёт агенту входящие в личные сообщения — отвечай инструментом instagram action send в манере владельца; несколько сообщений подряд приходят одной пачкой. Ответить на комментарий нужно правом instagram_manage_comments: если Instagram его не дал — скажи открыть Интеграции → Instagram и выдать доступ заново. Остальные интеграции — в разделе Интеграции.'
   },
   {

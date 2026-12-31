@@ -613,6 +613,20 @@ const P: Record<string, ReactNode> = {
       <path d="M20.6 14.3c-.3 1.9-1.6 3.4-3.9 3.4-2.4 0-3.9-1.6-4-3.6-.1-2 1.5-3.5 4-3.5 1.5 0 2.9.4 3.9 1" />
       <path d="M16.7 14.2v2.3c0 .9.5 1.4 1.3 1.4" stroke={ACCENT} />
     </>
+  ),
+  vk: (
+    <>
+      <rect x="3.4" y="4.4" width="17.2" height="15.2" rx="4.2" />
+      <path d="M7.4 9l2.4 6.2L12.2 9" />
+      <path d="M14.2 9v6.2M14.2 12l2.8-3M14.2 12l3 3.2" stroke={ACCENT} />
+    </>
+  ),
+  tiktok: (
+    <>
+      <path d="M13.4 4.2v10.6a3.4 3.4 0 1 1-3-3.4" />
+      <path d="M13.4 6.2c1 1.7 2.4 2.7 4.4 2.9" />
+      <circle cx="10.4" cy="14.8" r="1" fill={ACCENT} stroke="none" />
+    </>
   )
 };
 

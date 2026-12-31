@@ -80,6 +80,10 @@ jobs:
           GOOGLE_CLIENT_SECRET: ${{ secrets.PANEL_GOOGLE_CLIENT_SECRET }}
           YANDEX_CLIENT_ID: ${{ secrets.PANEL_YANDEX_CLIENT_ID }}
           YANDEX_CLIENT_SECRET: ${{ secrets.PANEL_YANDEX_CLIENT_SECRET }}
+          VK_CLIENT_ID: ${{ secrets.PANEL_VK_CLIENT_ID }}
+          VK_CLIENT_SECRET: ${{ secrets.PANEL_VK_CLIENT_SECRET }}
+          TIKTOK_CLIENT_KEY: ${{ secrets.PANEL_TIKTOK_CLIENT_KEY }}
+          TIKTOK_CLIENT_SECRET: ${{ secrets.PANEL_TIKTOK_CLIENT_SECRET }}
         run: |
           npm run server -- --ort win32-x64
           npm run sidecar -- --target x86_64-pc-windows-msvc

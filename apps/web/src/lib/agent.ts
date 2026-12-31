@@ -72,6 +72,8 @@ import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
 import { GOOGLE_TOOL_SCHEMA, runGoogleAction } from './googleTool';
 import { YANDEX_TOOL_SCHEMA, runYandexAction } from './yandexTool';
+import { VK_TOOL_SCHEMA, runVkAction } from './vkTool';
+import { TIKTOK_TOOL_SCHEMA, runTiktokAction } from './tiktokTool';
 import { SANDBOX_TOOL_SCHEMA, runSandboxAction } from './sandboxTool';
 import { PLANNER_TOOL_SCHEMA, SCHEDULE_TOOL_SCHEMA, runPlannerAction, runScheduleAction } from './plannerTool';
 import { TASKS_TOOL_SCHEMA, runTasksAction } from './tasksTool';
@@ -1445,6 +1447,8 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
     compactSchema(GOOGLE_TOOL_SCHEMA, 520, 46),
     compactSchema(YANDEX_TOOL_SCHEMA, 560, 46),
+    compactSchema(VK_TOOL_SCHEMA, 380, 40),
+    compactSchema(TIKTOK_TOOL_SCHEMA, 320, 40),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
     compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
     compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
@@ -2232,6 +2236,16 @@ async function applyCallRaw(
   // Яндекс: Почта, Диск, Поиск, Вебмастер, Метрика.
   if (name === 'yandex') {
     const out = await runYandexAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // VK: профиль и стена.
+  if (name === 'vk') {
+    const out = await runVkAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // TikTok: профиль и список видео.
+  if (name === 'tiktok') {
+    const out = await runTiktokAction(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Песочница агента: изолированная папка и команды только внутри неё.
