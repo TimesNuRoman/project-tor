@@ -59,6 +59,7 @@ import {
   providerOfModel,
   providerTitle,
   verifyProviderKey,
+  writeCfAccount,
   type ProviderId
 } from '../lib/providers';
 import {
@@ -232,6 +233,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [modelsBusy, setModelsBusy] = useState(false);
   const [customName, setCustomName] = useState(cloud.customProvider.name || '');
   const [customBase, setCustomBase] = useState(cloud.customProvider.baseUrl || '');
+  const [cfAccount, setCfAccountInput] = useState(cloud.cfAccount || '');
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [dataTick, setDataTick] = useState(0);
   const [note, setNote] = useState('');
@@ -996,6 +998,9 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
 
   const verifyKey = async () => {
     const key = keyValue.trim() || activeKey;
+    if (activeProvider === 'cloudflare' && /^[a-f0-9]{32}$/i.test(cfAccount.trim())) {
+      writeCfAccount(cfAccount.trim());
+    }
     if (activeProvider === 'custom') {
       if (!customBase.trim()) {
         setKeyCheck({ ok: false, text: 'Сначала укажи Base URL своего API' });
@@ -1015,6 +1020,10 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     }
   };
 
+  useEffect(() => {
+    setCfAccountInput(cloud.cfAccount || '');
+  }, [cloud.cfAccount]);
+
   const selectProvider = (id: ProviderId) => {
     cloud.setActiveProvider(id);
     setKeyValue('');
@@ -1030,7 +1039,12 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     const key = keyValue.trim();
     setKeyCheck(null);
     try {
-      if (activeProvider === 'custom') {
+      if (activeProvider === 'cloudflare') {
+        const acc = cfAccount.trim();
+        if (acc && acc !== cloud.cfAccount) await cloud.setCfAccount(acc);
+        if (!key && !hasKey) return;
+        if (key) await cloud.setProviderKey('cloudflare', key);
+      } else if (activeProvider === 'custom') {
         const base = customBase.trim();
         if (!base) {
           setKeyCheck({ ok: false, text: 'Укажи Base URL своего API' });
@@ -1880,6 +1894,21 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 <span className={'st-badge' + (hasKey ? ' is-on' : '')}>{hasKey ? 'ключ задан' : 'ключа нет'}</span>
               </div>
               {activeDef.note ? <p className="st-note">{activeDef.note}</p> : null}
+              {activeProvider === 'cloudflare' ? (
+                <div className="st-row">
+                  <input
+                    className="st-input"
+                    placeholder="Account ID Cloudflare (32 символа; если пусто — определим по токену)"
+                    value={cfAccount}
+                    spellCheck={false}
+                    autoCapitalize="none"
+                    onChange={(e) => {
+                      setCfAccountInput(e.target.value);
+                      setKeyCheck(null);
+                    }}
+                  />
+                </div>
+              ) : null}
               {activeProvider === 'custom' ? (
                 <>
                   <div className="st-row">
@@ -1916,7 +1945,11 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 />
                 <button
                   className="st-btn"
-                  disabled={activeProvider === 'custom' ? !customBase.trim() : !keyValue.trim()}
+                  disabled={
+                    activeProvider === 'custom'
+                      ? !customBase.trim()
+                      : !keyValue.trim() && !(activeProvider === 'cloudflare' && hasKey && cfAccount.trim() !== cloud.cfAccount)
+                  }
                   onClick={() => void saveProviderKey()}
                 >
                   <Icon name="check" size={16} />
@@ -1926,7 +1959,10 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               <div className="st-row">
                 <button
                   className="st-btn ghost"
-                  disabled={checking || (activeProvider === 'custom' ? !customBase.trim() : !keyValue.trim() && !hasKey)}
+                  disabled={
+                    checking ||
+                    (activeProvider === 'custom' ? !customBase.trim() : !keyValue.trim() && !hasKey)
+                  }
                   onClick={() => void verifyKey()}
                 >
                   <Icon name="flask" size={16} />

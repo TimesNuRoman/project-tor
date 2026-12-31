@@ -224,6 +224,8 @@ export function providerLabel(provider: string): string {
       return 'Groq';
     case 'xai':
       return 'xAI (Grok)';
+    case 'cloudflare':
+      return 'Cloudflare Workers AI';
     case 'custom':
       return 'Свой API';
     case 'local':

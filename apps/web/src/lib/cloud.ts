@@ -18,12 +18,15 @@ import {
 import {
   PROVIDERS,
   PROVIDER_IDS,
+  ensureCloudflareAccount,
   fetchProviderModels,
   fullModelId,
   providerDef,
+  readCfAccount,
   readCustomProvider,
   readProviderKeys,
   readProviderModels,
+  writeCfAccount,
   writeCustomProvider,
   writeProviderKeys,
   writeProviderModels,
@@ -104,6 +107,8 @@ interface CloudState {
   /** Ключи провайдеров (синхронизируются с личным сервером Project Tor). */
   providerKeys: Record<string, string>;
   providerModels: Record<string, ProviderModel[]>;
+  /** Account ID Cloudflare Workers AI (синхронизируется с сервером). */
+  cfAccount: string;
   activeProvider: ProviderId;
   customProvider: CustomProvider;
   setActiveProvider(provider: ProviderId): void;
@@ -111,6 +116,7 @@ interface CloudState {
   setProviderKey(provider: ProviderId, key: string): Promise<void>;
   removeProviderKey(provider: ProviderId): Promise<void>;
   setCustomProvider(custom: CustomProvider): Promise<void>;
+  setCfAccount(accountId: string): Promise<void>;
   loadProviderModels(provider: ProviderId, force?: boolean): Promise<ProviderModel[]>;
   status: string;
   error: string | null;
@@ -140,9 +146,9 @@ function storedActiveProvider(): ProviderId {
 }
 
 function applyAiKeysResponse(
-  res: { keys?: Record<string, string>; custom?: { name?: string; baseUrl?: string } },
-  current: { keys: Record<string, string>; custom: CustomProvider }
-): { keys: Record<string, string>; custom: CustomProvider } {
+  res: { keys?: Record<string, string>; custom?: { name?: string; baseUrl?: string }; cloudflare?: { accountId?: string } },
+  current: { keys: Record<string, string>; custom: CustomProvider; cfAccount?: string }
+): { keys: Record<string, string>; custom: CustomProvider; cfAccount: string } {
   const keys: Record<string, string> = {};
   const rawKeys = res?.keys && typeof res.keys === 'object' ? res.keys : current.keys;
   for (const id of PROVIDER_IDS) {
@@ -153,9 +159,14 @@ function applyAiKeysResponse(
     name: String(res?.custom?.name ?? current.custom.name ?? '').trim(),
     baseUrl: String(res?.custom?.baseUrl ?? current.custom.baseUrl ?? '').trim().replace(/\/+$/, '')
   };
+  const rawAcc = String(res?.cloudflare?.accountId ?? '').trim();
+  const cfAccount = /^[a-f0-9]{32}$/i.test(rawAcc)
+    ? rawAcc
+    : String(current.cfAccount ?? '').trim() || readCfAccount();
   writeProviderKeys(keys);
   writeCustomProvider(custom);
-  return { keys, custom };
+  writeCfAccount(cfAccount);
+  return { keys, custom, cfAccount };
 }
 
 function bridgeExtras(models: string[]): string[] {
@@ -184,6 +195,7 @@ export const useCloud = create<CloudState>((set, get) => ({
   localKey: initialKeys.minimax ?? '',
   providerKeys: initialKeys,
   providerModels: initialModels,
+  cfAccount: readCfAccount(),
   activeProvider: storedActiveProvider(),
   customProvider: initialCustom,
   chatModel:
@@ -354,11 +366,13 @@ export const useCloud = create<CloudState>((set, get) => ({
         const res = await api.aiKeys();
         const merged = applyAiKeysResponse(res, {
           keys: get().providerKeys,
-          custom: get().customProvider
+          custom: get().customProvider,
+          cfAccount: get().cfAccount
         });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
+          cfAccount: merged.cfAccount,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
         });
@@ -415,15 +429,24 @@ export const useCloud = create<CloudState>((set, get) => ({
     if (get().serverEnabled && get().token) {
       try {
         const res = clean ? await api.setAiKey(provider, clean) : await api.deleteAiKey(provider);
-        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider });
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: get().cfAccount });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
+          cfAccount: merged.cfAccount,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
         });
       } catch (err) {
         throw new Error('Ключ сохранён в браузере, но не на сервере: ' + ((err as Error)?.message ?? 'ошибка'));
+      }
+    }
+    if (provider === 'cloudflare' && clean) {
+      try {
+        const acc = await ensureCloudflareAccount(clean, get().cfAccount);
+        if (acc && acc !== get().cfAccount) await get().setCfAccount(acc);
+      } catch {
+        /* Account ID можно вписать вручную в настройках */
       }
     }
     if (clean || provider === 'custom') {
@@ -451,10 +474,11 @@ export const useCloud = create<CloudState>((set, get) => ({
     if (get().serverEnabled && get().token) {
       try {
         const res = await api.deleteAiKey(provider);
-        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider });
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: get().cfAccount });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
+          cfAccount: merged.cfAccount,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, nextModels, merged.custom, bridgeExtras(get().models))
         });
@@ -477,15 +501,40 @@ export const useCloud = create<CloudState>((set, get) => ({
     if (get().serverEnabled && get().token) {
       try {
         const res = await api.setAiCustom(clean);
-        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: clean });
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: clean, cfAccount: get().cfAccount });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
+          cfAccount: merged.cfAccount,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
         });
       } catch (err) {
         throw new Error('Адрес сохранён в браузере, но не на сервере: ' + ((err as Error)?.message ?? 'ошибка'));
+      }
+    }
+  },
+
+  setCfAccount: async (accountId) => {
+    const clean = /^[a-f0-9]{32}$/i.test(String(accountId ?? '').trim()) ? String(accountId).trim() : '';
+    writeCfAccount(clean);
+    set({
+      cfAccount: clean,
+      models: buildModelList(get().providerKeys, get().providerModels, get().customProvider, bridgeExtras(get().models))
+    });
+    if (get().serverEnabled && get().token) {
+      try {
+        const res = await api.setAiCloudflare(clean);
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: clean });
+        set({
+          providerKeys: merged.keys,
+          customProvider: merged.custom,
+          cfAccount: merged.cfAccount,
+          localKey: merged.keys.minimax ?? '',
+          models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
+        });
+      } catch (err) {
+        throw new Error('Account ID сохранён в браузере, но не на сервере: ' + ((err as Error)?.message ?? 'ошибка'));
       }
     }
   },

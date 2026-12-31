@@ -66,6 +66,12 @@ export interface User {
   email: string;
 }
 
+type AiKeysRes = {
+  keys: Record<string, string>;
+  custom: { name: string; baseUrl: string };
+  cloudflare?: { accountId?: string };
+};
+
 export interface ProjectMeta {
   id: string;
   title: string;
@@ -446,7 +452,11 @@ export const api = {
     const t0 = Date.now();
     const def = providerDef(paid);
     const base = providerBaseUrl(paid, readCustomProvider());
-    if (!base) throw new Error('Укажи Base URL своего API в настройках');
+    if (!base) {
+      throw new Error(
+        paid === 'cloudflare' ? 'Укажи Account ID Cloudflare в настройках' : 'Укажи Base URL своего API в настройках'
+      );
+    }
     const url = base + '/chat/completions';
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (key) headers.authorization = 'Bearer ' + key;
@@ -490,6 +500,58 @@ export const api = {
         if (res.status === 401 || res.status === 403) msg = 'Ключ ' + def.title + ' отклонён — проверь настройки.';
         throw new Error(msg);
       }
+    }
+    // Некоторые OpenAI-совместимые провайдеры (например, Cloudflare Workers AI)
+    // отвечают обычным JSON вместо SSE — разбираем и такой ответ.
+    const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+    if (ctype.includes('application/json')) {
+      let json: any = null;
+      try {
+        json = JSON.parse(await res.text());
+      } catch {
+        json = null;
+      }
+      if (json?.error) {
+        throw new Error(typeof json.error === 'string' ? json.error : String(json.error?.message ?? 'ошибка модели'));
+      }
+      if (!json) throw new Error('Пустой ответ от сервера');
+      const msg = json?.choices?.[0]?.message ?? {};
+      const content =
+        typeof msg.content === 'string'
+          ? msg.content
+          : Array.isArray(msg.content)
+            ? msg.content.map((c: { text?: string }) => String(c?.text ?? '')).join('')
+            : '';
+      const reasoning =
+        typeof (msg.reasoning_content ?? msg.reasoning) === 'string' ? String(msg.reasoning_content ?? msg.reasoning) : '';
+      if (content) onDelta?.(content);
+      if (reasoning) onReasoning?.(reasoning);
+      const rawCalls: any[] = Array.isArray(msg.tool_calls) ? msg.tool_calls : [];
+      const toolCalls = rawCalls
+        .map((c) => {
+          let input: Record<string, unknown> = {};
+          const args = c?.function?.arguments;
+          try {
+            input = typeof args === 'string' ? (args ? JSON.parse(args) : {}) : args && typeof args === 'object' ? args : {};
+          } catch {
+            input = {};
+          }
+          return { id: String(c?.id ?? ''), name: String(c?.function?.name ?? ''), input };
+        })
+        .filter((c) => c.name);
+      const usageJ = readOpenAiUsage(json, EMPTY_USAGE);
+      noteUsage(
+        provider,
+        model,
+        opts?.agent,
+        usageJ,
+        messages,
+        tools,
+        content + reasoning + JSON.stringify(toolCalls),
+        '',
+        Date.now() - t0
+      );
+      return { text: content, thinking: reasoning, toolCalls };
     }
     const body = res.body;
     if (!body) throw new Error('Пустой ответ от сервера');
@@ -582,7 +644,11 @@ export const api = {
     const t0 = Date.now();
     const def = providerDef(paid);
     const base = providerBaseUrl(paid, readCustomProvider());
-    if (!base) throw new Error('Укажи Base URL своего API в настройках');
+    if (!base) {
+      throw new Error(
+        paid === 'cloudflare' ? 'Укажи Account ID Cloudflare в настройках' : 'Укажи Base URL своего API в настройках'
+      );
+    }
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (key) headers.authorization = 'Bearer ' + key;
     if (provider === 'openrouter') {
@@ -612,6 +678,34 @@ export const api = {
       }
       if (res.status === 401 || res.status === 403) msg = 'Ключ ' + def.title + ' отклонён — проверь настройки.';
       throw new Error(msg);
+    }
+    // Обычный JSON-ответ (без SSE-потока) — например, Cloudflare Workers AI.
+    const ctype = String(res.headers.get('content-type') || '').toLowerCase();
+    if (ctype.includes('application/json')) {
+      let json: any = null;
+      try {
+        json = JSON.parse(await res.text());
+      } catch {
+        json = null;
+      }
+      if (json?.error) {
+        throw new Error(typeof json.error === 'string' ? json.error : String(json.error?.message ?? 'ошибка модели'));
+      }
+      if (!json) throw new Error('Пустой ответ от сервера');
+      const msg = json?.choices?.[0]?.message ?? {};
+      const content =
+        typeof msg.content === 'string'
+          ? msg.content
+          : Array.isArray(msg.content)
+            ? msg.content.map((c: { text?: string }) => String(c?.text ?? '')).join('')
+            : '';
+      const reasoning =
+        typeof (msg.reasoning_content ?? msg.reasoning) === 'string' ? String(msg.reasoning_content ?? msg.reasoning) : '';
+      if (content) onDelta?.(content);
+      if (reasoning) onReasoning?.(reasoning);
+      const usageJ = readOpenAiUsage(json, EMPTY_USAGE);
+      noteUsage(provider, model, opts?.agent, usageJ, messages, undefined, content + reasoning, '', Date.now() - t0);
+      return content;
     }
     const body = res.body;
     if (!body) throw new Error('Пустой ответ от сервера');
@@ -1202,22 +1296,23 @@ export const api = {
       body: JSON.stringify({ key })
     }),
 
-  aiKeys: () =>
-    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>('/api/settings/ai-keys'),
+  aiKeys: () => req<AiKeysRes>('/api/settings/ai-keys'),
   setAiKey: (provider: string, key: string) =>
-    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>('/api/settings/ai-keys', {
+    req<AiKeysRes>('/api/settings/ai-keys', {
       method: 'POST',
       body: JSON.stringify({ provider, key })
     }),
   deleteAiKey: (provider: string) =>
-    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>(
-      '/api/settings/ai-keys/' + encodeURIComponent(provider),
-      { method: 'DELETE' }
-    ),
+    req<AiKeysRes>('/api/settings/ai-keys/' + encodeURIComponent(provider), { method: 'DELETE' }),
   setAiCustom: (custom: { name: string; baseUrl: string }) =>
-    req<{ keys: Record<string, string>; custom: { name: string; baseUrl: string } }>('/api/settings/ai-custom', {
+    req<AiKeysRes>('/api/settings/ai-custom', {
       method: 'POST',
       body: JSON.stringify(custom)
+    }),
+  setAiCloudflare: (accountId: string) =>
+    req<AiKeysRes>('/api/settings/ai-cloudflare', {
+      method: 'POST',
+      body: JSON.stringify({ accountId })
     }),
 
   /** Прямой вызов Pollinations из браузера — сервер не нужен (CORS открыт). */

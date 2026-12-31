@@ -10,6 +10,7 @@ export type ProviderId =
   | 'openrouter'
   | 'groq'
   | 'xai'
+  | 'cloudflare'
   | 'custom';
 
 export type ModelProvider = ProviderId | 'local' | 'antigravity' | 'zed' | 'pollinations';
@@ -50,6 +51,7 @@ export const PROVIDER_IDS: ProviderId[] = [
   'openrouter',
   'groq',
   'xai',
+  'cloudflare',
   'custom'
 ];
 
@@ -198,6 +200,29 @@ export const PROVIDERS: ProviderDef[] = [
     ]
   },
   {
+    id: 'cloudflare',
+    title: 'Cloudflare Workers AI',
+    short: 'Cloudflare',
+    protocol: 'openai',
+    baseUrl: 'https://api.cloudflare.com/client/v4/accounts',
+    keyHint: 'API-токен Cloudflare (право Workers AI: Read)',
+    keyUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+    note:
+      'Любые модели Workers AI (@cf/…) через OpenAI-совместимый API. Нужен API-токен Cloudflare с доступом к Workers AI; Account ID определим по токену или впиши вручную.',
+    fallback: [
+      m('@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'Llama 3.3 70B Instruct (fast)'),
+      m('@cf/meta/llama-4-scout-17b-16e-instruct', 'Llama 4 Scout 17B'),
+      m('@cf/qwen/qwen3-30b-a3b-fp8', 'Qwen3 30B A3B'),
+      m('@cf/qwen/qwq-32b', 'QwQ 32B'),
+      m('@cf/openai/gpt-oss-120b', 'GPT-OSS 120B'),
+      m('@cf/openai/gpt-oss-20b', 'GPT-OSS 20B'),
+      m('@cf/google/gemma-4-26b-a4b-it', 'Gemma 4 26B'),
+      m('@cf/zai-org/glm-4.7-flash', 'GLM 4.7 Flash'),
+      m('@cf/deepseek-ai/deepseek-r1-distill-qwen-32b', 'DeepSeek R1 Distill 32B'),
+      m('@cf/mistralai/mistral-small-3.1-24b-instruct', 'Mistral Small 3.1 24B')
+    ]
+  },
+  {
     id: 'custom',
     title: 'Свой API',
     short: 'Свой',
@@ -262,6 +287,10 @@ export function providerTitle(id: ModelProvider): string {
 
 export function providerBaseUrl(id: ProviderId, custom?: CustomProvider): string {
   if (id === 'custom') return normalizeBaseUrl(custom?.baseUrl ?? '');
+  if (id === 'cloudflare') {
+    const acc = readCfAccount();
+    return acc ? 'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(acc) + '/ai/v1' : '';
+  }
   return providerDef(id).baseUrl;
 }
 
@@ -274,6 +303,7 @@ export function normalizeBaseUrl(url?: string): string {
 const LS_KEYS = 'panel.providerKeys.v1';
 const LS_CUSTOM = 'panel.customProvider.v1';
 const LS_MODELS = 'panel.providerModels.v1';
+const LS_CF_ACCOUNT = 'panel.cfAccount.v1';
 
 function lsGet(key: string): string | null {
   try {
@@ -401,6 +431,17 @@ export function writeProviderModels(models: Record<string, ProviderModel[]>): vo
   }
 }
 
+/** Account ID Cloudflare для Workers AI (синхронизируется через сервер). */
+export function readCfAccount(): string {
+  const v = String(lsGet(LS_CF_ACCOUNT) ?? '').trim();
+  return /^[a-f0-9]{32}$/i.test(v) ? v : '';
+}
+
+export function writeCfAccount(accountId: string): void {
+  const v = String(accountId ?? '').trim();
+  lsSet(LS_CF_ACCOUNT, /^[a-f0-9]{32}$/i.test(v) ? v : '');
+}
+
 /** Есть ли ключ (или настроенный адрес) для модели. */
 export function hasKeyForModel(model: string): boolean {
   const provider = providerOfModel(model);
@@ -454,6 +495,105 @@ function modelListFromJson(json: unknown, provider: ProviderId, fallback: Provid
   return list;
 }
 
+/* ---- Cloudflare Workers AI: каталог моделей и Account ID ---- */
+
+async function cfFetch(path: string, token: string): Promise<any> {
+  let res: Response;
+  try {
+    res = await fetch('https://api.cloudflare.com/client/v4' + path, {
+      headers: { authorization: 'Bearer ' + token, accept: 'application/json' }
+    });
+  } catch (err) {
+    throw new Error('Не удалось связаться с Cloudflare (' + ((err as Error)?.message ?? 'сеть') + ')');
+  }
+  let json: any = null;
+  try {
+    json = await res.json();
+  } catch {
+    json = null;
+  }
+  if (!res.ok || json?.success === false) {
+    const detail = Array.isArray(json?.errors)
+      ? json.errors
+          .map((e: { message?: string }) => String(e?.message ?? ''))
+          .filter(Boolean)
+          .join('; ')
+      : '';
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(
+        'Cloudflare отклонил токен (' + res.status + ') — проверь, что у него есть право Workers AI: Read' + (detail ? ' (' + detail + ')' : '')
+      );
+    }
+    throw new Error('Cloudflare ответил кодом ' + res.status + (detail ? ': ' + detail : ''));
+  }
+  return json;
+}
+
+/** Account ID Cloudflare: берём сохранённый или определяем по токену (GET /accounts). */
+export async function ensureCloudflareAccount(token: string, current?: string): Promise<string> {
+  const cur = /^[a-f0-9]{32}$/i.test(String(current ?? '').trim()) ? String(current).trim() : readCfAccount();
+  if (cur) return cur;
+  if (!token) throw new Error('Сначала введи API-токен Cloudflare');
+  let json: any;
+  try {
+    json = await cfFetch('/accounts', token);
+  } catch (err) {
+    throw new Error(
+      'Не удалось определить Account ID (' + ((err as Error)?.message ?? 'ошибка') + '). Впиши его вручную — он есть в панели Cloudflare.'
+    );
+  }
+  const list: any[] = Array.isArray(json?.result) ? json.result : [];
+  const hit = list.find((a) => a && typeof a.id === 'string' && /^[a-f0-9]{32}$/i.test(a.id));
+  if (!hit) {
+    throw new Error('В токене не нашлось доступных аккаунтов — впиши Account ID Cloudflare вручную (панель Cloudflare → правый верхний угол).');
+  }
+  writeCfAccount(hit.id);
+  return hit.id as string;
+}
+
+function cfModelLabel(id: string): string {
+  return id.replace(/^@(cf|hf)\//, '');
+}
+
+/** Все чат-модели Workers AI из каталога Cloudflare (@cf/…), с пагинацией. */
+async function fetchCloudflareModels(token: string): Promise<ProviderModel[]> {
+  const acc = await ensureCloudflareAccount(token);
+  const def = providerDef('cloudflare');
+  const rows: any[] = [];
+  for (let page = 1; page <= 5; page++) {
+    const json = await cfFetch(
+      '/accounts/' + encodeURIComponent(acc) + '/ai/models/search?task=' + encodeURIComponent('Text Generation') + '&per_page=100&page=' + page,
+      token
+    );
+    const chunk: any[] = Array.isArray(json?.result) ? json.result : [];
+    if (!chunk.length) break;
+    rows.push(...chunk);
+    if (chunk.length < 100) break;
+  }
+  const seen = new Set<string>();
+  const out: ProviderModel[] = [];
+  const chatTask = /text generation|chat|conversational/i;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    const id = String(r.name ?? r.id ?? r.model ?? '').trim();
+    if (!id || seen.has(id) || NON_CHAT_MODEL.test(id)) continue;
+    const task = typeof r.task === 'string' ? r.task : String(r.task?.name ?? '');
+    if (task && !chatTask.test(task)) continue;
+    seen.add(id);
+    const desc = String(r.description ?? '').replace(/\s+/g, ' ').trim();
+    out.push({ id, name: cfModelLabel(id), desc: desc.length > 120 ? desc.slice(0, 119) + '…' : desc });
+  }
+  if (!out.length) throw new Error('Cloudflare не вернул модели Workers AI — проверь право токена Workers AI: Read');
+  const order = new Map(def.fallback.map((f, i) => [f.id, i]));
+  out.sort((a, b) => {
+    const ai = order.has(a.id) ? order.get(a.id)! : 9999;
+    const bi = order.has(b.id) ? order.get(b.id)! : 9999;
+    if (ai !== bi) return ai - bi;
+    return a.id.localeCompare(b.id);
+  });
+  return out;
+}
+
 export async function fetchProviderModels(
   provider: ProviderId,
   key: string,
@@ -462,6 +602,10 @@ export async function fetchProviderModels(
   const def = providerDef(provider);
   // У MiniMax нет надёжного публичного каталога — используем проверенный список.
   if (provider === 'minimax') return def.fallback;
+  if (provider === 'cloudflare') {
+    if (!key) throw new Error('Сначала введи API-токен Cloudflare');
+    return fetchCloudflareModels(key);
+  }
   const base = providerBaseUrl(provider, custom);
   if (!base) throw new Error('Укажи Base URL своего API');
   const headers: Record<string, string> = { accept: 'application/json' };
@@ -508,6 +652,16 @@ export async function verifyProviderKey(
   custom?: CustomProvider
 ): Promise<{ ok: boolean; text: string }> {
   const def = providerDef(provider);
+  if (provider === 'cloudflare') {
+    if (!key) return { ok: false, text: 'Ключ не задан' };
+    try {
+      const list = await fetchCloudflareModels(key);
+      const acc = readCfAccount();
+      return { ok: true, text: 'Токен рабочий — Cloudflare отдал моделей: ' + list.length + (acc ? ' (аккаунт ' + acc.slice(0, 8) + '…)' : '') };
+    } catch (err) {
+      return { ok: false, text: (err as Error)?.message ?? 'Проверка не удалась' };
+    }
+  }
   if (provider === 'minimax') {
     try {
       const res = await fetch('https://api.minimax.io/v1/text/chatcompletion_v2', {

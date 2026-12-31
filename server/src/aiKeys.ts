@@ -14,6 +14,7 @@ export const AI_KEY_PROVIDERS = [
   'openrouter',
   'groq',
   'xai',
+  'cloudflare',
   'custom'
 ] as const;
 
@@ -27,6 +28,7 @@ export interface AiCustomProvider {
 interface Store {
   keys: Record<string, string>;
   custom?: { name?: string; baseUrl?: string };
+  cloudflare?: { accountId?: string };
   updatedAt?: number;
 }
 
@@ -50,6 +52,7 @@ function loadStore(): Store {
       store = {
         keys: raw.keys && typeof raw.keys === 'object' ? { ...raw.keys } : {},
         ...(raw.custom && typeof raw.custom === 'object' ? { custom: raw.custom } : {}),
+        ...(raw.cloudflare && typeof raw.cloudflare === 'object' ? { cloudflare: raw.cloudflare } : {}),
         ...(raw.updatedAt ? { updatedAt: raw.updatedAt } : {})
       };
     }
@@ -77,6 +80,7 @@ function saveStore(store: Store): void {
 export interface AiKeysResponse {
   keys: Record<string, string>;
   custom: AiCustomProvider;
+  cloudflare: { accountId: string };
 }
 
 export function getAiKeys(): AiKeysResponse {
@@ -91,6 +95,11 @@ export function getAiKeys(): AiKeysResponse {
     custom: {
       name: String(s.custom?.name ?? '').trim(),
       baseUrl: String(s.custom?.baseUrl ?? '').trim()
+    },
+    cloudflare: {
+      accountId: /^[a-f0-9]{32}$/i.test(String(s.cloudflare?.accountId ?? '').trim())
+        ? String(s.cloudflare?.accountId).trim()
+        : ''
     }
   };
 }
@@ -115,6 +124,18 @@ export function removeAiKey(providerRaw: unknown): AiKeysResponse {
   const store = loadStore();
   delete store.keys[provider];
   if (provider === 'minimax') process.env.MINIMAX_API_KEY = '';
+  saveStore(store);
+  return getAiKeys();
+}
+
+export function setAiCloudflare(inputRaw: unknown): AiKeysResponse {
+  const raw = (inputRaw && typeof inputRaw === 'object' ? inputRaw : {}) as { accountId?: unknown };
+  const accountId = String(raw.accountId ?? '').trim();
+  if (accountId && !/^[a-f0-9]{32}$/i.test(accountId)) {
+    throw new Error('Account ID Cloudflare — 32 шестнадцатеричных символа');
+  }
+  const store = loadStore();
+  store.cloudflare = { accountId };
   saveStore(store);
   return getAiKeys();
 }

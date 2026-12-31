@@ -11,6 +11,7 @@ export type Brand =
   | 'openrouter'
   | 'groq'
   | 'xai'
+  | 'cloudflare'
   | 'custom'
   | 'local'
   | 'antigravity'
@@ -29,6 +30,7 @@ const LOGO: Record<Brand, string> = {
   openrouter: '',
   groq: '',
   xai: '',
+  cloudflare: '',
   custom: '',
   local: '',
   antigravity: '',
@@ -51,6 +53,7 @@ export function brandOf(model: string): Brand {
   if (id.startsWith('openrouter/')) return 'openrouter';
   if (id.startsWith('groq/')) return 'groq';
   if (id.startsWith('xai/')) return 'xai';
+  if (id.startsWith('cloudflare/')) return 'cloudflare';
   if (id.startsWith('custom/')) return 'custom';
   if (id.includes('claude')) return 'anthropic';
   if (id.includes('gemini')) return 'google';
@@ -76,7 +79,7 @@ export function shortModel(model: string): string {
   }
   const slash = model.indexOf('/');
   const head = slash > 0 ? model.slice(0, slash).toLowerCase() : '';
-  const known = ['openai', 'anthropic', 'google', 'deepseek', 'openrouter', 'groq', 'xai', 'custom'];
+  const known = ['openai', 'anthropic', 'google', 'deepseek', 'openrouter', 'groq', 'xai', 'cloudflare', 'custom'];
   let id = model.startsWith('pollinations/') ? model.slice('pollinations/'.length) : model;
   if (known.includes(head)) {
     id = model.slice(slash + 1);
@@ -214,6 +217,19 @@ export function BrandMark({
           strokeWidth="2.1"
           strokeLinecap="round"
         />
+      </svg>
+    );
+  }
+  if (brand === 'cloudflare') {
+    return (
+      <svg {...common}>
+        <path
+          d="M7.6 17.6h8.9a3.1 3.1 0 0 0 .4-6.18 4.9 4.9 0 0 0-9.4-1.3A3.7 3.7 0 0 0 7.6 17.6Z"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinejoin="round"
+        />
+        <path d="M9.2 20.2h6.2" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
       </svg>
     );
   }

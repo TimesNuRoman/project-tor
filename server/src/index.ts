@@ -47,7 +47,7 @@ import { loadOrt, matteState, runMatte } from './matte.js';
 import { fetchPageText, searchWeb } from './webSearch.js';
 import { fetchUpdateManifest, getUpdateJob, startUpdateInstallJob, updateEnv } from './update.js';
 import { bridgeChat, bridgeStatus, resetBridgeCache, SSE_HEADERS } from './bridges.js';
-import { getAiKeys, removeAiKey, setAiCustom, setAiKey } from './aiKeys.js';
+import { getAiKeys, removeAiKey, setAiCloudflare, setAiCustom, setAiKey } from './aiKeys.js';
 import {
   BUILTIN_APPROACHES,
   CATEGORIES,
@@ -1067,6 +1067,14 @@ app.post('/api/settings/ai-custom', { preHandler: requireAuth }, async (req: any
     return setAiCustom(req.body);
   } catch (err) {
     return reply.code(400).send({ error: (err as Error)?.message ?? 'не удалось сохранить настройки' });
+  }
+});
+
+app.post('/api/settings/ai-cloudflare', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  try {
+    return setAiCloudflare(req.body);
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error)?.message ?? 'не удалось сохранить Account ID' });
   }
 });
 
