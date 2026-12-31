@@ -18,6 +18,8 @@ import {
   type VmScope,
   type VmTask
 } from '../lib/vmemory';
+import { currentChatScope } from '../lib/chat';
+import { localActiveId, localProjects } from '../lib/persist';
 
 interface Props {
   onBack: () => void;
@@ -32,8 +34,19 @@ interface Props {
 
 type Filter = 'all' | VmScope;
 
-/** Порядок плиток «карты памяти»: сначала то, что читают чаще всего. */
-const SCOPE_ORDER: VmScope[] = ['facts', 'chat', 'mini', 'memory', 'projects', 'steps', 'tasks', 'manuals'];
+/** Области памяти в порядке чипсов из макета. «notes» — убранная область, показываем нулём. */
+const CHIPS: { id: Filter | 'notes'; label: string }[] = [
+  { id: 'all', label: 'Всё' },
+  { id: 'chat', label: 'Основной чат' },
+  { id: 'mini', label: 'Мини-чат' },
+  { id: 'memory', label: 'Знания' },
+  { id: 'notes', label: 'Заметки' },
+  { id: 'projects', label: 'Проекты' },
+  { id: 'facts', label: 'Записи' },
+  { id: 'steps', label: 'Журнал шагов' },
+  { id: 'tasks', label: 'Задачи' },
+  { id: 'manuals', label: 'Мануалы' }
+];
 
 const SCOPE_META: Record<VmScope, { label: string; icon: string; hint: string }> = {
   facts: { label: 'Записи', icon: 'pin', hint: 'что агент запомнил сам' },
@@ -46,8 +59,16 @@ const SCOPE_META: Record<VmScope, { label: string; icon: string; hint: string }>
   manuals: { label: 'Мануалы', icon: 'library', hint: 'справка по инструментам' }
 };
 
+const MISC_ROWS: { id: VmScope | 'notes'; label: string }[] = [
+  { id: 'manuals', label: 'мануалы' },
+  { id: 'facts', label: 'записи' },
+  { id: 'projects', label: 'проекты' },
+  { id: 'memory', label: 'знания' },
+  { id: 'notes', label: 'заметки' }
+];
+
 const RANGES: { id: string; label: string }[] = [
-  { id: '', label: 'Всё время' },
+  { id: '', label: 'За всё время' },
   { id: '7d', label: '7 дней' },
   { id: '30d', label: '30 дней' }
 ];
@@ -60,6 +81,10 @@ const KINDS: { id: string; label: string }[] = [
   { id: 'episode', label: 'Случай' },
   { id: 'link', label: 'Ссылка' }
 ];
+
+function fmtNum(n: number): string {
+  return String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
 
 function ago(ts: number): string {
   if (!ts) return '';
@@ -76,6 +101,20 @@ function ago(ts: number): string {
   const mm = String(dt.getMonth() + 1).padStart(2, '0');
   const dd = String(dt.getDate()).padStart(2, '0');
   return dd + '.' + mm + '.' + dt.getFullYear();
+}
+
+/** Короткая метка времени для ленты шагов: «сейчас», «2 м», «3 ч», «5 д». */
+function agoShort(ts: number): string {
+  if (!ts) return '';
+  const m = Math.floor((Date.now() - ts) / 60000);
+  if (m < 1) return 'сейчас';
+  if (m < 60) return m + ' м';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' ч';
+  const days = Math.floor(h / 24);
+  if (days < 30) return days + ' д';
+  const dt = new Date(ts);
+  return String(dt.getDate()).padStart(2, '0') + '.' + String(dt.getMonth() + 1).padStart(2, '0');
 }
 
 function dayKey(ts: number): string {
@@ -110,48 +149,46 @@ function dayLabel(ts: number): string {
   return d.getDate() + ' ' + months[d.getMonth()] + (sameYear ? '' : ' ' + d.getFullYear());
 }
 
-/** Дуговая диаграмма распределения памяти по областям. */
-function MemoryRing({ counts }: { counts: Record<VmScope, number> | null }) {
-  const total = counts ? Object.values(counts).reduce((a, b) => a + b, 0) : 0;
-  const R = 46;
-  const C = 2 * Math.PI * R;
-  let acc = 0;
-  const segs = counts
-    ? SCOPE_ORDER.map((s) => {
-        const v = counts[s] ?? 0;
-        const frac = total ? v / total : 0;
-        const seg = { s, v, frac, off: acc };
-        acc += frac;
-        return seg;
-      }).filter((x) => x.frac > 0)
-    : [];
-  return (
-    <div className="vm-ring" aria-hidden="true">
-      <svg viewBox="0 0 120 120" className="vm-ring-svg">
-        <circle className="vm-ring-track" cx="60" cy="60" r={R} />
-        {segs.map((seg) => (
-          <circle
-            key={seg.s}
-            className="vm-ring-seg"
-            data-scope={seg.s}
-            cx="60"
-            cy="60"
-            r={R}
-            strokeDasharray={seg.frac * C + ' ' + C}
-            strokeDashoffset={-seg.off * C}
-          />
-        ))}
-      </svg>
-      <span className="vm-ring-num">{total}</span>
-      <span className="vm-ring-cap">записей</span>
-    </div>
-  );
+/** Высота столбиков активности за последние 7 дней (последний — сегодня). */
+function stepBars(items: VmItemView[]): number[] {
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const today = startOfDay(new Date());
+  const days: number[] = [];
+  for (let i = 6; i >= 0; i--) days.push(today - i * 86400000);
+  const counts = days.map(() => 0);
+  for (const it of items) {
+    if (!it.at) continue;
+    const idx = days.indexOf(startOfDay(new Date(it.at)));
+    if (idx >= 0) counts[idx] += 1;
+  }
+  const max = Math.max(0, ...counts);
+  if (!max) return [14, 14, 14, 14, 14, 14, 14];
+  return counts.map((c) => Math.max(14, Math.round((c / max) * 100)));
+}
+
+/** Прогресс чеклиста внутри многострочной задачи: «Название\n[ ] шаг\n[x] шаг». */
+function taskProgress(t: VmTask): string {
+  const lines = String(t.text ?? '').split('\n').slice(1);
+  let done = 0;
+  let total = 0;
+  for (const l of lines) {
+    const m = l.match(/^\[( |x|X)\]\s*/);
+    if (!m) continue;
+    total += 1;
+    if (m[1].toLowerCase() === 'x') done += 1;
+  }
+  if (total > 0) return done + '/' + total;
+  return (t.done ? 1 : 0) + '/1';
+}
+
+function taskTitle(text: string): string {
+  return String(text ?? '').split('\n')[0].trim();
 }
 
 /**
- * vMemory — виртуальная память приложения. «Карта памяти»: кольцо распределения,
- * плитки областей со счётчиками, задачи, поиск и лента записей по дням.
- * Свои записи можно добавлять, править построчно и удалять; журнал шагов — чистить.
+ * vMemory — виртуальная память приложения. Бенто-экран по макету: сводка,
+ * поиск, действия, плитки областей, задачи и лента шагов; ниже — список
+ * записей по дням с раскрытием, правкой построчно и удалением.
  */
 export default function VMemoryScreen({
   onBack,
@@ -177,10 +214,15 @@ export default function VMemoryScreen({
   const [confirmClear, setConfirmClear] = useState(false);
   const [note, setNote] = useState<{ text: string; err?: boolean } | null>(null);
 
+  // Плитки бенто: лента шагов и активность по дням
+  const [stepsFeed, setStepsFeed] = useState<VmItemView[]>([]);
+  const [bars, setBars] = useState<number[]>([14, 14, 14, 14, 14, 14, 14]);
+
   // Задачи
   const [tasks, setTasks] = useState<VmTask[]>([]);
+  const [taskAdding, setTaskAdding] = useState(false);
   const [taskText, setTaskText] = useState('');
-  const [tasksOpen, setTasksOpen] = useState(true);
+  const [tasksExpanded, setTasksExpanded] = useState(false);
 
   // Форма новой записи
   const [composing, setComposing] = useState(false);
@@ -190,6 +232,7 @@ export default function VMemoryScreen({
   const [cKind, setCKind] = useState('fact');
   const [lineDraft, setLineDraft] = useState('');
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const taskInputRef = useRef<HTMLInputElement | null>(null);
 
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
@@ -209,20 +252,32 @@ export default function VMemoryScreen({
   useEffect(() => {
     let cancelled = false;
     setTasks(vmTasks());
-    void vmCounts().then((c) => {
-      if (!cancelled) setCounts(c);
+    void Promise.all([
+      vmCounts().catch(() => null),
+      vmBrowse({ scope: 'steps', limit: 300 }).catch(() => ({ total: 0, items: [] as VmItemView[] }))
+    ]).then(([c, st]) => {
+      if (cancelled) return;
+      if (c) setCounts(c);
+      const sorted = st.items.slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+      setStepsFeed(sorted.slice(0, 6));
+      setBars(stepBars(sorted));
     });
     return () => {
       cancelled = true;
     };
   }, [tick]);
 
+  useEffect(() => {
+    if (taskAdding) taskInputRef.current?.focus();
+  }, [taskAdding]);
+
   const addTask = () => {
     const t = vmAddTask(taskText);
     if (!t) return;
     setTaskText('');
+    setTaskAdding(false);
     setTasks(vmTasks());
-    setNote({ text: 'Задача добавлена: ' + t.text });
+    setNote({ text: 'Задача добавлена: ' + taskTitle(t.text) });
     refresh();
   };
 
@@ -355,12 +410,27 @@ export default function VMemoryScreen({
   };
 
   const tasksDone = tasks.filter((t) => t.done).length;
-  const tasksPct = tasks.length ? Math.round((tasksDone / tasks.length) * 100) : 0;
 
   const allCount = useMemo(() => {
     if (!counts) return 0;
     return Object.values(counts).reduce((a, b) => a + b, 0);
   }, [counts]);
+
+  /** Текущий проект для подписи в шапке бенто. */
+  const currentProject = useMemo(() => {
+    const scope = currentChatScope();
+    if (scope.startsWith('lp:')) {
+      const p = localProjects().find((x) => x.id === scope.slice(3));
+      return { name: p?.title || 'локальный', tag: 'current' };
+    }
+    if (scope.startsWith('cl:')) return { name: 'облачный', tag: 'current' };
+    const aid = localActiveId();
+    const p = aid ? localProjects().find((x) => x.id === aid) : null;
+    if (p) return { name: p.title, tag: 'current' };
+    return { name: 'черновик', tag: 'draft' };
+    // tick — чтобы подпись обновлялась после смены проекта
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tick]);
 
   /** Лента, разбитая по дням: свежие сверху. */
   const groups = useMemo(() => {
@@ -383,28 +453,307 @@ export default function VMemoryScreen({
     return m;
   }, [items]);
 
+  const countOf = (id: Filter | 'notes'): number => {
+    if (id === 'all') return counts ? allCount : 0;
+    if (id === 'notes') return 0;
+    return counts ? (counts[id] ?? 0) : 0;
+  };
+
+  const toggleFilter = (id: VmScope) => setFilter((f) => (f === id ? 'all' : id));
+
   const title = query ? 'Найдено' : filter === 'all' ? 'Последние записи' : SCOPE_META[filter].label;
+  const shownTasks = tasksExpanded ? tasks : tasks.slice(0, 3);
 
   return (
     <div className="pm vm">
       <div className="pm-scroll">
         <div className="pg">
-          <header className="st-top vm-top">
-            <div className="vm-title">
-              <h1>vMemory</h1>
-              <span className="vm-sub">память приложения</span>
+          <section className="vmb" data-vm-bento="1">
+            <header className="vmb-bar">
+              <h1 className="vmb-brand">
+                <span className="vmb-mark" aria-hidden="true" />
+                <span>vMemory</span>
+              </h1>
+              <nav className="vmb-tabs" aria-label="Разделы памяти">
+                <span className="vmb-tab is-on">Память</span>
+              </nav>
+              <span className="vmb-ava" title="Память агента">AI</span>
+            </header>
+
+            <nav className="vmb-chips" aria-label="Области памяти">
+              {CHIPS.map((c) => {
+                const n = countOf(c.id);
+                if (c.id === 'notes') {
+                  return (
+                    <span key={c.id} className="vmb-chip" title="Заметки убраны из приложения">
+                      {c.label} <b className="zero">0</b>
+                    </span>
+                  );
+                }
+                const on = c.id === 'all' ? filter === 'all' : filter === c.id;
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={'vmb-chip' + (on ? ' is-on' : '')}
+                    data-vmb-scope={c.id}
+                    aria-pressed={on}
+                    onClick={() => {
+                      if (c.id === 'all') setFilter('all');
+                      else toggleFilter(c.id as VmScope);
+                    }}
+                  >
+                    {c.label} <b className={n ? '' : 'zero'}>{counts ? fmtNum(n) : '…'}</b>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="vmb-sub">
+              <div className="vmb-seg" role="group" aria-label="Свежесть записей">
+                {RANGES.map((r) => (
+                  <button
+                    key={r.id || 'all'}
+                    type="button"
+                    className={range === r.id ? 'is-on' : ''}
+                    aria-pressed={range === r.id}
+                    onClick={() => setRange(r.id)}
+                  >
+                    {r.label}
+                  </button>
+                ))}
+              </div>
+              <span className="vmb-now" data-vmb="project">
+                Текущий проект <b>{currentProject.name}</b> · <b>{currentProject.tag}</b>
+              </span>
             </div>
-            <button
-              className={'vm-memo' + (composing ? ' is-open' : '')}
-              title={composing ? 'Свернуть форму записи' : 'Запомнить запись'}
-              aria-label={composing ? 'Свернуть форму записи' : 'Запомнить запись'}
-              aria-expanded={composing}
-              onClick={() => setComposing((v) => !v)}
-            >
-              <Icon name={composing ? 'close' : 'plus'} size={18} />
-              <span>{composing ? 'Свернуть' : 'Запомнить'}</span>
-            </button>
-          </header>
+
+            <div className="vmb-grid">
+              <article className="vmb-tile vmb-total">
+                <span className="vmb-k">Записей всего</span>
+                <span className="vmb-v" data-vmb="total">{counts ? fmtNum(allCount) : '…'}</span>
+                <span className="vmb-bars" aria-hidden="true">
+                  {bars.map((h, i) => (
+                    <i key={i} className={i === bars.length - 1 ? 'hot' : ''} style={{ height: h + '%' }} />
+                  ))}
+                </span>
+                <span className="vmb-hint">
+                  шаги {fmtNum(counts?.steps ?? 0)} · чат {fmtNum(counts?.chat ?? 0)} · мини {fmtNum(counts?.mini ?? 0)}
+                </span>
+              </article>
+
+              <article className="vmb-tile vmb-search">
+                <span className="vmb-k">Поиск</span>
+                <label className="vmb-field">
+                  <Icon name="search" size={16} />
+                  <input
+                    ref={searchRef}
+                    type="search"
+                    placeholder="Поиск по vMemory"
+                    aria-label="Поиск по vMemory"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                  {query ? (
+                    <button
+                      type="button"
+                      className="vmb-field-clear"
+                      aria-label="Очистить поиск"
+                      onClick={() => setQuery('')}
+                    >
+                      <Icon name="close" size={14} />
+                    </button>
+                  ) : (
+                    <b>⌘K</b>
+                  )}
+                </label>
+              </article>
+
+              <article className="vmb-tile vmb-actions">
+                <span className="vmb-k">Действия</span>
+                <div className="vmb-acts">
+                  <button
+                    type="button"
+                    className="vmb-btn"
+                    data-vmb-act="remember"
+                    aria-expanded={composing}
+                    onClick={() => setComposing((v) => !v)}
+                  >
+                    {composing ? 'Свернуть форму' : 'Запомнить запись'}
+                  </button>
+                  <button
+                    type="button"
+                    className="vmb-btn ghost"
+                    data-vmb-act="task"
+                    onClick={() => setTaskAdding((v) => !v)}
+                  >
+                    Добавить задачу
+                  </button>
+                  <button
+                    type="button"
+                    className="vmb-link"
+                    data-vmb-act="clear-done"
+                    disabled={!tasksDone}
+                    onClick={clearDoneTasks}
+                  >
+                    Убрать выполненные
+                  </button>
+                </div>
+              </article>
+
+              <button
+                type="button"
+                className={'vmb-tile vmb-count' + (filter === 'chat' ? ' is-on' : '')}
+                data-vmb-scope="chat"
+                aria-pressed={filter === 'chat'}
+                onClick={() => toggleFilter('chat')}
+              >
+                <span className="vmb-k">Основной чат</span>
+                <span className="vmb-v">{counts ? fmtNum(counts.chat ?? 0) : '…'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={'vmb-tile vmb-count' + (filter === 'mini' ? ' is-on' : '')}
+                data-vmb-scope="mini"
+                aria-pressed={filter === 'mini'}
+                onClick={() => toggleFilter('mini')}
+              >
+                <span className="vmb-k">Мини-чат</span>
+                <span className="vmb-v">{counts ? fmtNum(counts.mini ?? 0) : '…'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={'vmb-tile vmb-count' + (filter === 'steps' ? ' is-on' : '')}
+                data-vmb-scope="steps"
+                aria-pressed={filter === 'steps'}
+                onClick={() => toggleFilter('steps')}
+              >
+                <span className="vmb-k">Журнал шагов</span>
+                <span className="vmb-v">{counts ? fmtNum(counts.steps ?? 0) : '…'}</span>
+              </button>
+
+              <button
+                type="button"
+                className={'vmb-tile vmb-count' + (filter === 'manuals' ? ' is-on' : '')}
+                data-vmb-scope="manuals"
+                aria-pressed={filter === 'manuals'}
+                onClick={() => toggleFilter('manuals')}
+              >
+                <span className="vmb-k">Мануалы</span>
+                <span className="vmb-v">{counts ? fmtNum(counts.manuals ?? 0) : '…'}</span>
+              </button>
+
+              <article className="vmb-tile vmb-tasks" data-vmb-tile="tasks">
+                <span className="vmb-k">Задачи</span>
+                <span className="vmb-v">{tasks.length ? fmtNum(tasks.length) : '0'}</span>
+                {taskAdding ? (
+                  <form
+                    className="vmb-task-add"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      addTask();
+                    }}
+                  >
+                    <input
+                      ref={taskInputRef}
+                      className="vmb-task-input"
+                      placeholder="Что нужно сделать…"
+                      aria-label="Новая задача"
+                      value={taskText}
+                      onChange={(e) => setTaskText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Escape') setTaskAdding(false);
+                      }}
+                    />
+                    <button type="submit" className="vmb-task-add-btn" disabled={!taskText.trim()} aria-label="Добавить задачу">
+                      <Icon name="plus" size={16} />
+                    </button>
+                  </form>
+                ) : null}
+                {tasks.length ? (
+                  <ul className="vmb-tasks-list">
+                    {shownTasks.map((t) => (
+                      <li key={t.id} className={'vmb-task' + (t.done ? ' done' : '')}>
+                        <button
+                          type="button"
+                          className="vmb-box"
+                          aria-pressed={t.done}
+                          aria-label={t.done ? 'Снять отметку: ' + taskTitle(t.text) : 'Отметить выполненной: ' + taskTitle(t.text)}
+                          onClick={() => toggleTask(t.id)}
+                        >
+                          {t.done ? <Icon name="check" size={11} /> : null}
+                        </button>
+                        <span className="vmb-tt" title={t.text}>{taskTitle(t.text)}</span>
+                        <b className="vmb-pr">{taskProgress(t)}</b>
+                        <button
+                          type="button"
+                          className="vmb-task-del"
+                          aria-label={'Удалить задачу: ' + taskTitle(t.text)}
+                          onClick={() => removeTask(t.id)}
+                        >
+                          <Icon name="close" size={11} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <span className="vmb-tile-note">Задач пока нет</span>
+                )}
+                {tasks.length > 3 ? (
+                  <button type="button" className="vmb-more" onClick={() => setTasksExpanded((v) => !v)}>
+                    {tasksExpanded ? 'Свернуть' : 'Ещё ' + (tasks.length - 3)}
+                  </button>
+                ) : null}
+              </article>
+
+              <article className="vmb-tile vmb-feed">
+                <span className="vmb-k">Лента шагов</span>
+                {stepsFeed.length ? (
+                  <ol className="vmb-feed-list">
+                    {stepsFeed.map((s) => (
+                      <li key={s.id}>
+                        <button type="button" title={s.text} onClick={() => setFilter('steps')}>
+                          <b>{agoShort(s.at)}</b>
+                          <span>{s.title || 'шаг'}</span>
+                        </button>
+                      </li>
+                    ))}
+                  </ol>
+                ) : (
+                  <span className="vmb-tile-note">Агент ещё не делал шагов</span>
+                )}
+              </article>
+
+              <article className="vmb-tile vmb-misc">
+                <span className="vmb-k">Прочие области</span>
+                <div className="vmb-rows">
+                  {MISC_ROWS.map((r) => {
+                    const n = countOf(r.id);
+                    if (r.id === 'notes') {
+                      return (
+                        <span key={r.id} className="vmb-row" title="Заметки убраны из приложения">
+                          <b>0</b> {r.label}
+                        </span>
+                      );
+                    }
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        className={'vmb-row' + (filter === r.id ? ' is-on' : '')}
+                        data-vmb-scope={r.id}
+                        onClick={() => toggleFilter(r.id as VmScope)}
+                      >
+                        <b>{counts ? fmtNum(n) : '…'}</b> {r.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </article>
+            </div>
+          </section>
 
           {composing ? (
             <section className="vm-form" aria-label="Новая запись vMemory">
@@ -444,178 +793,6 @@ export default function VMemoryScreen({
             </section>
           ) : null}
 
-          <section className="vm-hero" aria-label="Карта памяти">
-            <div className="vm-hero-side">
-              <MemoryRing counts={counts} />
-              <div className="vm-hero-text">
-                <strong>{allCount}</strong>
-                <span>записей в памяти</span>
-                {latestAt ? <em>свежее — {ago(latestAt)}</em> : null}
-              </div>
-            </div>
-            <div className="vm-map" role="tablist" aria-label="Область памяти">
-              {SCOPE_ORDER.map((s) => {
-                const meta = SCOPE_META[s];
-                const on = filter === s;
-                return (
-                  <button
-                    key={s}
-                    role="tab"
-                    aria-selected={on}
-                    className={'vm-tile' + (on ? ' is-on' : '')}
-                    data-scope={s}
-                    title={meta.hint}
-                    onClick={() => setFilter(on ? 'all' : s)}
-                  >
-                    <span className="vm-tile-ic">
-                      <Icon name={meta.icon} size={16} />
-                    </span>
-                    <span className="vm-tile-num">{counts ? (counts[s] ?? 0) : '…'}</span>
-                    <span className="vm-tile-label">{meta.label}</span>
-                  </button>
-                );
-              })}
-              <button
-                role="tab"
-                aria-selected={filter === 'all'}
-                className={'vm-tile vm-tile-all' + (filter === 'all' ? ' is-on' : '')}
-                data-scope="all"
-                onClick={() => setFilter('all')}
-              >
-                <span className="vm-tile-ic">
-                  <Icon name="grid" size={16} />
-                </span>
-                <span className="vm-tile-num">{counts ? allCount : '…'}</span>
-                <span className="vm-tile-label">Всё</span>
-              </button>
-            </div>
-          </section>
-
-          <section className={'vm-tasks' + (tasksOpen ? ' is-open' : '')} aria-label="Задачи">
-            <button className="vm-tasks-bar-btn" aria-expanded={tasksOpen} onClick={() => setTasksOpen((v) => !v)}>
-              <h2>Задачи</h2>
-              {tasks.length ? (
-                <>
-                  <span className="vm-tasks-prog">
-                    {tasksDone}/{tasks.length}
-                  </span>
-                  <span className="vm-tasks-bar" aria-hidden="true">
-                    <i style={{ width: tasksPct + '%' }} />
-                  </span>
-                </>
-              ) : (
-                <span className="vm-tasks-prog">пока пусто</span>
-              )}
-              <span className="vm-caret" aria-hidden="true">
-                <Icon name={tasksOpen ? 'chevronUp' : 'chevronDown'} size={15} />
-              </span>
-            </button>
-            {tasksOpen ? (
-              <div className="vm-tasks-body">
-                {tasksDone ? (
-                  <button className="vm-tasks-clear" onClick={clearDoneTasks} title="Убрать выполненные задачи">
-                    Убрать выполненные
-                  </button>
-                ) : null}
-                <form
-                  className="vm-task-add"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    addTask();
-                  }}
-                >
-                  <input
-                    className="vm-input"
-                    placeholder="Что нужно сделать…"
-                    aria-label="Новая задача"
-                    value={taskText}
-                    onChange={(e) => setTaskText(e.target.value)}
-                  />
-                  <button className="vm-task-btn" type="submit" disabled={!taskText.trim()} aria-label="Добавить задачу">
-                    <Icon name="plus" size={17} />
-                  </button>
-                </form>
-                {tasks.length ? (
-                  <ul className="vm-task-list">
-                    {tasks.map((t) => (
-                      <li key={t.id} className={'vm-task' + (t.done ? ' is-done' : '')}>
-                        <button
-                          className="vm-task-check"
-                          aria-pressed={t.done}
-                          aria-label={t.done ? 'Снять отметку: ' + t.text : 'Отметить выполненной: ' + t.text}
-                          onClick={() => toggleTask(t.id)}
-                        >
-                          {t.done ? <Icon name="check" size={12} /> : null}
-                        </button>
-                        <span className="vm-task-text">{t.text}</span>
-                        <button
-                          className="vm-task-del"
-                          aria-label={'Удалить задачу: ' + t.text}
-                          onClick={() => removeTask(t.id)}
-                        >
-                          <Icon name="close" size={12} />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-
-          <div className="vm-bar">
-            <div className="pm-search-row vm-searchrow">
-              <Icon name="search" size={17} />
-              <input
-                className="pm-search vm-search"
-                ref={searchRef}
-                type="search"
-                placeholder="Поиск по памяти: договорённости, шаги, мануалы…"
-                aria-label="Поиск по vMemory"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-              {query ? (
-                <button className="vm-clear-q" onClick={() => setQuery('')} aria-label="Очистить поиск">
-                  <Icon name="close" size={15} />
-                </button>
-              ) : (
-                <span className="vm-kbd" aria-hidden="true">
-                  ⌘K
-                </span>
-              )}
-            </div>
-            <div className="vm-sub-row">
-              <div className="vm-range" role="group" aria-label="Свежесть записей">
-                {RANGES.map((r) => (
-                  <button
-                    key={r.id || 'all'}
-                    className={'vm-range-btn' + (range === r.id ? ' is-on' : '')}
-                    aria-pressed={range === r.id}
-                    onClick={() => setRange(r.id)}
-                  >
-                    {r.label}
-                  </button>
-                ))}
-              </div>
-              {filter !== 'all' ? (
-                <button className="vm-back-all" onClick={() => setFilter('all')}>
-                  <Icon name="close" size={13} /> {SCOPE_META[filter].label}
-                </button>
-              ) : null}
-              {filter === 'steps' ? (
-                <button
-                  className={'vm-danger' + (confirmClear ? ' is-confirm' : '')}
-                  onClick={clearSteps}
-                  disabled={!counts?.steps}
-                >
-                  <Icon name="trash" size={15} />
-                  {confirmClear ? 'Точно очистить?' : 'Очистить журнал'}
-                </button>
-              ) : null}
-            </div>
-          </div>
-
           {note ? (
             <div className={'vr-note vm-note' + (note.err ? ' is-err' : '')} role="status">
               {note.text}
@@ -625,6 +802,16 @@ export default function VMemoryScreen({
           <div className="vm-head">
             <h2>{title}</h2>
             <span className="vm-count">{loading ? '…' : total}</span>
+            {filter === 'steps' ? (
+              <button
+                className={'vm-danger' + (confirmClear ? ' is-confirm' : '')}
+                onClick={clearSteps}
+                disabled={!counts?.steps}
+              >
+                <Icon name="trash" size={15} />
+                {confirmClear ? 'Точно очистить?' : 'Очистить журнал'}
+              </button>
+            ) : null}
           </div>
 
           {items.length ? (

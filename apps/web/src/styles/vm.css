@@ -950,3 +950,197 @@
   .vm-form, .vm-tasks-body, .vm-card-body { animation: none; }
   .vm-tile, .vm-memo, .vm-card, .vm-task-btn { transition: none; }
 }
+
+/* ===== vMemory: бенто-макет вкладки (по дизайн-проекту) ===== */
+.vmb {
+  margin: 0 16px 14px;
+  max-width: 1088px;
+  padding-top: 18px;
+  container-type: inline-size;
+  container-name: vmb;
+}
+.vmb *, .vmb *::before, .vmb *::after { box-sizing: border-box; }
+.vmb button { font-family: inherit; }
+.vmb button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* верхняя панель */
+.vmb-bar { display: flex; align-items: center; gap: 14px; min-height: 44px; margin-bottom: 12px; }
+.vmb-brand { display: flex; align-items: center; gap: 10px; margin: 0; font-size: calc(16px * var(--ui-fs, 1)); font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; color: var(--ink); }
+.vmb-mark { width: 12px; height: 12px; border-radius: 4px; background: var(--accent); flex: none; }
+.vmb-tabs { display: flex; gap: 4px; min-width: 0; }
+.vmb-tab { font-size: calc(13px * var(--ui-fs, 1)); color: var(--muted); padding: 7px 14px; border-radius: 999px; white-space: nowrap; }
+.vmb-tab.is-on { background: var(--ink); color: var(--paper); font-weight: 500; }
+.vmb-ava { margin-left: auto; width: 38px; height: 38px; border-radius: 13px; background: var(--ink); color: var(--paper); display: grid; place-items: center; font-size: calc(12px * var(--ui-fs, 1)); font-weight: 600; letter-spacing: 0.04em; flex: none; }
+
+/* области памяти */
+.vmb-chips { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 2px; scrollbar-width: none; }
+.vmb-chips::-webkit-scrollbar { display: none; }
+.vmb-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: calc(13px * var(--ui-fs, 1)); color: var(--muted); padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); white-space: nowrap; cursor: pointer; transition: background var(--dur-1) var(--ease-soft), border-color var(--dur-1) var(--ease-soft), color var(--dur-1) var(--ease-soft); }
+.vmb-chip b { font-weight: 600; font-size: calc(12px * var(--ui-fs, 1)); color: var(--ink); font-variant-numeric: tabular-nums; }
+.vmb-chip b.zero { color: var(--muted-2); font-weight: 500; }
+.vmb-chip.is-on { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.vmb-chip.is-on b { color: var(--paper); }
+span.vmb-chip { cursor: default; }
+
+.vmb-sub { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; }
+.vmb-seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--line); }
+.vmb-seg button { border: 0; background: transparent; font: inherit; font-size: calc(12px * var(--ui-fs, 1)); color: var(--muted); padding: 5px 12px; border-radius: 999px; white-space: nowrap; cursor: pointer; }
+.vmb-seg button.is-on { background: var(--panel); color: var(--ink); font-weight: 500; }
+.vmb-now { margin-left: auto; font-size: calc(12px * var(--ui-fs, 1)); color: var(--muted-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.vmb-now b { color: var(--ink); font-weight: 600; }
+
+/* сетка бенто */
+.vmb-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-rows: minmax(104px, auto);
+  gap: 12px;
+}
+.vmb-tile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: left;
+  min-width: 0;
+  padding: 16px 18px 18px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  overflow: hidden;
+  font: inherit;
+  color: var(--ink);
+  transition: transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+}
+button.vmb-tile { cursor: pointer; }
+.vmb-tile:hover { transform: translateY(-2px); border-color: var(--line-strong); box-shadow: 0 10px 24px rgba(18, 22, 28, 0.08); }
+button.vmb-tile.is-on { border-color: var(--ink); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 14%, transparent); }
+
+.vmb-k { font-size: calc(12px * var(--ui-fs, 1)); font-weight: 600; letter-spacing: 0.09em; text-transform: uppercase; color: var(--muted-2); white-space: nowrap; }
+.vmb-v { margin-top: auto; font-size: calc(38px * var(--ui-fs, 1)); line-height: 1; font-weight: 600; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+.vmb-tile-note { margin-top: 14px; font-size: calc(12.5px * var(--ui-fs, 1)); color: var(--muted-2); }
+
+/* графитовая плитка «всего» (как в макете — тёмная в обеих темах) */
+.vmb-total { grid-column: 1 / span 4; grid-row: 1 / span 2; background: #12161c; border-color: #12161c; color: #f4f2ee; }
+.vmb-total:hover { border-color: #12161c; }
+.vmb-total .vmb-k { color: rgba(244, 242, 238, 0.55); }
+.vmb-total .vmb-v { font-size: calc(64px * var(--ui-fs, 1)); margin-top: 22px; }
+.vmb-bars { display: flex; align-items: flex-end; gap: 6px; height: 54px; margin-top: 18px; }
+.vmb-bars i { flex: 1; border-radius: 4px; background: rgba(244, 242, 238, 0.22); }
+.vmb-bars i.hot { background: var(--accent); }
+.vmb-hint { margin-top: 12px; font-size: calc(12px * var(--ui-fs, 1)); color: rgba(244, 242, 238, 0.6); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* поиск */
+.vmb-search { grid-column: 5 / span 4; grid-row: 1; }
+.vmb-field { margin-top: auto; display: flex; align-items: center; gap: 10px; height: 46px; padding: 0 14px; border-radius: 13px; background: var(--panel-2); color: var(--muted-2); font-size: calc(14px * var(--ui-fs, 1)); }
+.vmb-field:focus-within { box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink) 16%, transparent); }
+.vmb-field svg { flex: none; }
+.vmb-field input { flex: 1; min-width: 0; border: 0; background: transparent; outline: none; font: inherit; color: var(--ink); }
+.vmb-field input::placeholder { color: var(--muted-2); }
+.vmb-field input::-webkit-search-cancel-button { display: none; }
+.vmb-field b { margin-left: auto; font-size: calc(12px * var(--ui-fs, 1)); font-weight: 500; letter-spacing: 0.04em; color: var(--muted-2); flex: none; }
+.vmb-field-clear { flex: none; border: 0; background: transparent; color: var(--muted-2); cursor: pointer; display: inline-flex; align-items: center; padding: 2px; border-radius: 8px; }
+.vmb-field-clear:hover { color: var(--ink); }
+
+/* действия */
+.vmb-actions { grid-column: 9 / span 4; grid-row: 1; background: var(--accent); border-color: var(--accent); color: #fff; }
+.vmb-actions:hover { border-color: var(--accent); box-shadow: 0 10px 24px rgba(255, 77, 46, 0.28); }
+.vmb-actions .vmb-k { color: rgba(255, 255, 255, 0.8); }
+.vmb-acts { display: flex; flex-direction: column; gap: 8px; margin-top: auto; }
+.vmb-btn { display: flex; align-items: center; justify-content: center; height: 42px; padding: 0 16px; border: 0; border-radius: 13px; font: inherit; font-size: calc(14px * var(--ui-fs, 1)); font-weight: 600; background: #fff; color: #12161c; white-space: nowrap; cursor: pointer; transition: opacity var(--dur-1) var(--ease-soft), background var(--dur-1) var(--ease-soft); }
+.vmb-btn:hover { opacity: 0.92; }
+.vmb-btn.ghost { background: rgba(255, 255, 255, 0.18); color: #fff; font-weight: 500; }
+.vmb-btn.ghost:hover { opacity: 1; background: rgba(255, 255, 255, 0.26); }
+.vmb-link { border: 0; background: transparent; padding: 2px 0; font: inherit; font-size: calc(12px * var(--ui-fs, 1)); color: rgba(255, 255, 255, 0.82); text-align: center; white-space: nowrap; cursor: pointer; }
+.vmb-link:hover:not(:disabled) { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+.vmb-link:disabled { opacity: 0.5; cursor: default; }
+
+/* счётчики областей */
+.vmb-count { grid-column: span 2; }
+
+/* задачи */
+.vmb-tasks { grid-column: 1 / span 4; grid-row: 3 / span 2; }
+.vmb-tasks .vmb-v { margin-top: 10px; }
+.vmb-tasks-list { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.vmb-task { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: calc(13px * var(--ui-fs, 1)); white-space: nowrap; }
+.vmb-box { flex: none; width: 16px; height: 16px; padding: 0; border-radius: 5px; border: 1.5px solid var(--line-strong); background: transparent; color: var(--panel); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+.vmb-task.done .vmb-box { background: var(--ink); border-color: var(--ink); color: var(--panel); }
+.vmb-tt { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.vmb-task.done .vmb-tt { color: var(--muted-2); text-decoration: line-through; }
+.vmb-pr { margin-left: auto; font-size: calc(12px * var(--ui-fs, 1)); font-weight: 500; color: var(--muted-2); font-variant-numeric: tabular-nums; flex: none; }
+.vmb-task-del { flex: none; width: 20px; height: 20px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted-2); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; opacity: 0; transition: opacity var(--dur-1) var(--ease-soft), background var(--dur-1) var(--ease-soft); }
+.vmb-task:hover .vmb-task-del, .vmb-task-del:focus-visible { opacity: 0.7; }
+.vmb-task-del:hover { opacity: 1; background: var(--line); color: var(--ink); }
+.vmb-task-add { display: flex; gap: 6px; margin-top: 12px; }
+.vmb-task-input { flex: 1; min-width: 0; height: 36px; padding: 0 11px; border-radius: 10px; border: 1px solid var(--line-strong); background: var(--panel-2); color: var(--ink); font: inherit; font-size: calc(13px * var(--ui-fs, 1)); outline: none; }
+.vmb-task-input:focus { border-color: var(--ink); background: var(--panel); }
+.vmb-task-add-btn { flex: none; width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--accent); color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; transition: background var(--dur-1) var(--ease-soft); }
+.vmb-task-add-btn:hover { background: var(--accent-ink); }
+.vmb-task-add-btn:disabled { opacity: 0.4; cursor: default; }
+.vmb-more { align-self: flex-start; margin-top: 12px; border: 0; background: transparent; padding: 0; font: inherit; font-size: calc(12px * var(--ui-fs, 1)); font-weight: 600; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.vmb-more:hover { color: var(--ink); }
+
+/* лента шагов */
+.vmb-feed { grid-column: 5 / span 4; grid-row: 3 / span 2; }
+.vmb-feed-list { list-style: none; margin: 14px 0 0; padding: 0 0 0 16px; display: flex; flex-direction: column; justify-content: space-between; flex: 1; gap: 10px; position: relative; }
+.vmb-feed-list::before { content: ''; position: absolute; left: 2px; top: 6px; bottom: 6px; width: 1px; background: var(--line); }
+.vmb-feed-list li { position: relative; display: flex; min-width: 0; }
+.vmb-feed-list li::before { content: ''; position: absolute; left: -16px; top: 50%; margin-top: -3.5px; width: 7px; height: 7px; border-radius: 50%; background: var(--line-strong); }
+.vmb-feed-list li:first-child::before { background: var(--accent); }
+.vmb-feed-list button { display: flex; align-items: center; gap: 10px; min-width: 0; width: 100%; padding: 0; border: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; font-size: calc(13px * var(--ui-fs, 1)); font-weight: 500; white-space: nowrap; }
+.vmb-feed-list button:hover span { color: var(--accent); }
+.vmb-feed-list b { font-size: calc(12px * var(--ui-fs, 1)); font-weight: 500; color: var(--muted-2); font-variant-numeric: tabular-nums; flex: none; }
+.vmb-feed-list span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* прочие области */
+.vmb-misc { grid-column: 9 / span 4; grid-row: 3 / span 2; }
+.vmb-rows { display: flex; flex-direction: column; justify-content: space-between; flex: 1; gap: 6px; margin-top: 14px; }
+.vmb-row { display: flex; align-items: baseline; gap: 8px; border: 0; background: transparent; padding: 0; font: inherit; font-size: calc(12px * var(--ui-fs, 1)); color: var(--muted); white-space: nowrap; cursor: pointer; text-align: left; }
+span.vmb-row { cursor: default; }
+.vmb-row b { font-size: calc(13px * var(--ui-fs, 1)); font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; }
+button.vmb-row:hover b { color: var(--accent); }
+.vmb-row.is-on b { color: var(--accent); }
+
+/* адаптив по ширине контейнера (как в макете) */
+@container vmb (max-width: 960px) {
+  .vmb-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); grid-auto-rows: minmax(96px, auto); gap: 10px; }
+  .vmb-tile { grid-column: span 3; grid-row: auto; }
+  .vmb-total { grid-column: span 3; grid-row: span 2; }
+  .vmb-count { grid-column: span 3; grid-row: auto; }
+  .vmb-total .vmb-v { font-size: calc(48px * var(--ui-fs, 1)); }
+  .vmb-feed, .vmb-misc { grid-column: span 3; grid-row: auto; }
+}
+
+@container vmb (max-width: 620px) {
+  .vmb-tabs { display: none; }
+  .vmb-sub { flex-wrap: wrap; row-gap: 8px; }
+  .vmb-now { margin-left: 0; }
+  .vmb-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: minmax(88px, auto); gap: 10px; }
+  .vmb-tile { grid-column: span 1; grid-row: auto; padding: 14px; border-radius: 16px; }
+  .vmb-tile:hover { transform: none; box-shadow: none; }
+  .vmb-total, .vmb-search, .vmb-actions, .vmb-tasks, .vmb-feed, .vmb-misc { grid-column: span 2; }
+  .vmb-total { grid-row: auto; }
+  .vmb-k { letter-spacing: 0.08em; }
+  .vmb-v { font-size: calc(30px * var(--ui-fs, 1)); }
+  .vmb-total .vmb-v { font-size: calc(46px * var(--ui-fs, 1)); margin-top: 16px; }
+  .vmb-bars { height: 40px; margin-top: 14px; }
+  .vmb-field { height: 42px; font-size: calc(13px * var(--ui-fs, 1)); }
+  .vmb-rows { flex-direction: row; flex-wrap: wrap; gap: 8px 18px; margin-top: 12px; justify-content: flex-start; }
+  .vmb-task { white-space: normal; align-items: flex-start; }
+  .vmb-tt { white-space: normal; overflow: visible; text-overflow: clip; }
+  .vmb-box { margin-top: 2px; }
+  .vmb-feed-list button { white-space: nowrap; }
+}
+
+@media (min-width: 1024px) {
+  .pg > .vmb { margin-left: 24px; margin-right: 24px; padding-top: 0; }
+}
+
+@media (hover: none) {
+  .vmb-task-del { opacity: 0.55; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .vmb-tile, .vmb-btn, .vmb-chip, .vmb-task-del { transition: none; }
+  .vmb-tile:hover { transform: none; box-shadow: none; }
+}
