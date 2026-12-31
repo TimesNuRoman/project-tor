@@ -7,9 +7,19 @@
  * — Проекты владельца синхронизируются между компьютером и телефоном; удаления
  *   запоминаются надгробиями, чтобы не «воскресать» при следующей синхронизации.
  */
+import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { hashPassword, signToken, verifyToken } from './auth.js';
 import { mapServerPort, unmapServerPort } from './upnp.js';
+import {
+  loadSshConfig,
+  publicSshConfig,
+  saveSshConfig,
+  sshStatus,
+  startOwnSshTunnel,
+  startQuickSshTunnel,
+  stopSshTunnel
+} from './sshtunnel.js';
 
 export const HOST_EMAIL = 'host@panel.local';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -22,7 +32,14 @@ let hostId: string | null = null;
 let remoteAccess = false;
 let pair: { code: string; expiresAt: number } | null = null;
 /** Прямой интернет-доступ к серверу на ПК: состояние проброса порта через UPnP. */
-let internet: { state: 'off' | 'checking' | 'on' | 'error'; url?: string; externalIp?: string; mapped?: boolean; error?: string } = {
+let internet: {
+  state: 'off' | 'checking' | 'on' | 'error';
+  url?: string;
+  externalIp?: string;
+  mapped?: boolean;
+  error?: string;
+  kind?: 'upnp' | 'ssh' | 'quick';
+} = {
   state: 'off'
 };
 let internetGen = 0;
@@ -70,12 +87,48 @@ function serverPort(): number {
   return Number(process.env.PORT ?? 8787) || 8787;
 }
 
-/** Включить прямой доступ из интернета: проброс порта на роутере через UPnP. */
+/** На Windows разрешаем входящие на порт сервера в брандмауэре (иначе телефон не откроет ПК по сети). */
+function ensureWindowsFirewall(port: number): void {
+  if (process.platform !== 'win32') return;
+  try {
+    const ps =
+      "Start-Process -Verb RunAs -WindowStyle Hidden -FilePath netsh -ArgumentList 'advfirewall','firewall','add','rule'," +
+      "'name=Project Tor Server','dir=in','action=allow','protocol=TCP','localport=" +
+      port +
+      "','profile=any'";
+    spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ps], {
+      windowsHide: true,
+      detached: true,
+      stdio: 'ignore'
+    }).unref();
+  } catch {
+    /* без прав администратора — правило можно добавить вручную */
+  }
+}
+
+/**
+ * Включить доступ из интернета. По умолчанию:
+ * 1) настроенный SSH-туннель на свой сервер;
+ * 2) иначе UPnP-проброс порта на роутере;
+ * 3) если провайдер режет UPnP — быстрый SSH-туннель localhost.run (без Cloudflare).
+ */
 async function startInternetAccess(): Promise<void> {
   const gen = ++internetGen;
   const port = serverPort();
   internet = { state: 'checking' };
+  stopSshTunnel();
   try {
+    const cfg = loadSshConfig();
+    if (cfg.enabled && cfg.host && cfg.user) {
+      const st = await startOwnSshTunnel(port);
+      if (gen !== internetGen) return;
+      if (st.state === 'on') {
+        internet = { state: 'on', url: st.url || 'http://' + cfg.host + ':' + (cfg.remotePort || port), kind: 'ssh' };
+      } else {
+        internet = { state: 'error', error: st.error || 'SSH-туннель не поднялся', kind: 'ssh' };
+      }
+      return;
+    }
     const res = await mapServerPort(port);
     if (gen !== internetGen) return;
     if (res.ok && res.externalIp) {
@@ -83,10 +136,21 @@ async function startInternetAccess(): Promise<void> {
         state: 'on',
         url: 'http://' + res.externalIp + ':' + port,
         externalIp: res.externalIp,
-        mapped: res.mapped !== false
+        mapped: res.mapped !== false,
+        kind: 'upnp'
       };
+      return;
+    }
+    const quick = await startQuickSshTunnel(port);
+    if (gen !== internetGen) return;
+    if (quick.state === 'on' && quick.url) {
+      internet = { state: 'on', url: quick.url, kind: 'quick' };
     } else {
-      internet = { state: 'error', error: res.error || 'Не удалось открыть доступ из интернета', externalIp: res.externalIp };
+      internet = {
+        state: 'error',
+        error: (res.error ? res.error + '. ' : '') + (quick.error || 'SSH-туннель не поднялся'),
+        externalIp: res.externalIp
+      };
     }
   } catch (e) {
     if (gen !== internetGen) return;
@@ -97,6 +161,7 @@ async function startInternetAccess(): Promise<void> {
 function stopInternetAccess(): void {
   internetGen++;
   const port = serverPort();
+  stopSshTunnel();
   internet = { state: 'off' };
   void unmapServerPort(port).catch(() => undefined);
 }
@@ -219,7 +284,33 @@ export function registerHost(app: any, db: any): void {
   // ── Только с этого компьютера ─────────────────────────────────────────
   app.get('/api/host/state', async (req: any, reply: any) => {
     if (!loopbackOnly(req, reply)) return;
-    return { hostMode: true, remoteAccess, internet, port: serverPort() };
+    // Синхронизируем состояние SSH-туннеля (могли порваться после запуска).
+    if (internet.kind === 'ssh' || internet.kind === 'quick') {
+      const st = sshStatus();
+      if (st.state === 'error') internet = { state: 'error', kind: internet.kind, error: st.error || 'SSH-туннель оборвался' };
+      else if (st.state === 'on' && st.url) internet = { state: 'on', kind: internet.kind, url: st.url };
+    }
+    return { hostMode: true, remoteAccess, internet, port: serverPort(), ssh: sshStatus() };
+  });
+
+  // Настройки SSH-туннеля на свой сервер (сохраняются в файл рядом с базой).
+  app.get('/api/host/ssh', async (req: any, reply: any) => {
+    if (!loopbackOnly(req, reply)) return;
+    return { config: publicSshConfig(), status: sshStatus() };
+  });
+
+  app.post('/api/host/ssh', async (req: any, reply: any) => {
+    if (!loopbackOnly(req, reply)) return;
+    saveSshConfig(req.body ?? {});
+    if (remoteAccess) void startInternetAccess();
+    return { config: publicSshConfig(), status: sshStatus() };
+  });
+
+  app.post('/api/host/ssh/stop', async (req: any, reply: any) => {
+    if (!loopbackOnly(req, reply)) return;
+    stopSshTunnel();
+    if (internet.kind === 'ssh' || internet.kind === 'quick') internet = { state: 'off' };
+    return { config: publicSshConfig(), status: sshStatus() };
   });
 
   app.post('/api/host/access', async (req: any, reply: any) => {
@@ -230,7 +321,8 @@ export function registerHost(app: any, db: any): void {
       pair = null;
       stopInternetAccess();
     } else {
-      // По умолчанию доступ из интернета: сразу пробрасываем порт сервера на роутере.
+      // По умолчанию доступ из интернета: сразу пробрасываем порт сервера (UPnP/SSH).
+      ensureWindowsFirewall(serverPort());
       void startInternetAccess();
     }
     return { enabled: remoteAccess };

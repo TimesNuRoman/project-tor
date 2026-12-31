@@ -8,13 +8,16 @@ import {
   fetchHostState,
   fetchPairCode,
   pairLink,
+  getHostSsh,
   rememberJoin,
   retryHostInternet,
+  saveHostSsh,
   setHostRemoteAccess,
   type HostInternet,
+  type HostSshStatus,
   type PairCode
 } from '../lib/remoteAccess';
-import { remoteInfo, tunnelStart, tunnelStatus, tunnelStop, type TunnelInfo } from '../lib/desktopApp';
+import { remoteInfo } from '../lib/desktopApp';
 
 /** Разобрать ссылку вида http://192.168.1.5:8787/#/join?c=КОД */
 function parsePairLink(raw: string): { base: string; code: string } | null {
@@ -59,11 +62,20 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
   const [remoteBusy, setRemoteBusy] = useState(false);
   const [lanUrl, setLanUrl] = useState('');
   const [pair, setPair] = useState<PairCode | null>(null);
-  const [tunnel, setTunnel] = useState<TunnelInfo | null>(null);
   const [internet, setInternet] = useState<HostInternet | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [tick, setTick] = useState(0);
-  const fallbackRef = useRef(false);
+  // SSH-туннель на свой сервер
+  const [sshHost, setSshHost] = useState('');
+  const [sshPort, setSshPort] = useState('22');
+  const [sshUser, setSshUser] = useState('');
+  const [sshPass, setSshPass] = useState('');
+  const [sshHasPassword, setSshHasPassword] = useState(false);
+  const [sshRemotePort, setSshRemotePort] = useState('');
+  const [sshPublicUrl, setSshPublicUrl] = useState('');
+  const [sshStatus, setSshStatus] = useState<HostSshStatus | null>(null);
+  const [sshBusy, setSshBusy] = useState(false);
+  const [sshNote, setSshNote] = useState<{ ok: boolean; text: string } | null>(null);
   // Клиент (телефон / браузер)
   const [input, setInput] = useState('');
   const [base, setBase] = useState(readPcBase);
@@ -105,16 +117,26 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
         } catch {
           /* адрес сети не определился */
         }
+        // Настройки SSH-туннеля (если уже заданы — подставим в поля).
         try {
-          const t = await tunnelStatus();
-          if (alive && t) setTunnel(t);
+          const sc = await getHostSsh();
+          if (alive) {
+            setSshHost(sc.config.host || '');
+            setSshPort(String(sc.config.port || 22));
+            setSshUser(sc.config.user || '');
+            setSshRemotePort(sc.config.remotePort ? String(sc.config.remotePort) : '');
+            setSshPublicUrl(sc.config.publicUrl || '');
+            setSshHasPassword(!!sc.config.hasPassword);
+            setSshStatus(sc.status || null);
+          }
         } catch {
-          /* туннель как резерв недоступен */
+          /* SSH-настройки ещё не заданы */
         }
         // Перечитываем состояние: после включения доступа сервер на ПК уже пробрасывает порт.
         try {
           const st2 = await fetchHostState();
           if (alive && st2?.internet) setInternet(st2.internet);
+          if (alive && st2?.ssh) setSshStatus(st2.ssh);
         } catch {
           /* состояние придёт опросом */
         }
@@ -136,7 +158,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
     };
   }, []);
 
-  // Обратный отсчёт кода, состояние прямого интернет-доступа ПК и туннеля-резерва.
+  // Обратный отсчёт кода и состояние интернет-доступа ПК (UPnP / SSH-туннель).
   useEffect(() => {
     if (mode !== 'host' || !remoteOn) return;
     const t = window.setInterval(() => {
@@ -144,29 +166,12 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
       void fetchHostState()
         .then((st) => {
           if (st?.internet) setInternet(st.internet);
-        })
-        .catch(() => undefined);
-      void tunnelStatus()
-        .then((s) => {
-          if (!s) return;
-          setTunnel((prev) => (prev && prev.state === s.state && prev.url === s.url && prev.error === s.error ? prev : s));
+          if (st?.ssh) setSshStatus(st.ssh);
         })
         .catch(() => undefined);
     }, 1500);
     return () => window.clearInterval(t);
   }, [mode, remoteOn]);
-
-  // Если роутер не дал пробросить порт — автоматически поднимаем резервный туннель.
-  useEffect(() => {
-    if (mode !== 'host' || !remoteOn) return;
-    if (!internet || internet.state !== 'error') return;
-    if (fallbackRef.current) return;
-    if (tunnel && (tunnel.state === 'on' || tunnel.state === 'starting')) return;
-    fallbackRef.current = true;
-    void tunnelStart()
-      .then((t) => setTunnel(t))
-      .catch((err) => setTunnel({ state: 'error', url: '', error: (err as Error)?.message ?? 'Туннель не поднялся' }));
-  }, [mode, remoteOn, internet, tunnel]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -176,9 +181,8 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
     return () => window.removeEventListener('keydown', onKey);
   }, [busy, remoteBusy, onClose]);
 
-  const tunnelUrl = tunnel?.state === 'on' && tunnel.url ? tunnel.url : '';
   const directUrl = internet?.state === 'on' && internet.url ? internet.url : '';
-  const pairBase = directUrl || tunnelUrl || lanUrl;
+  const pairBase = directUrl || lanUrl;
   const pairUrl = pair && pairBase ? pairLink(pairBase, pair.code) : '';
   const pairLeft = pair ? Math.max(0, Math.floor((pair.expiresAt - Date.now()) / 1000)) : 0;
   const pairLeftText =
@@ -201,7 +205,6 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
       const on = await setHostRemoteAccess(!remoteOn);
       setRemoteOn(on);
       if (on) {
-        fallbackRef.current = false;
         await refreshPair();
         if (!lanUrl) {
           try {
@@ -222,11 +225,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
       } else {
         setPair(null);
         setInternet({ state: 'off' });
-        try {
-          setTunnel(await tunnelStop());
-        } catch {
-          /* туннель уже выключен */
-        }
+        setSshStatus({ state: 'off' });
       }
     } catch (err) {
       setNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось изменить доступ' });
@@ -235,20 +234,36 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
     }
   };
 
-  const startTunnel = async () => {
-    setNote(null);
+  const saveSsh = async () => {
+    if (sshBusy) return;
+    setSshBusy(true);
+    setSshNote(null);
     try {
-      setTunnel(await tunnelStart());
+      const res = await saveHostSsh({
+        enabled: true,
+        host: sshHost.trim(),
+        port: Number(sshPort) || 22,
+        user: sshUser.trim(),
+        ...(sshPass ? { password: sshPass } : {}),
+        remotePort: Number(sshRemotePort) || 0,
+        publicUrl: sshPublicUrl.trim()
+      });
+      setSshStatus(res.status || null);
+      setSshHasPassword(!!res.config.hasPassword);
+      setSshPass('');
+      setSshNote({ ok: true, text: 'SSH-туннель подключается…' });
+      window.setTimeout(() => {
+        void fetchHostState()
+          .then((st) => {
+            if (st?.internet) setInternet(st.internet);
+            if (st?.ssh) setSshStatus(st.ssh);
+          })
+          .catch(() => undefined);
+      }, 600);
     } catch (err) {
-      setTunnel({ state: 'error', url: '', error: (err as Error)?.message ?? 'Туннель не поднялся' });
-    }
-  };
-
-  const stopTunnel = async () => {
-    try {
-      setTunnel(await tunnelStop());
-    } catch {
-      /* уже остановлен */
+      setSshNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить SSH-настройки' });
+    } finally {
+      setSshBusy(false);
     }
   };
 
@@ -351,12 +366,14 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                     {!remoteOn
                       ? 'выключен'
                       : directUrl
-                        ? 'интернет · прямой адрес ПК'
+                        ? internet?.kind === 'ssh'
+                          ? 'интернет · SSH-туннель'
+                          : internet?.kind === 'quick'
+                            ? 'интернет · быстрый SSH'
+                            : 'интернет · прямой адрес ПК'
                         : internet?.state === 'checking'
                           ? 'настраиваем интернет…'
-                          : tunnelUrl
-                            ? 'интернет · резервный туннель'
-                            : 'включён'}
+                          : 'включён'}
                   </span>
                   {remoteOn ? (
                     <button type="button" className="cp-btn ghost sm" data-cp="toggle" disabled={remoteBusy} onClick={() => void toggleRemote()}>
@@ -412,14 +429,13 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                       </div>
                       {internet?.state === 'checking' ? (
                         <div className="cp-note" data-cp="internet">
-                          <span className="join-spin" /> Открываем порт на роутере (UPnP) — сервер ПК будет доступен из интернета…
+                          <span className="join-spin" /> Открываем интернет-доступ: SSH-туннель / проброс порта…
                         </div>
                       ) : null}
                       {internet?.state === 'error' ? (
                         <>
                           <div className="cp-msg is-err" data-cp="internet">
-                            {internet.error || 'Не удалось открыть порт на роутере'}
-                            {tunnelUrl ? ' Включён резервный туннель.' : ''}
+                            {internet.error || 'Не удалось открыть доступ из интернета'}
                           </div>
                           <div className="cp-row">
                             <button
@@ -433,47 +449,72 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                                   void fetchHostState()
                                     .then((s) => {
                                       if (s?.internet) setInternet(s.internet);
+                                      if (s?.ssh) setSshStatus(s.ssh);
                                     })
                                     .catch(() => undefined);
                                 }, 700);
                               }}
                             >
                               <Icon name="redo" size={14} />
-                              Повторить проброс порта
+                              Повторить подключение
                             </button>
                           </div>
                         </>
                       ) : null}
-                      <div className="cp-row">
-                        {tunnel?.state === 'on' ? (
-                          <>
-                            <span className="cp-badge is-on">резервный туннель включён</span>
-                            <button type="button" className="cp-btn ghost sm" data-cp="tunnel-stop" onClick={() => void stopTunnel()}>
-                              <Icon name="close" size={14} />
-                              Выключить туннель
-                            </button>
-                          </>
-                        ) : tunnel?.state === 'starting' ? (
-                          <button type="button" className="cp-btn ghost sm" data-cp="tunnel-stop" onClick={() => void stopTunnel()}>
-                            <span className="join-spin" />
-                            Подключаемся к резервному туннелю… (отменить)
-                          </button>
-                        ) : !directUrl ? (
-                          <button type="button" className="cp-btn ghost sm" data-cp="tunnel-start" onClick={() => void startTunnel()}>
-                            <Icon name="monitor" size={14} />
-                            Резервный туннель
-                          </button>
-                        ) : null}
-                      </div>
-                      {tunnel?.state === 'error' ? (
-                        <div className="cp-msg is-err">{tunnel.error || 'Туннель не поднялся — попробуй ещё раз'}</div>
-                      ) : null}
                     </div>
                   </div>
                   <p className="cp-note">
-                    Сервер на этом компьютере сам открывает порт в интернете (UPnP): телефон подключается напрямую к ПК
-                    из любой сети. Если роутер не умеет UPnP, автоматически включается резервный туннель.
+                    Сервер на этом компьютере сам выбирает способ доступа в интернет: SSH-туннель на ваш сервер, затем
+                    UPnP-проброс порта, а если провайдер режет UPnP — быстрый SSH-туннель localhost.run (без Cloudflare).
                   </p>
+                  <details className="cp-ssh" data-cp="ssh-box">
+                    <summary>SSH-туннель на свой сервер</summary>
+                    <p className="cp-note">
+                      Нужен сервер с SSH (VPS) и проброшенным портом (в sshd — GatewayPorts yes). Укажите хост, логин и
+                      пароль или ключ — телефон откроет публичный адрес сервера.
+                    </p>
+                    <div className="cp-ssh-grid">
+                      <label className="cp-field">
+                        <span>Сервер (хост)</span>
+                        <input data-cp="ssh-host" value={sshHost} placeholder="my.server.ru" spellCheck={false} onChange={(e) => setSshHost(e.target.value)} />
+                      </label>
+                      <label className="cp-field">
+                        <span>SSH-порт</span>
+                        <input data-cp="ssh-port" value={sshPort} inputMode="numeric" placeholder="22" onChange={(e) => setSshPort(e.target.value)} />
+                      </label>
+                      <label className="cp-field">
+                        <span>Логин</span>
+                        <input data-cp="ssh-user" value={sshUser} placeholder="root" autoCapitalize="none" spellCheck={false} onChange={(e) => setSshUser(e.target.value)} />
+                      </label>
+                      <label className="cp-field">
+                        <span>Пароль{sshHasPassword ? ' (сохранён)' : ''}</span>
+                        <input data-cp="ssh-pass" type="password" value={sshPass} placeholder={sshHasPassword ? '••••••••' : 'пароль SSH'} autoComplete="new-password" onChange={(e) => setSshPass(e.target.value)} />
+                      </label>
+                      <label className="cp-field">
+                        <span>Порт на сервере</span>
+                        <input data-cp="ssh-remote" value={sshRemotePort} inputMode="numeric" placeholder="как у сервера ПК" onChange={(e) => setSshRemotePort(e.target.value)} />
+                      </label>
+                      <label className="cp-field">
+                        <span>Публичный адрес (необязательно)</span>
+                        <input data-cp="ssh-url" value={sshPublicUrl} placeholder="https://my.server.ru" spellCheck={false} onChange={(e) => setSshPublicUrl(e.target.value)} />
+                      </label>
+                    </div>
+                    <div className="cp-row">
+                      <button type="button" className="cp-btn primary sm" data-cp="ssh-save" disabled={sshBusy || !sshHost.trim() || !sshUser.trim()} onClick={() => void saveSsh()}>
+                        {sshBusy ? 'Подключаем…' : 'Сохранить и подключить'}
+                      </button>
+                    </div>
+                    {sshStatus && sshStatus.state !== 'off' ? (
+                      <div className={'cp-msg ' + (sshStatus.state === 'error' ? 'is-err' : 'is-ok')} data-cp="ssh-status">
+                        {sshStatus.state === 'error'
+                          ? 'SSH: ' + (sshStatus.error || 'не удалось подключиться')
+                          : sshStatus.state === 'on'
+                            ? 'SSH-туннель работает' + (sshStatus.url ? ': ' + sshStatus.url : '')
+                            : 'SSH-туннель подключается…'}
+                      </div>
+                    ) : null}
+                    {sshNote ? <div className={'cp-msg ' + (sshNote.ok ? 'is-ok' : 'is-err')}>{sshNote.text}</div> : null}
+                  </details>
                   {note ? <div className={'cp-msg ' + (note.ok ? 'is-ok' : 'is-err')} data-cp="note">{note.text}</div> : null}
                 </>
               )}

@@ -13,6 +13,48 @@ export interface HostInternet {
   externalIp?: string;
   mapped?: boolean;
   error?: string;
+  kind?: 'upnp' | 'ssh' | 'quick';
+}
+
+export interface HostSshConfig {
+  enabled: boolean;
+  host: string;
+  port: number;
+  user: string;
+  remotePort: number;
+  publicUrl?: string;
+  hasPassword: boolean;
+  hasKey: boolean;
+}
+
+export interface HostSshStatus {
+  state: 'off' | 'starting' | 'on' | 'error';
+  url?: string;
+  error?: string;
+  mode?: 'own' | 'quick';
+}
+
+export interface HostSshInput {
+  enabled?: boolean;
+  host?: string;
+  port?: number;
+  user?: string;
+  password?: string;
+  key?: string;
+  remotePort?: number;
+  publicUrl?: string;
+}
+
+/** Настройки SSH-туннеля на свой сервер (только с компьютера). */
+export async function getHostSsh(): Promise<{ config: HostSshConfig; status: HostSshStatus }> {
+  return hostReq<{ config: HostSshConfig; status: HostSshStatus }>(hostBase(), '/api/host/ssh');
+}
+
+export async function saveHostSsh(input: HostSshInput): Promise<{ config: HostSshConfig; status: HostSshStatus }> {
+  return hostReq<{ config: HostSshConfig; status: HostSshStatus }>(hostBase(), '/api/host/ssh', {
+    method: 'POST',
+    body: JSON.stringify(input)
+  });
 }
 
 export interface HostState {
@@ -20,6 +62,7 @@ export interface HostState {
   remoteAccess: boolean;
   internet?: HostInternet;
   port?: number;
+  ssh?: HostSshStatus;
 }
 
 /** Повторить проброс порта на роутере (UPnP) — если роутер поднялся позже. */

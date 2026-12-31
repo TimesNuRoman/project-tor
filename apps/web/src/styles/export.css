@@ -482,3 +482,42 @@
   .cp-grid { flex-direction: column; align-items: center; }
   .cp-info { width: 100%; }
 }
+
+/* SSH-туннель на свой сервер внутри «Подключить телефон» */
+.cp-ssh {
+  margin-top: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--panel-2);
+  padding: 10px 12px;
+}
+.cp-ssh > summary {
+  cursor: pointer;
+  font-size: calc(13px * var(--ui-fs, 1));
+  font-weight: 700;
+  color: var(--ink);
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cp-ssh > summary::-webkit-details-marker { display: none; }
+.cp-ssh > summary::after {
+  content: '▾';
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cp-ssh[open] > summary::after { transform: rotate(180deg); }
+.cp-ssh > .cp-note { margin-top: 8px; }
+.cp-ssh-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 10px;
+  margin: 10px 0;
+}
+.cp-ssh-grid .cp-field input { height: 38px; font-size: calc(13px * var(--ui-fs, 1)); }
+.cp-ssh .cp-msg { margin-top: 8px; }
+@media (max-width: 560px) {
+  .cp-ssh-grid { grid-template-columns: 1fr; }
+}
