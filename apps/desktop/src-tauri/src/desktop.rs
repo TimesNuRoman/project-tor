@@ -384,6 +384,9 @@ fn ensure_live(app: &AppHandle) -> Result<tauri::WebviewWindow, String> {
 }
 
 /// Показать содержимое в отдельном окне (создать или обновить его).
+///
+/// Окно создаётся в отдельном потоке: на Windows WebView2-окно из синхронной
+/// команды (на главном потоке) зависает белым — известный дедлок Tauri.
 #[tauri::command]
 fn live_open(
     app: AppHandle,
@@ -391,11 +394,18 @@ fn live_open(
     payload: String,
 ) -> Result<(), String> {
     *state.payload.lock().unwrap() = Some(payload.clone());
-    let w = ensure_live(&app)?;
-    let _ = app.emit_to("live", "live-content", payload);
-    let _ = w.show();
-    let _ = w.unminimize();
-    let _ = w.set_focus();
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        match ensure_live(&handle) {
+            Ok(w) => {
+                let _ = handle.emit_to("live", "live-content", payload);
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+            Err(err) => eprintln!("окно просмотра не создано: {}", err),
+        }
+    });
     Ok(())
 }
 
