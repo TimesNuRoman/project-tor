@@ -66,7 +66,7 @@ import { REPLAY_TOOL_SCHEMA, runReplayAction } from './replayTool';
 import { HOSTING_TOOL_SCHEMA, runHostingAction } from './hostingTool';
 import { TELEGRAM_TOOL_SCHEMA, runTelegramAction } from './telegramTool';
 import { BUG_TOOL_SCHEMA, runBugAction } from './bugTool';
-import { VMEMORY_TOOL_SCHEMA, recordVmStep, runVmAction } from './vmemory';
+import { VMEMORY_TOOL_SCHEMA, VM_LAYER_MAX_TOKENS, recordVmStep, runVmAction, vmLayerText } from './vmemory';
 import { PROJECTMAP_TOOL_SCHEMA, runMapAction, scheduleMapSync } from './projectMap';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
@@ -575,6 +575,7 @@ const MINI_AGENT_SYSTEM =
   ' GitHub — отдельного инструмента нет: работай через консоль (computer exec или dev exec), токен владельца уже в GH_TOKEN и GITHUB_TOKEN. В песочнице-контейнере токенов нет.' +
   ' Тяжёлые и объёмные шаги (консоль, экран и клики, файлы и тесты, загрузка страниц) отдавай worker: короткая задача и нужные инструменты — он вернёт краткий итог.' +
   ' vmemory — память приложения (прошлые переписки, знания, заметки, проекты, журнал твоих шагов scope=steps и мануалы): зови, когда пользователь ссылается на прошлое или просит вспомнить.' +
+  ' У тебя есть свой слой памяти — часть твоего системного промта в его конце (до ' + VM_LAYER_MAX_TOKENS + ' токенов инструкций себе): vmemory action=layer — прочитать, layer_set (text) — переписать, layer_add (text) — дописать, layer_clear — очистить. Сам веди его: записывай туда устойчивые правила, договорённости и предпочтения пользователя, и правь, когда они меняются.' +
   ' Подстраивайся под манеру пользователя: его тон, длину ответов, сленг, эмодзи и пунктуацию — как в его сообщениях; не пиши шаблонно и канцеляритом, держись одной линии поведения в переписке.' +
   ' Каждый вызов помечай полем label (3–8 слов) и проверяй результат: ошибка или пусто — не «готово», а честно сказать и попробовать иначе.' +
   ' Несколько независимых вызовов (поиски, чтение страниц и файлов, проверки) делай одним batch.' +
@@ -736,7 +737,7 @@ export async function miniAgentReply(
       : autoOnly
         ? ' Это автоматический ответ на входящее сообщение в Telegram: сам реши, нужно ли отвечать (на спам и флуд не отвечай, из нескольких сообщений ответь на важные); если отвечаешь — отправь готовый ответ инструментом telegram (action send, или action send_voice, если владелец пишет голосовыми), коротко, в манере владельца и по контексту переписки. Если сообщение пришло боту (в запросе сказано «Telegram-бот @…») — отвечай от имени бота действием telegram action bot_send с полем bot, его chat и text (и replyTo); другие инструменты и вопросы пользователю не нужны.'
         : '';
-  const systemText = MINI_AGENT_SYSTEM + branchHint + autoHint + (hooks.call ? callVoiceHint(true) : '');
+  const systemText = MINI_AGENT_SYSTEM + branchHint + autoHint + (hooks.call ? callVoiceHint(true) : '') + memoryLayerBlock();
   const res = await runAgent({
     messages: history,
     model,
@@ -1263,6 +1264,7 @@ const AGENT_ROLE =
   'Ты агент-дизайнер в редакторе Project Tor: макеты и живые страницы, файлы проекта и консоль, интернет и интеграции пользователя.' +
   ' Инструкции по инструментам и правилам — в мануалах vMemory: не знаешь, как делать или каким инструментом воспользоваться, — зови vmemory action=search query=<тема> scope=manuals (консоль, dev, интернет, хостинг, telegram, диск, календарь, доски, worker…).' +
   ' Виртуальная память приложения — инструмент vmemory: search находит контекст, который уже был в Project Tor (переписка основного чата и мини-чата, знания, заметки, проекты, журнал шагов scope=steps); зови, когда пользователь ссылается на прошлый разговор или просит вспомнить; remember сохраняет факт или договорённость.' +
+  ' У тебя есть свой слой памяти — часть твоего системного промта в его конце (до ' + VM_LAYER_MAX_TOKENS + ' токенов инструкций себе): vmemory action=layer — прочитать, layer_set (text) — переписать, layer_add (text) — дописать, layer_clear — очистить. Сам веди его: записывай туда устойчивые правила работы, договорённости и предпочтения пользователя, и правь, когда они меняются.' +
   ' Каждый вызов инструмента помечай полем label (3–8 слов: что делаем) — метка, аргументы и краткий результат пишутся в журнал vMemory (scope=steps); прошлые действия ищи там же.' +
   ' Тяжёлые и объёмные шаги (консоль, экран, файлы, тесты, загрузка страниц) отдавай исполнителю worker: короткая задача и нужные инструменты — он вернёт краткий итог, а твой контекст не растёт.' +
   ' GitHub — через консоль (computer exec или dev exec): токен владельца уже в GH_TOKEN и GITHUB_TOKEN, git по https://github.com/… авторизуется сам. В песочнице-контейнере токенов нет.' +
@@ -1335,9 +1337,19 @@ const WORKER_RESULT_CHARS = 1800;
  * (сначала инструменты, потом система, потом переписка), и любая правка в начале
  * сбрасывает кэш для всей переписки.
  */
-function systemPromptFor(persona: Persona, doc: Document, toolNames: string[], prevReport = '', localHint = '', strict = false): string {
+/** Слой памяти агента: его собственные инструкции в конце (правой части) системного промта. */
+export function memoryLayerBlock(): string {
+  const text = vmLayerText();
+  if (!text) return '';
+  return (
+    '\n\nТвой слой памяти — инструкции, которые ты сам записал себе в системный промт (правь через vmemory action=layer_set / layer_add / layer_clear, лимит ' +
+    VM_LAYER_MAX_TOKENS + ' токенов):\n' + text
+  );
+}
+
+export function systemPromptFor(persona: Persona, doc: Document, toolNames: string[], prevReport = '', localHint = '', strict = false): string {
   const branchHint = toolNames.includes('branch') ? BRANCH_ROLE_HINT + (strict ? STRICT_BRANCH_HINT : '') : '';
-  return AGENT_ROLE + branchHint + ' ' + persona.brief + envFacts(doc, toolNames) + LIVE_PAGE_HINT + prevReport + localHint + callHint();
+  return AGENT_ROLE + branchHint + ' ' + persona.brief + envFacts(doc, toolNames) + LIVE_PAGE_HINT + prevReport + localHint + callHint() + memoryLayerBlock();
 }
 
 /** Инструмент batch: несколько вызовов инструментов за один шаг, ответы — разом. */

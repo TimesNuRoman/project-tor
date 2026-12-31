@@ -14,7 +14,7 @@
  * учёт заголовка, свежести и явных записей; в ответе — фрагмент, дата, источник и id,
  * полный текст берётся действием get.
  */
-import { projectBrief, writeNote, type Document, type ProjectRef, type ToolSchema } from '@panel/core';
+import { estimateTokens, projectBrief, writeNote, type Document, type ProjectRef, type ToolSchema } from '@panel/core';
 import { dbGet, dbKeys, STORE_CHATS } from './db';
 import { currentChatScope, useChats, type Chat, type ChatMessage } from './chat';
 import { useEditor } from '../state';
@@ -41,20 +41,18 @@ const SCOPE_LABEL: Record<VmScope, string> = {
 export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
   name: 'vmemory',
   description:
-    'Виртуальная память приложения: найди контекст, который уже был в Project Tor — прошлые переписки основного чата и мини-чата, ' +
-    'знания, заметки проектов, сами проекты и сохранённые факты. ' +
-    'action: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|tasks|manuals, limit, since) — поиск по словам с весом редких слов; queries: […] — несколько запросов батчем; ' +
+    'Свой слой памяти агента: action=layer — прочитать инструкции в конце системного промта (до 2000 токенов); ' +
+    'layer_set (text) — переписать слой целиком; layer_add (text) — дописать; layer_clear — очистить. ' +
+    'Память приложения: search (query, scope: all|chat|mini|memory|notes|projects|facts|steps|tasks|manuals, limit, since) — поиск по прошлым перепискам, знаниям, заметкам, проектам; queries: […] — батчем; ' +
     'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
-    'remember (text, title, tags, kind) — сохранить факт, договорённость или предпочтение в vMemory; ' +
-    'addline (id, line) — добавить отдельную строку в запись vMemory; remline (id, line | lineNo) — удалить строку из записи; ' +
-    'forget (id) — удалить свою запись целиком; stats — сколько чего в памяти. ' +
-    'scope=steps — журнал шагов: каждый вызов инструмента с меткой label (что делаем) и его результат сохраняются туда автоматически; ' +
-    'scope=manuals — инструкции по инструментам и правилам (ищи, если не знаешь, как делать или каким инструментом воспользоваться: query=консоль/dev/хостинг/…). ' +
-    'Зови, когда пользователь ссылается на прошлый разговор, просит вспомнить/найти что обсуждали или нужно решение из истории.',
+    'remember (text, title, tags, kind) — сохранить факт; addline (id, line) — добавить строку; remline (id, line | lineNo) — удалить строку; ' +
+    'forget (id) — удалить запись; stats — сколько чего в памяти. ' +
+    'scope=steps — журнал шагов с метками label; scope=manuals — инструкции по инструментам. ' +
+    'Зови, когда пользователь ссылается на прошлый разговор, просит вспомнить или нужно правило из истории.',
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'search | recent | get | remember | addline | remline | forget | stats' },
+      action: { type: 'string', description: 'search|remember|layer|layer_set|layer_add|layer_clear' },
       query: { type: 'string', description: 'Что найти: слова темы или вопроса' },
       queries: { type: 'array', items: { type: 'string' }, description: 'Несколько запросов сразу (search, до 6) — батчем' },
       scope: {
@@ -380,6 +378,119 @@ function saveFacts(list: VmFact[]): void {
   } catch {
     /* хранилище недоступно — запись останется только в памяти до перезагрузки */
   }
+}
+
+/* ---------------- слой памяти агента (инструкции в системном промте) ---------------- */
+
+const LS_LAYER = 'panel.vmemory.layer.v1';
+/** Сколько токенов максимум можно записать в слой памяти агента. */
+export const VM_LAYER_MAX_TOKENS = 2000;
+
+interface VmLayer {
+  text: string;
+  updatedAt: number;
+}
+
+function loadLayer(): VmLayer {
+  try {
+    const raw = JSON.parse(localStorage.getItem(LS_LAYER) || 'null') as unknown;
+    if (raw && typeof raw === 'object' && typeof (raw as VmLayer).text === 'string') {
+      return { text: (raw as VmLayer).text, updatedAt: Number((raw as VmLayer).updatedAt) || 0 };
+    }
+  } catch {
+    /* хранилище недоступно */
+  }
+  return { text: '', updatedAt: 0 };
+}
+
+function saveLayer(layer: VmLayer): void {
+  try {
+    localStorage.setItem(LS_LAYER, JSON.stringify(layer));
+  } catch {
+    /* хранилище недоступно — слой останется в памяти до перезагрузки */
+  }
+}
+
+/** Слой памяти агента: что и сколько занято. */
+export function vmLayer(): { text: string; tokens: number; maxTokens: number; updatedAt: number } {
+  const layer = loadLayer();
+  return {
+    text: layer.text,
+    tokens: estimateTokens(layer.text),
+    maxTokens: VM_LAYER_MAX_TOKENS,
+    updatedAt: layer.updatedAt
+  };
+}
+
+/** Текст слоя памяти для системного промта (пусто — слоя нет). */
+export function vmLayerText(): string {
+  return loadLayer().text.trim();
+}
+
+/** Ответ инструмента: показать слой памяти и лимит. */
+export function vmLayerStatus(): string {
+  const lay = vmLayer();
+  if (!lay.text.trim()) {
+    return (
+      'Слой памяти пуст (0 из ' + VM_LAYER_MAX_TOKENS + ' токенов). Записать: vmemory action=layer_set text=… (переписать целиком), ' +
+      'layer_add text=… (дописать), layer_clear — очистить. Слой всегда идёт в конце твоего системного промта.'
+    );
+  }
+  return (
+    'Слой памяти (' + lay.tokens + ' из ' + VM_LAYER_MAX_TOKENS + ' токенов' +
+    (lay.updatedAt ? ', обновлён ' + fmtDate(lay.updatedAt) : '') + '):\n' +
+    '«' + lay.text.trim() + '»\n' +
+    'Изменить: layer_set (переписать целиком), layer_add (дописать), layer_clear (очистить).'
+  );
+}
+
+/** Записать слой памяти целиком (с проверкой лимита токенов). */
+export function vmLayerSet(input: Record<string, unknown>): string {
+  const raw = str(input.text ?? input.layer ?? input.content ?? input.value);
+  const text = raw.trim();
+  const tokens = estimateTokens(text);
+  if (tokens > VM_LAYER_MAX_TOKENS) {
+    return (
+      'Слой памяти не записан: ' + tokens + ' токенов при лимите ' + VM_LAYER_MAX_TOKENS + '. ' +
+      'Сократи текст и повтори layer_set. Текущий слой: ' + vmLayer().tokens + ' токенов.'
+    );
+  }
+  saveLayer({ text, updatedAt: Date.now() });
+  if (!text) return 'Слой памяти очищен (0 токенов).';
+  return (
+    'Слой памяти сохранён: ' + tokens + ' из ' + VM_LAYER_MAX_TOKENS + ' токенов. ' +
+    'Он встанет в конец системного промта со следующего запроса.'
+  );
+}
+
+/** Дописать текст к слою памяти (с проверкой лимита). */
+export function vmLayerAdd(input: Record<string, unknown>): string {
+  const add = str(input.text ?? input.line ?? input.layer ?? input.content).trim();
+  if (!add) return 'Напиши text — что дописать в слой памяти.';
+  const cur = loadLayer();
+  const base = cur.text.trim();
+  const next = (base ? base + '\n' : '') + add;
+  const tokens = estimateTokens(next);
+  if (tokens > VM_LAYER_MAX_TOKENS) {
+    return (
+      'Слой памяти не дописан: получилось ' + tokens + ' токенов при лимите ' + VM_LAYER_MAX_TOKENS + '. ' +
+      'Сократи добавляемый текст или используй layer_set. Текущий слой: ' + estimateTokens(base) + ' токенов.'
+    );
+  }
+  saveLayer({ text: next, updatedAt: Date.now() });
+  return (
+    'Добавил в слой памяти: ' + tokens + ' из ' + VM_LAYER_MAX_TOKENS + ' токенов. ' +
+    'Слой встанет в конец системного промта со следующего запроса.'
+  );
+}
+
+/** Очистить слой памяти. */
+export function vmLayerClear(): string {
+  const before = vmLayer();
+  saveLayer({ text: '', updatedAt: Date.now() });
+  return before.text.trim()
+    ? 'Слой памяти очищен (было ' + before.tokens + ' токенов).'
+    : 'Слой памяти и так пуст.';
 }
 
 function factDocs(onlyTask = false): VmDoc[] {
@@ -850,7 +961,21 @@ async function collectProjectContext(): Promise<{ notes: VmDoc[]; projects: VmDo
 async function collectDocs(scope?: VmScope): Promise<VmDoc[]> {
   const want = (s: VmScope) => !scope || scope === s;
   const out: VmDoc[] = [];
-  if (want('facts')) out.push(...factDocs());
+  if (want('facts')) {
+    const lay = vmLayer();
+    if (lay.text.trim()) {
+      out.push({
+        id: 'layer:self',
+        scope: 'facts',
+        title: 'Слой памяти агента (инструкции в системном промте)',
+        text: lay.text,
+        at: lay.updatedAt,
+        where: 'vMemory · слой памяти',
+        tags: ['слой памяти', 'инструкции', 'системный промт']
+      });
+    }
+    out.push(...factDocs());
+  }
   if (want('steps')) out.push(...stepDocs());
   if (want('tasks')) out.push(...(await taskDocs()));
   if (want('manuals')) out.push(...manualDocs());
@@ -1454,12 +1579,16 @@ async function memoryStats(): Promise<string> {
   const counts: Record<string, number> = {};
   for (const d of docs) counts[d.scope] = (counts[d.scope] || 0) + 1;
   const lines = SCOPES.map((s) => '- ' + SCOPE_LABEL[s] + ' (' + s + '): ' + (counts[s] || 0));
+  const lay = vmLayer();
   return (
     'Виртуальная память приложения:\n' +
     lines.join('\n') +
-    '\nОбласти для search/recent: all, ' + SCOPES.join(', ') +
+    '\nСлой памяти агента: ' + lay.tokens + ' из ' + VM_LAYER_MAX_TOKENS + ' токенов' +
+    (lay.text.trim() ? ' (заполнен)' : ' (пуст)') + '.\n' +
+    'Области для search/recent: all, ' + SCOPES.join(', ') +
     '. Свои записи: action=remember (text, title, tags, kind); добавить строку: action=addline (id, line); ' +
-    'удалить строку: action=remline (id, line | lineNo); удалить запись целиком: action=forget id.'
+    'удалить строку: action=remline (id, line | lineNo); удалить запись целиком: action=forget id. ' +
+    'Свой слой памяти: action=layer | layer_set | layer_add | layer_clear.'
   );
 }
 
@@ -1475,7 +1604,18 @@ export async function runVmAction(action: string, input: Record<string, unknown>
     if (act === 'remline' || act === 'delline' || act === 'deleteline' || act === 'removeline') return await removeRecordLine(input);
     if (act === 'forget' || act === 'delete' || act === 'remove') return await forgetRecord(input);
     if (act === 'stats' || act === 'status') return await memoryStats();
-    return 'Неизвестное действие vmemory: ' + act + ' (можно: search | recent | get | remember | addline | remline | forget | stats).';
+    if (act === 'layer' || act === 'self' || act === 'layer_get' || act === 'layer_read' || act === 'prompt')
+      return vmLayerStatus();
+    if (act === 'layer_set' || act === 'setlayer' || act === 'layer_write' || act === 'writelayer' || act === 'memory_set')
+      return vmLayerSet(input);
+    if (act === 'layer_add' || act === 'addlayer' || act === 'layer_append' || act === 'appendlayer' || act === 'memory_add')
+      return vmLayerAdd(input);
+    if (act === 'layer_clear' || act === 'clearlayer' || act === 'layer_reset' || act === 'memory_clear')
+      return vmLayerClear();
+    return (
+      'Неизвестное действие vmemory: ' + act +
+      ' (можно: search | recent | get | remember | addline | remline | forget | stats | layer | layer_set | layer_add | layer_clear).'
+    );
   } catch (e) {
     return 'Виртуальная память не ответила: ' + String((e as Error)?.message || e);
   }
