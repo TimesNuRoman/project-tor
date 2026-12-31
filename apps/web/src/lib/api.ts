@@ -7,6 +7,7 @@ import {
   providerBaseUrl,
   providerDef,
   providerOfModel,
+  readCfAccount,
   readCustomProvider,
   setCachedProviderKey,
   isProviderId,
@@ -54,6 +55,22 @@ export function setLocalKey(key: string): void {
 
 export function getToken(): string {
   return localStorage.getItem(KEY_TOKEN) ?? '';
+}
+
+/** Cloudflare Workers AI через прокси личного сервера (у Cloudflare API нет CORS-заголовков). */
+function cfProxy(key: string): { url: string; headers: Record<string, string> } | null {
+  try {
+    const base = String(localStorage.getItem(KEY_URL) ?? '').trim().replace(/\/+$/, '');
+    const token = String(localStorage.getItem(KEY_TOKEN) ?? '').trim();
+    if (!base || !token) return null;
+    const headers: Record<string, string> = { 'content-type': 'application/json', authorization: 'Bearer ' + token };
+    if (key) headers['x-cf-token'] = key;
+    const acc = readCfAccount();
+    if (acc) headers['x-cf-account'] = acc;
+    return { url: base + '/api/cf/chat', headers };
+  } catch {
+    return null;
+  }
 }
 
 export function setToken(token: string): void {
@@ -451,29 +468,36 @@ export const api = {
     const paid: ProviderId = provider;
     const t0 = Date.now();
     const def = providerDef(paid);
-    const base = providerBaseUrl(paid, readCustomProvider());
-    if (!base) {
+    const proxy = paid === 'cloudflare' ? cfProxy(key) : null;
+    const base = proxy ? '' : providerBaseUrl(paid, readCustomProvider());
+    if (!proxy && !base) {
       throw new Error(
         paid === 'cloudflare' ? 'Укажи Account ID Cloudflare в настройках' : 'Укажи Base URL своего API в настройках'
       );
     }
-    const url = base + '/chat/completions';
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (key) headers.authorization = 'Bearer ' + key;
+    const url = proxy ? proxy.url : base + '/chat/completions';
+    const headers: Record<string, string> = proxy ? { ...proxy.headers } : { 'content-type': 'application/json' };
+    if (!proxy && key) headers.authorization = 'Bearer ' + key;
     if (provider === 'openrouter') {
       headers['HTTP-Referer'] = typeof location !== 'undefined' ? location.origin : 'https://panel-editor.space.mcode.io';
       headers['X-Title'] = 'Project Tor';
     }
     const tokenParam = def.tokenParam ?? 'max_tokens';
     const bodyObj: Record<string, unknown> = { model, messages, tools, stream: true };
-    bodyObj[tokenParam] = 32000;
+    bodyObj[tokenParam] = paid === 'cloudflare' ? 4096 : 32000;
     let res: Response;
     try {
       res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(bodyObj), signal: opts?.signal });
     } catch (err) {
       if (opts?.signal?.aborted) throw err;
       throw new Error(
-        def.title + ' недоступен (' + ((err as Error)?.message ?? 'сетевая ошибка') + '). Проверь ключ в настройках или выбери другую модель.'
+        def.title +
+          ' недоступен (' +
+          ((err as Error)?.message ?? 'сетевая ошибка') +
+          ').' +
+          (paid === 'cloudflare'
+            ? ' Для Cloudflare нужен запущенный сервер Project Tor (приложение на ПК) — запросы идут через него.'
+            : ' Проверь ключ в настройках или выбери другую модель.')
       );
     }
     if (!res.ok) {
@@ -643,21 +667,22 @@ export const api = {
     const paid: ProviderId = provider;
     const t0 = Date.now();
     const def = providerDef(paid);
-    const base = providerBaseUrl(paid, readCustomProvider());
-    if (!base) {
+    const proxy = paid === 'cloudflare' ? cfProxy(key) : null;
+    const base = proxy ? '' : providerBaseUrl(paid, readCustomProvider());
+    if (!proxy && !base) {
       throw new Error(
         paid === 'cloudflare' ? 'Укажи Account ID Cloudflare в настройках' : 'Укажи Base URL своего API в настройках'
       );
     }
-    const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (key) headers.authorization = 'Bearer ' + key;
+    const headers: Record<string, string> = proxy ? { ...proxy.headers } : { 'content-type': 'application/json' };
+    if (!proxy && key) headers.authorization = 'Bearer ' + key;
     if (provider === 'openrouter') {
       headers['HTTP-Referer'] = typeof location !== 'undefined' ? location.origin : 'https://panel-editor.space.mcode.io';
       headers['X-Title'] = 'Project Tor';
     }
     let res: Response;
     try {
-      res = await fetch(base + '/chat/completions', {
+      res = await fetch(proxy ? proxy.url : base + '/chat/completions', {
         method: 'POST',
         headers,
         body: JSON.stringify({ model, messages, stream: true }),
@@ -665,7 +690,15 @@ export const api = {
       });
     } catch (err) {
       if (opts?.signal?.aborted) throw err;
-      throw new Error(def.title + ' недоступен (' + ((err as Error)?.message ?? 'сетевая ошибка') + '). Проверь ключ в настройках.');
+      throw new Error(
+        def.title +
+          ' недоступен (' +
+          ((err as Error)?.message ?? 'сетевая ошибка') +
+          ').' +
+          (paid === 'cloudflare'
+            ? ' Для Cloudflare нужен запущенный сервер Project Tor (приложение на ПК) — запросы идут через него.'
+            : ' Проверь ключ в настройках.')
+      );
     }
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');

@@ -58,8 +58,10 @@ import {
   providerDef,
   providerOfModel,
   providerTitle,
+  fetchCloudflareUsage,
   verifyProviderKey,
   writeCfAccount,
+  type CfUsage,
   type ProviderId
 } from '../lib/providers';
 import {
@@ -234,6 +236,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [customName, setCustomName] = useState(cloud.customProvider.name || '');
   const [customBase, setCustomBase] = useState(cloud.customProvider.baseUrl || '');
   const [cfAccount, setCfAccountInput] = useState(cloud.cfAccount || '');
+  const [cfUsage, setCfUsage] = useState<{ loading?: boolean; data?: CfUsage; error?: string } | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [dataTick, setDataTick] = useState(0);
   const [note, setNote] = useState('');
@@ -500,6 +503,25 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     cloud.providerKeys[activeProvider] ?? (activeProvider === 'minimax' ? cloud.localKey : '') ?? ''
   );
   const hasKey = activeProvider === 'custom' ? Boolean(customBase.trim()) : Boolean(activeKey);
+  const fmtNeurons = (n: number) => String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+
+  const loadCfUsage = async () => {
+    const key = keyValue.trim() || activeKey;
+    if (!key) return;
+    setCfUsage((u) => ({ ...(u || {}), loading: true, error: undefined }));
+    try {
+      const data = await fetchCloudflareUsage(key, cfAccount.trim() || cloud.cfAccount || undefined);
+      setCfUsage({ data });
+    } catch (err) {
+      setCfUsage({ error: (err as Error)?.message ?? 'Не удалось получить расход' });
+    }
+  };
+
+  useEffect(() => {
+    setCfUsage(null);
+    if (activeProvider === 'cloudflare' && hasKey) void loadCfUsage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeProvider]);
   const keysCount = PROVIDER_IDS.filter((id) => Boolean(cloud.providerKeys[id])).length;
   const cloudOn = cloud.serverEnabled && !!cloud.token;
   const build = (window as unknown as { __PANEL_BUILD?: string }).__PANEL_BUILD ?? '—';
@@ -1066,6 +1088,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       try {
         const list = await cloud.loadProviderModels(activeProvider, true);
         if (activeProvider !== 'minimax') setKeyCheck({ ok: true, text: 'Модели обновлены: ' + list.length });
+        if (activeProvider === 'cloudflare') void loadCfUsage();
       } catch (err) {
         setKeyCheck({ ok: false, text: 'Ключ сохранён, но список моделей не загрузился: ' + ((err as Error)?.message ?? 'ошибка') });
       }
@@ -1990,6 +2013,74 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                   : 'Сервер не подключён — ключ хранится только в этом браузере.'}
               </p>
             </section>
+
+            {activeProvider === 'cloudflare' && hasKey ? (
+              <section className="st-card" data-cf-usage="1">
+                <div className="st-row-between">
+                  <span className="st-label">Бесплатный лимит Cloudflare сегодня</span>
+                  <button
+                    className="st-btn ghost"
+                    type="button"
+                    data-cf-usage="refresh"
+                    disabled={!!cfUsage?.loading}
+                    onClick={() => void loadCfUsage()}
+                  >
+                    <Icon name="replace" size={16} />
+                    {cfUsage?.loading ? 'Обновляем…' : 'Обновить'}
+                  </button>
+                </div>
+                {cfUsage?.data ? (
+                  (() => {
+                    const u = cfUsage.data;
+                    const pct = Math.min(100, Math.round((u.used / Math.max(1, u.limit)) * 100));
+                    const leftMs = Math.max(0, u.resetAt - Date.now());
+                    const hours = Math.floor(leftMs / 3600000);
+                    const mins = Math.floor((leftMs % 3600000) / 60000);
+                    const color = u.used >= u.limit ? 'var(--danger)' : pct >= 80 ? '#f0a020' : 'var(--accent)';
+                    return (
+                      <>
+                        <div
+                          aria-hidden="true"
+                          style={{ height: 10, borderRadius: 999, background: 'var(--line)', overflow: 'hidden', margin: '4px 0 10px' }}
+                        >
+                          <div style={{ width: pct + '%', height: '100%', borderRadius: 999, background: color }} />
+                        </div>
+                        <div className="st-row-between" style={{ padding: '0 0 6px' }}>
+                          <span className="st-note" data-cf-used="1" style={{ margin: 0 }}>
+                            Съедено <b>{fmtNeurons(u.used)}</b> из {fmtNeurons(u.limit)} neurons ({pct}%) · запросов: {fmtNeurons(u.requests)}
+                          </span>
+                          <span className={'st-badge' + (u.used >= u.limit ? '' : ' is-on')} data-cf-left="1">
+                            {u.used >= u.limit ? 'лимит исчерпан' : 'осталось ' + fmtNeurons(u.remaining)}
+                          </span>
+                        </div>
+                        <p className="st-note">
+                          {u.used >= u.limit
+                            ? 'Бесплатный лимит на сегодня закончился — Cloudflare будет отвечать ошибкой до сброса. '
+                            : 'Бесплатный лимит Workers AI — 10 000 neurons в сутки. '}
+                          Сброс через {hours} ч {mins} м (00:00 UTC). Токены: вход {fmtNeurons(u.inputTokens)} · выход {fmtNeurons(u.outputTokens)}.
+                        </p>
+                        {u.models.length ? (
+                          <p className="st-note" data-cf-models="1">
+                            Больше всего съели:{' '}
+                            {u.models
+                              .map((mm) => mm.modelId.replace(/^@(cf|hf)\//, '') + ' — ' + fmtNeurons(mm.neurons) + ' neurons')
+                              .join(' · ')}
+                          </p>
+                        ) : null}
+                      </>
+                    );
+                  })()
+                ) : cfUsage?.error ? (
+                  <div className="st-note st-note-err" data-cf-used="err">
+                    {cfUsage.error}
+                    <br />
+                    Добавь токену право «Account Analytics: Read» в панели Cloudflare — и расход появится здесь.
+                  </div>
+                ) : (
+                  <p className="st-note">{cfUsage?.loading ? 'Считаем расход…' : 'Нажми «Обновить», чтобы увидеть, сколько бесплатных neurons съедено сегодня.'}</p>
+                )}
+              </section>
+            ) : null}
 
             <div className="st-row-between" style={{ padding: '0 16px' }}>
               <h2 className="st-h" style={{ margin: 0 }}>Модели {activeDef.title}</h2>

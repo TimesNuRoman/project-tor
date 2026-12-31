@@ -497,12 +497,47 @@ function modelListFromJson(json: unknown, provider: ProviderId, fallback: Provid
 
 /* ---- Cloudflare Workers AI: каталог моделей и Account ID ---- */
 
-async function cfFetch(path: string, token: string): Promise<any> {
+function cfServerCfg(): { url: string; token: string } | null {
+  const url = String(lsGet('panel.serverUrl') ?? '').trim().replace(/\/+$/, '');
+  const token = String(lsGet('panel.token') ?? '').trim();
+  return url && token ? { url, token } : null;
+}
+
+async function cfFetch(path: string, token: string, init?: { method?: string; body?: unknown }): Promise<any> {
+  const method = init?.method ?? 'GET';
+  const isGraphql = path === '/graphql';
+  const headers: Record<string, string> = { accept: 'application/json' };
+  let url = 'https://api.cloudflare.com/client/v4' + path;
+  let bodyText: string | undefined;
+  if (init?.body !== undefined) {
+    headers['content-type'] = 'application/json';
+    bodyText = JSON.stringify(init.body);
+  }
+  const srv = cfServerCfg();
+  if (srv) {
+    // Через сервер Project Tor: у Cloudflare API нет CORS-заголовков, а токен и Account ID хранятся на сервере.
+    const acc = readCfAccount();
+    let viaServer = true;
+    if (path === '/accounts') url = srv.url + '/api/cf/accounts';
+    else if (isGraphql) url = srv.url + '/api/cf/graphql';
+    else {
+      const m = path.match(/^\/accounts\/[^/]+\/ai\/models\/search(\?.*)?$/);
+      if (m) url = srv.url + '/api/cf/models' + (m[1] ?? '');
+      else viaServer = false;
+    }
+    if (viaServer) {
+      headers.authorization = 'Bearer ' + srv.token;
+      if (token) headers['x-cf-token'] = token;
+      if (acc) headers['x-cf-account'] = acc;
+    } else {
+      headers.authorization = 'Bearer ' + token;
+    }
+  } else {
+    headers.authorization = 'Bearer ' + token;
+  }
   let res: Response;
   try {
-    res = await fetch('https://api.cloudflare.com/client/v4' + path, {
-      headers: { authorization: 'Bearer ' + token, accept: 'application/json' }
-    });
+    res = await fetch(url, { method, headers, ...(bodyText !== undefined ? { body: bodyText } : {}) });
   } catch (err) {
     throw new Error('Не удалось связаться с Cloudflare (' + ((err as Error)?.message ?? 'сеть') + ')');
   }
@@ -512,7 +547,7 @@ async function cfFetch(path: string, token: string): Promise<any> {
   } catch {
     json = null;
   }
-  if (!res.ok || json?.success === false) {
+  if (!res.ok || (!isGraphql && json?.success === false)) {
     const detail = Array.isArray(json?.errors)
       ? json.errors
           .map((e: { message?: string }) => String(e?.message ?? ''))
@@ -527,6 +562,89 @@ async function cfFetch(path: string, token: string): Promise<any> {
     throw new Error('Cloudflare ответил кодом ' + res.status + (detail ? ': ' + detail : ''));
   }
   return json;
+}
+
+export interface CfUsage {
+  used: number;
+  limit: number;
+  remaining: number;
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  resetAt: number;
+  models: { modelId: string; neurons: number; requests: number }[];
+}
+
+/** Бесплатный лимит Workers AI: 10 000 neurons в сутки (сброс в 00:00 UTC). */
+export const CF_FREE_NEURONS_PER_DAY = 10000;
+
+/** Сколько neurons Cloudflare съедено сегодня — из GraphQL-аналитики аккаунта. */
+export async function fetchCloudflareUsage(token: string, accountOverride?: string): Promise<CfUsage> {
+  if (!token) throw new Error('Сначала введи API-токен Cloudflare');
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const account = /^[a-f0-9]{32}$/i.test(String(accountOverride ?? '').trim())
+    ? String(accountOverride).trim()
+    : await ensureCloudflareAccount(token);
+  const query =
+    'query CfUsage($account: String!, $since: Date!) { viewer { accounts(filter: {accountTag: $account}) { ' +
+    'aiInferenceAdaptiveGroups(limit: 100, filter: {date_geq: $since}, orderBy: [sum_totalNeurons_DESC]) { count ' +
+    'sum { totalNeurons totalInputTokens totalOutputTokens } dimensions { modelId date requestSource } } } } }';
+  let json: any = null;
+  try {
+    json = await cfFetch('/graphql', token, { method: 'POST', body: { query, variables: { account, since: today } } });
+  } catch (err) {
+    const msg = String((err as Error)?.message ?? err);
+    if (/permission|authorized|forbidden|analytics/i.test(msg)) {
+      throw new Error('Для учёта лимита токену Cloudflare нужно право «Account Analytics: Read» (' + msg.slice(0, 140) + ')');
+    }
+    throw err instanceof Error ? err : new Error(msg);
+  }
+  const gqlErr = Array.isArray(json?.errors)
+    ? json.errors
+        .map((e: { message?: string }) => String(e?.message ?? ''))
+        .filter(Boolean)
+        .join('; ')
+    : '';
+  if (gqlErr) {
+    if (/permission|authorized|forbidden|analytics/i.test(gqlErr)) {
+      throw new Error('Для учёта лимита токену Cloudflare нужно право «Account Analytics: Read» (' + gqlErr.slice(0, 140) + ')');
+    }
+    throw new Error('Cloudflare: ' + gqlErr.slice(0, 160));
+  }
+  const accs: any[] = json?.data?.viewer?.accounts ?? [];
+  const rows: any[] = Array.isArray(accs?.[0]?.aiInferenceAdaptiveGroups) ? accs[0].aiInferenceAdaptiveGroups : [];
+  let used = 0;
+  let requests = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  const byModel = new Map<string, { modelId: string; neurons: number; requests: number }>();
+  for (const row of rows) {
+    const d = String(row?.dimensions?.date ?? '');
+    if (d && d !== today) continue;
+    const n = Number(row?.sum?.totalNeurons) || 0;
+    const c = Number(row?.count) || 0;
+    used += n;
+    requests += c;
+    inputTokens += Number(row?.sum?.totalInputTokens) || 0;
+    outputTokens += Number(row?.sum?.totalOutputTokens) || 0;
+    const mid = String(row?.dimensions?.modelId ?? 'unknown');
+    const cur = byModel.get(mid) ?? { modelId: mid, neurons: 0, requests: 0 };
+    cur.neurons += n;
+    cur.requests += c;
+    byModel.set(mid, cur);
+  }
+  const resetAt = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 0, 0, 0);
+  return {
+    used,
+    limit: CF_FREE_NEURONS_PER_DAY,
+    remaining: Math.max(0, CF_FREE_NEURONS_PER_DAY - used),
+    requests,
+    inputTokens,
+    outputTokens,
+    resetAt,
+    models: Array.from(byModel.values()).sort((a, b) => b.neurons - a.neurons).slice(0, 5)
+  };
 }
 
 /** Account ID Cloudflare: берём сохранённый или определяем по токену (GET /accounts). */

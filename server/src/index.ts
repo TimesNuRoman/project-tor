@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { openDb } from './db.js';
 import { registerForum } from './forum.js';
 import { registerWorkspace, stopAllWorkspaceProcs } from './workspace.js';
@@ -1077,6 +1078,113 @@ app.post('/api/settings/ai-cloudflare', { preHandler: requireAuth }, async (req:
     return reply.code(400).send({ error: (err as Error)?.message ?? 'не удалось сохранить Account ID' });
   }
 });
+
+/** Cloudflare Workers AI: ключ и Account ID берём из хранилища (или из заголовков запроса). */
+function cfCreds(req: any): { token: string; accountId: string } {
+  const k = getAiKeys();
+  const token = String(req.headers?.['x-cf-token'] ?? '').trim() || String(k.keys.cloudflare ?? '');
+  const rawAcc = String(req.headers?.['x-cf-account'] ?? '').trim() || String(k.cloudflare?.accountId ?? '');
+  const accountId = /^[a-f0-9]{32}$/i.test(rawAcc) ? rawAcc : '';
+  return { token, accountId };
+}
+
+/**
+ * Прокси Cloudflare Workers AI: у api.cloudflare.com нет CORS-заголовков, поэтому
+ * браузер не может обращаться к нему напрямую — запросы идут через личный сервер.
+ */
+app.get('/api/cf/accounts', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  const { token } = cfCreds(req);
+  if (!token) {
+    return reply.code(400).send({ success: false, errors: [{ message: 'Сначала сохрани API-токен Cloudflare в настройках' }] });
+  }
+  try {
+    const res = await fetch('https://api.cloudflare.com/client/v4/accounts', {
+      headers: { authorization: 'Bearer ' + token, accept: 'application/json' }
+    });
+    const text = await res.text();
+    return reply.code(res.status).header('content-type', 'application/json').send(text);
+  } catch (err) {
+    return reply.code(502).send({ success: false, errors: [{ message: 'Cloudflare недоступен: ' + String((err as Error)?.message || err) }] });
+  }
+});
+
+app.get('/api/cf/models', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  const { token, accountId } = cfCreds(req);
+  if (!token) {
+    return reply.code(400).send({ success: false, errors: [{ message: 'Сначала сохрани API-токен Cloudflare в настройках' }] });
+  }
+  if (!accountId) {
+    return reply.code(400).send({ success: false, errors: [{ message: 'Не указан Account ID Cloudflare' }] });
+  }
+  const qs = new URLSearchParams();
+  for (const key of ['task', 'search', 'page', 'per_page']) {
+    const v = req.query?.[key];
+    if (v !== undefined && String(v) !== '') qs.set(key, String(v));
+  }
+  const url =
+    'https://api.cloudflare.com/client/v4/accounts/' +
+    encodeURIComponent(accountId) +
+    '/ai/models/search' +
+    (qs.toString() ? '?' + qs.toString() : '');
+  try {
+    const res = await fetch(url, { headers: { authorization: 'Bearer ' + token, accept: 'application/json' } });
+    const text = await res.text();
+    return reply.code(res.status).header('content-type', 'application/json').send(text);
+  } catch (err) {
+    return reply.code(502).send({ success: false, errors: [{ message: 'Cloudflare недоступен: ' + String((err as Error)?.message || err) }] });
+  }
+});
+
+app.post('/api/cf/graphql', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  const { token } = cfCreds(req);
+  if (!token) {
+    return reply.code(400).send({ errors: [{ message: 'Сначала сохрани API-токен Cloudflare в настройках' }] });
+  }
+  try {
+    const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify(req.body ?? {})
+    });
+    const text = await res.text();
+    return reply.code(res.status).header('content-type', 'application/json').send(text);
+  } catch (err) {
+    return reply.code(502).send({ errors: [{ message: 'Cloudflare недоступен: ' + String((err as Error)?.message || err) }] });
+  }
+});
+
+app.post('/api/cf/chat', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  const { token, accountId } = cfCreds(req);
+  if (!token) return reply.code(400).send({ error: 'Сначала сохрани API-токен Cloudflare в настройках' });
+  if (!accountId) return reply.code(400).send({ error: 'Не указан Account ID Cloudflare' });
+  let up: Response;
+  try {
+    up = await fetch(
+      'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(accountId) + '/ai/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + token,
+          'content-type': 'application/json',
+          accept: 'text/event-stream, application/json'
+        },
+        body: JSON.stringify(req.body ?? {})
+      }
+    );
+  } catch (err) {
+    return reply.code(502).send({ error: 'Cloudflare недоступен: ' + String((err as Error)?.message || err) });
+  }
+  reply.code(up.status);
+  const ct = up.headers.get('content-type');
+  if (ct) reply.header('content-type', ct);
+  reply.header('cache-control', 'no-cache');
+  if (!up.body) {
+    const t = await up.text().catch(() => '');
+    return reply.send(t);
+  }
+  return reply.send(Readable.fromWeb(up.body as unknown as import('node:stream/web').ReadableStream));
+});
+
 
 /** Ключ MiniMax можно задать прямо из интерфейса: применяем сразу и пишем в .env */
 app.post('/api/settings/key', { preHandler: requireAuth }, async (req: any, reply: any) => {
