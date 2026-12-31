@@ -11,6 +11,7 @@ import { VoiceCall, useVoiceCall } from './VoiceCall';
 import { VoiceSheet } from './VoiceHex';
 import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
 import { registerMiniBridge } from '../lib/miniBridge';
+import { isDesktopShell } from '../lib/desktopWin';
 import type { BranchEvent } from '../lib/fork';
 import { peekTurnUsage, resetTurnUsage, startTurnUsage, takeTurnUsage, type TurnUsage } from '../lib/aiUsage';
 
@@ -135,6 +136,26 @@ function pluralRequests(n: number): string {
 }
 
 const STORE = 'panel.miniChat.v1';
+
+/** Закрыть мини-чат: в приложении — спрятать окно, в браузере — закрыть вкладку
+ *  (или, если вкладку открыли не скриптом, вернуться в приложение в этой же вкладке). */
+function dismissMiniChat(): void {
+  if (isDesktopShell()) {
+    void hideMiniChat();
+    return;
+  }
+  try {
+    window.close();
+  } catch {
+    /* вкладку нельзя закрыть скриптом */
+  }
+  // Если вкладка осталась открытой (её открыли вручную), возвращаемся в приложение.
+  window.setTimeout(() => {
+    if (!location.hash.startsWith('#/mini')) return;
+    location.hash = '#/app/projects';
+    location.reload();
+  }, 120);
+}
 const MAX_KEEP = 40;
 const TIPS = ['Открой калькулятор', 'Найди в интернете, что нового в веб-дизайне', 'Какая погода в Минске?', 'Объясни ошибку в коде'];
 
@@ -391,13 +412,18 @@ export default function MiniChat() {
         return;
       }
       if (busyRef.current) abortRef.current?.abort();
-      void hideMiniChat();
+      dismissMiniChat();
     };
     window.addEventListener('keydown', onKey);
     return () => {
       off();
       window.removeEventListener('keydown', onKey);
     };
+  }, []);
+
+  // Вкладка мини-чата в браузере подписывается именем Давида, а не «редактором».
+  useEffect(() => {
+    document.title = 'Давид — Project Tor';
   }, []);
 
   const applyMsgs = (next: MiniMsg[]) => {
@@ -835,7 +861,7 @@ export default function MiniChat() {
           className="mc-icon mc-close"
           title="Скрыть (Esc)"
           aria-label="Скрыть мини-чат"
-          onClick={() => void hideMiniChat()}
+          onClick={() => dismissMiniChat()}
         >
           <Icon name="close" size={16} />
         </button>
@@ -856,7 +882,11 @@ export default function MiniChat() {
               <Mark />
             </div>
             <p className="mc-empty-title">Чем помочь?</p>
-            <p className="mc-empty-sub">Спроси что угодно — окно откроется поверх любых программ по горячей клавише.</p>
+            <p className="mc-empty-sub">
+              {isDesktopShell()
+                ? 'Спроси что угодно — окно откроется поверх любых программ по горячей клавише.'
+                : 'Спроси что угодно — Давид откроет проект, поправит макет или ответит на вопрос.'}
+            </p>
             <div className="mc-tips">
               {TIPS.map((t) => (
                 <button

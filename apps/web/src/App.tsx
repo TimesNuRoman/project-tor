@@ -53,6 +53,8 @@ import {
 } from '@panel/core';
 import { cloneForPaste, copyNodes, readNodes } from './lib/clipboard';
 import Icon from './components/Icon';
+import { isDesktopShell } from './lib/desktopWin';
+import { openMiniChat } from './lib/desktopApp';
 
 const TOOL_KEYS: Record<string, Tool> = {
   v: 'select',
@@ -686,11 +688,20 @@ export default function App() {
         <ProjectsScreen
           onOpenEditor={() => go('editor')}
           onStartWork={() => {
-            // На телефоне (браузере) — тот же чат, но на весь экран; на ПК — компактный мини-чат.
-            const narrow = typeof window !== 'undefined' && window.innerWidth <= 760;
-            setAgentOpen(true);
-            setAgentMode(narrow ? 'full' : 'compact');
-            go('editor');
+            // Давид — это мини-чат, а не редактор с макетом: в приложении открываем
+            // его отдельное окно, в браузере — вкладку #/mini. Основное окно остаётся
+            // на месте, и мини-чат управляет им и всеми проектами через appBridge.
+            if (isDesktopShell()) {
+              void openMiniChat();
+              return;
+            }
+            const url = location.pathname + location.search + '#/mini';
+            const win = window.open(url, '_blank');
+            if (!win) {
+              // Всплывающее окно заблокировано — открываем мини-чат в этой же вкладке.
+              location.hash = '#/mini';
+              location.reload();
+            }
           }}
           onOpenSettings={() => go('settings')}
           onOpenLibrary={() => go('library')}
