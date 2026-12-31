@@ -7,6 +7,7 @@
     "server": "node scripts/build-server.mjs",
     "sidecar": "node scripts/stage-sidecar.mjs",
     "icons": "node scripts/make-icons.mjs",
+    "tauri": "tauri",
     "dev": "npm run server && npm run sidecar && tauri dev",
     "build": "npm run server && npm run sidecar && tauri build",
     "build:win": "npm run server -- --ort win32-x64 && npm run sidecar -- --target x86_64-pc-windows-msvc && tauri build --target x86_64-pc-windows-msvc --bundles nsis --runner cargo-xwin"
