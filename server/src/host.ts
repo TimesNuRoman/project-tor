@@ -9,6 +9,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { hashPassword, signToken, verifyToken } from './auth.js';
+import { mapServerPort, unmapServerPort } from './upnp.js';
 
 export const HOST_EMAIL = 'host@panel.local';
 const ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -20,6 +21,11 @@ const TOKEN_TTL = 365 * 24 * 60 * 60 * 1000;
 let hostId: string | null = null;
 let remoteAccess = false;
 let pair: { code: string; expiresAt: number } | null = null;
+/** Прямой интернет-доступ к серверу на ПК: состояние проброса порта через UPnP. */
+let internet: { state: 'off' | 'checking' | 'on' | 'error'; url?: string; externalIp?: string; mapped?: boolean; error?: string } = {
+  state: 'off'
+};
+let internetGen = 0;
 const fails = new Map<string, { n: number; since: number }>();
 
 export function isHostMode(): boolean {
@@ -58,6 +64,41 @@ export function isHostUser(id: string | null | undefined): boolean {
 
 export function isRemoteAccessOn(): boolean {
   return remoteAccess;
+}
+
+function serverPort(): number {
+  return Number(process.env.PORT ?? 8787) || 8787;
+}
+
+/** Включить прямой доступ из интернета: проброс порта на роутере через UPnP. */
+async function startInternetAccess(): Promise<void> {
+  const gen = ++internetGen;
+  const port = serverPort();
+  internet = { state: 'checking' };
+  try {
+    const res = await mapServerPort(port);
+    if (gen !== internetGen) return;
+    if (res.ok && res.externalIp) {
+      internet = {
+        state: 'on',
+        url: 'http://' + res.externalIp + ':' + port,
+        externalIp: res.externalIp,
+        mapped: res.mapped !== false
+      };
+    } else {
+      internet = { state: 'error', error: res.error || 'Не удалось открыть доступ из интернета', externalIp: res.externalIp };
+    }
+  } catch (e) {
+    if (gen !== internetGen) return;
+    internet = { state: 'error', error: String((e as Error)?.message || e) };
+  }
+}
+
+function stopInternetAccess(): void {
+  internetGen++;
+  const port = serverPort();
+  internet = { state: 'off' };
+  void unmapServerPort(port).catch(() => undefined);
 }
 
 /** Запрос с другого устройства при выключенном доступе не пускаем дальше. */
@@ -178,14 +219,29 @@ export function registerHost(app: any, db: any): void {
   // ── Только с этого компьютера ─────────────────────────────────────────
   app.get('/api/host/state', async (req: any, reply: any) => {
     if (!loopbackOnly(req, reply)) return;
-    return { hostMode: true, remoteAccess };
+    return { hostMode: true, remoteAccess, internet, port: serverPort() };
   });
 
   app.post('/api/host/access', async (req: any, reply: any) => {
     if (!loopbackOnly(req, reply)) return;
-    remoteAccess = !!req.body?.enabled;
-    if (!remoteAccess) pair = null;
+    const on = !!req.body?.enabled;
+    remoteAccess = on;
+    if (!remoteAccess) {
+      pair = null;
+      stopInternetAccess();
+    } else {
+      // По умолчанию доступ из интернета: сразу пробрасываем порт сервера на роутере.
+      void startInternetAccess();
+    }
     return { enabled: remoteAccess };
+  });
+
+  // Повторить проброс порта (если роутер включился позже или UPnP затормозил).
+  app.post('/api/host/internet', async (req: any, reply: any) => {
+    if (!loopbackOnly(req, reply)) return;
+    if (!remoteAccess) remoteAccess = true;
+    void startInternetAccess();
+    return { state: internet.state };
   });
 
   app.post('/api/host/session', async (req: any, reply: any) => {

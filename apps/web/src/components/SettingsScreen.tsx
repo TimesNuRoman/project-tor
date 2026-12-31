@@ -23,7 +23,9 @@ import {
   fetchPairCode,
   pairLink,
   rememberJoin,
+  retryHostInternet,
   setHostRemoteAccess,
+  type HostInternet,
   type PairCode
 } from '../lib/remoteAccess';
 import QrCode from './QrCode';
@@ -525,6 +527,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [lanUrl, setLanUrl] = useState('');
   const [pair, setPair] = useState<PairCode | null>(null);
   const [tunnel, setTunnel] = useState<TunnelInfo | null>(null);
+  const [hostInternet, setHostInternet] = useState<HostInternet | null>(null);
   const [raNote, setRaNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [raTick, setRaTick] = useState(0);
   // Веб-версия → компьютер: подключение по QR или коду из «Доступ с телефона»
@@ -640,6 +643,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       } catch {
         /* адрес сети не определился */
       }
+      setHostInternet(st.internet ?? null);
       try {
         setTunnel(await tunnelStatus());
       } catch {
@@ -674,9 +678,17 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       setRemoteOn(on);
       if (on) {
         await refreshPair();
-        setRaNote({ ok: true, text: 'Доступ включён — отсканируй QR на телефоне' });
+        // Сервер на ПК сам открывает порт в интернете (UPnP); читаем состояние.
+        try {
+          const st = await fetchHostState();
+          setHostInternet(st?.internet ?? null);
+        } catch {
+          /* состояние придёт опросом */
+        }
+        setRaNote({ ok: true, text: 'Доступ включён — сервер на ПК открывается в интернете' });
       } else {
         setPair(null);
+        setHostInternet({ state: 'off' });
         try {
           setTunnel(await tunnelStop());
         } catch {
@@ -729,6 +741,11 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     if ((page !== 'desktop' && page !== 'account') || !remoteOn) return;
     const t = window.setInterval(() => {
       setRaTick((v) => v + 1);
+      void fetchHostState()
+        .then((st) => {
+          if (st?.internet) setHostInternet(st.internet);
+        })
+        .catch(() => undefined);
       void tunnelStatus()
         .then((s) => {
           if (!s) return;
@@ -1204,7 +1221,8 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const bridgeReady = !!bridge && bridge.providers.some((p) => p.available && p.models.length > 0);
 
   const tunnelUrl = tunnel?.state === 'on' && tunnel.url ? tunnel.url : '';
-  const pairBase = tunnelUrl || lanUrl;
+  const directUrl = hostInternet?.state === 'on' && hostInternet.url ? hostInternet.url : '';
+  const pairBase = directUrl || tunnelUrl || lanUrl;
   const pairUrl = pair && pairBase ? pairLink(pairBase, pair.code) : '';
   const pairLeft = pair ? Math.max(0, Math.floor((pair.expiresAt - Date.now()) / 1000)) : 0;
   const pairLeftText =
@@ -1260,8 +1278,8 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
             </div>
           </div>
           <p className="st-note">
-            Дома: телефон в той же Wi-Fi — наведи камеру на QR или открой ссылку. Вне дома: включи доступ
-            через интернет (ниже), и QR переключится на защищённую ссылку.
+            Интернет-доступ включается автоматически: QR и ссылка сразу работают из любой сети.
+            Дома, в той же Wi-Fi, можно открыть и локальный адрес компьютера.
           </p>
           <div className="st-row">
             {tunnel?.state === 'on' ? (

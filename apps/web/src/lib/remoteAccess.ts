@@ -7,9 +7,28 @@
  */
 import { getServerUrl, setServerUrl, setToken } from './api';
 
+export interface HostInternet {
+  state: 'off' | 'checking' | 'on' | 'error';
+  url?: string;
+  externalIp?: string;
+  mapped?: boolean;
+  error?: string;
+}
+
 export interface HostState {
   hostMode: boolean;
   remoteAccess: boolean;
+  internet?: HostInternet;
+  port?: number;
+}
+
+/** Повторить проброс порта на роутере (UPnP) — если роутер поднялся позже. */
+export async function retryHostInternet(): Promise<void> {
+  try {
+    await hostReq(hostBase(), '/api/host/internet', { method: 'POST', body: '{}' });
+  } catch {
+    /* не получилось — состояние придёт через опрос */
+  }
 }
 
 export interface PairCode {

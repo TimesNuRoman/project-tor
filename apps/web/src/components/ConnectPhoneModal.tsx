@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import QrCode from './QrCode';
 import QrScanner from './QrScanner';
@@ -9,7 +9,9 @@ import {
   fetchPairCode,
   pairLink,
   rememberJoin,
+  retryHostInternet,
   setHostRemoteAccess,
+  type HostInternet,
   type PairCode
 } from '../lib/remoteAccess';
 import { remoteInfo, tunnelStart, tunnelStatus, tunnelStop, type TunnelInfo } from '../lib/desktopApp';
@@ -58,8 +60,10 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
   const [lanUrl, setLanUrl] = useState('');
   const [pair, setPair] = useState<PairCode | null>(null);
   const [tunnel, setTunnel] = useState<TunnelInfo | null>(null);
+  const [internet, setInternet] = useState<HostInternet | null>(null);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [tick, setTick] = useState(0);
+  const fallbackRef = useRef(false);
   // Клиент (телефон / браузер)
   const [input, setInput] = useState('');
   const [base, setBase] = useState(readPcBase);
@@ -83,7 +87,18 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
           return;
         }
         setMode('host');
-        setRemoteOn(!!st.remoteAccess);
+        let on = !!st.remoteAccess;
+        if (st.internet) setInternet(st.internet);
+        // Доступ через интернет — по умолчанию: включаем его сразу, без лишних кнопок.
+        if (!on) {
+          try {
+            on = await setHostRemoteAccess(true);
+            if (alive) setNote({ ok: true, text: 'Доступ включён — открываем сервер в интернете' });
+          } catch (err) {
+            if (alive) setNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось включить доступ' });
+          }
+        }
+        setRemoteOn(on);
         try {
           const info = await remoteInfo();
           if (alive) setLanUrl(info.lanUrl || '');
@@ -94,9 +109,16 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
           const t = await tunnelStatus();
           if (alive && t) setTunnel(t);
         } catch {
-          /* туннель недоступен */
+          /* туннель как резерв недоступен */
         }
-        if (st.remoteAccess) {
+        // Перечитываем состояние: после включения доступа сервер на ПК уже пробрасывает порт.
+        try {
+          const st2 = await fetchHostState();
+          if (alive && st2?.internet) setInternet(st2.internet);
+        } catch {
+          /* состояние придёт опросом */
+        }
+        if (on) {
           try {
             const p = await fetchPairCode();
             if (alive) setPair(p);
@@ -114,11 +136,16 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
     };
   }, []);
 
-  // Обратный отсчёт кода и опрос туннеля, пока открыт режим ПК
+  // Обратный отсчёт кода, состояние прямого интернет-доступа ПК и туннеля-резерва.
   useEffect(() => {
     if (mode !== 'host' || !remoteOn) return;
     const t = window.setInterval(() => {
       setTick((v) => v + 1);
+      void fetchHostState()
+        .then((st) => {
+          if (st?.internet) setInternet(st.internet);
+        })
+        .catch(() => undefined);
       void tunnelStatus()
         .then((s) => {
           if (!s) return;
@@ -129,6 +156,18 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
     return () => window.clearInterval(t);
   }, [mode, remoteOn]);
 
+  // Если роутер не дал пробросить порт — автоматически поднимаем резервный туннель.
+  useEffect(() => {
+    if (mode !== 'host' || !remoteOn) return;
+    if (!internet || internet.state !== 'error') return;
+    if (fallbackRef.current) return;
+    if (tunnel && (tunnel.state === 'on' || tunnel.state === 'starting')) return;
+    fallbackRef.current = true;
+    void tunnelStart()
+      .then((t) => setTunnel(t))
+      .catch((err) => setTunnel({ state: 'error', url: '', error: (err as Error)?.message ?? 'Туннель не поднялся' }));
+  }, [mode, remoteOn, internet, tunnel]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !busy && !remoteBusy) onClose();
@@ -138,7 +177,8 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
   }, [busy, remoteBusy, onClose]);
 
   const tunnelUrl = tunnel?.state === 'on' && tunnel.url ? tunnel.url : '';
-  const pairBase = tunnelUrl || lanUrl;
+  const directUrl = internet?.state === 'on' && internet.url ? internet.url : '';
+  const pairBase = directUrl || tunnelUrl || lanUrl;
   const pairUrl = pair && pairBase ? pairLink(pairBase, pair.code) : '';
   const pairLeft = pair ? Math.max(0, Math.floor((pair.expiresAt - Date.now()) / 1000)) : 0;
   const pairLeftText =
@@ -161,6 +201,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
       const on = await setHostRemoteAccess(!remoteOn);
       setRemoteOn(on);
       if (on) {
+        fallbackRef.current = false;
         await refreshPair();
         if (!lanUrl) {
           try {
@@ -170,9 +211,17 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
             /* адрес не определился */
           }
         }
-        setNote({ ok: true, text: 'Доступ включён — отсканируй QR на телефоне или открой ссылку' });
+        // Сервер на ПК сам пробрасывает порт в интернет (UPnP); читаем состояние.
+        try {
+          const st = await fetchHostState();
+          if (st?.internet) setInternet(st.internet);
+        } catch {
+          /* состояние придёт опросом */
+        }
+        setNote({ ok: true, text: 'Доступ включён — сервер на ПК открывается в интернете' });
       } else {
         setPair(null);
+        setInternet({ state: 'off' });
         try {
           setTunnel(await tunnelStop());
         } catch {
@@ -297,15 +346,30 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
             <>
               <div className="cp-row-between">
                 <span className="cp-label">Доступ с телефона</span>
-                <span className={'cp-badge' + (remoteOn ? ' is-on' : '')}>
-                  {remoteOn ? 'включён' : 'выключен'}
+                <span className="cp-row">
+                  <span className={'cp-badge' + (remoteOn ? ' is-on' : '')}>
+                    {!remoteOn
+                      ? 'выключен'
+                      : directUrl
+                        ? 'интернет · прямой адрес ПК'
+                        : internet?.state === 'checking'
+                          ? 'настраиваем интернет…'
+                          : tunnelUrl
+                            ? 'интернет · резервный туннель'
+                            : 'включён'}
+                  </span>
+                  {remoteOn ? (
+                    <button type="button" className="cp-btn ghost sm" data-cp="toggle" disabled={remoteBusy} onClick={() => void toggleRemote()}>
+                      Выключить
+                    </button>
+                  ) : null}
                 </span>
               </div>
               {!remoteOn ? (
                 <>
                   <p className="cp-note">
-                    Project Tor на этом компьютере сам отдаёт веб-версию: телефон откроет её по адресу компьютера
-                    в той же Wi-Fi (или через интернет-туннель) и получит проекты и локальные модели.
+                    Project Tor на этом компьютере сам отдаёт веб-версию в интернет: телефон откроет её по защищённой
+                    ссылке из любой сети и получит проекты и локальные модели. Доступ включится автоматически.
                   </p>
                   <div className="cp-row">
                     <button type="button" className="cp-btn primary" data-cp="toggle" disabled={remoteBusy} onClick={() => void toggleRemote()}>
@@ -346,26 +410,60 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                           </button>
                         </div>
                       </div>
+                      {internet?.state === 'checking' ? (
+                        <div className="cp-note" data-cp="internet">
+                          <span className="join-spin" /> Открываем порт на роутере (UPnP) — сервер ПК будет доступен из интернета…
+                        </div>
+                      ) : null}
+                      {internet?.state === 'error' ? (
+                        <>
+                          <div className="cp-msg is-err" data-cp="internet">
+                            {internet.error || 'Не удалось открыть порт на роутере'}
+                            {tunnelUrl ? ' Включён резервный туннель.' : ''}
+                          </div>
+                          <div className="cp-row">
+                            <button
+                              type="button"
+                              className="cp-btn ghost sm"
+                              data-cp="retry-internet"
+                              onClick={async () => {
+                                setNote(null);
+                                await retryHostInternet();
+                                window.setTimeout(() => {
+                                  void fetchHostState()
+                                    .then((s) => {
+                                      if (s?.internet) setInternet(s.internet);
+                                    })
+                                    .catch(() => undefined);
+                                }, 700);
+                              }}
+                            >
+                              <Icon name="redo" size={14} />
+                              Повторить проброс порта
+                            </button>
+                          </div>
+                        </>
+                      ) : null}
                       <div className="cp-row">
                         {tunnel?.state === 'on' ? (
                           <>
-                            <span className="cp-badge is-on">интернет включён</span>
+                            <span className="cp-badge is-on">резервный туннель включён</span>
                             <button type="button" className="cp-btn ghost sm" data-cp="tunnel-stop" onClick={() => void stopTunnel()}>
                               <Icon name="close" size={14} />
-                              Выключить интернет-доступ
+                              Выключить туннель
                             </button>
                           </>
                         ) : tunnel?.state === 'starting' ? (
                           <button type="button" className="cp-btn ghost sm" data-cp="tunnel-stop" onClick={() => void stopTunnel()}>
                             <span className="join-spin" />
-                            Подключаемся к Cloudflare… (отменить)
+                            Подключаемся к резервному туннелю… (отменить)
                           </button>
-                        ) : (
+                        ) : !directUrl ? (
                           <button type="button" className="cp-btn ghost sm" data-cp="tunnel-start" onClick={() => void startTunnel()}>
                             <Icon name="monitor" size={14} />
-                            Доступ через интернет
+                            Резервный туннель
                           </button>
-                        )}
+                        ) : null}
                       </div>
                       {tunnel?.state === 'error' ? (
                         <div className="cp-msg is-err">{tunnel.error || 'Туннель не поднялся — попробуй ещё раз'}</div>
@@ -373,8 +471,8 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                     </div>
                   </div>
                   <p className="cp-note">
-                    Дома: телефон в той же Wi-Fi — наведи камеру на QR или открой ссылку. Вне дома: включи доступ через
-                    интернет, и ссылка станет доступна из любой сети.
+                    Сервер на этом компьютере сам открывает порт в интернете (UPnP): телефон подключается напрямую к ПК
+                    из любой сети. Если роутер не умеет UPnP, автоматически включается резервный туннель.
                   </p>
                   {note ? <div className={'cp-msg ' + (note.ok ? 'is-ok' : 'is-err')} data-cp="note">{note.text}</div> : null}
                 </>
