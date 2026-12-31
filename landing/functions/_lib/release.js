@@ -36,6 +36,7 @@ export async function latestRelease(env) {
     url: a.browser_download_url,
     downloads: a.download_count || 0,
     kind: /\.exe$/i.test(a.name) ? 'windows'
+      : /\.apk$/i.test(a.name) ? 'android'
       : /\.(msi|dmg|AppImage|deb)$/i.test(a.name) ? 'desktop'
       : 'other',
   }));
@@ -50,6 +51,12 @@ export async function latestRelease(env) {
   };
   memo = { at: now, data };
   return data;
+}
+
+// APK для Android из того же релиза (клиент к компьютеру).
+export function androidAsset(release) {
+  const assets = release?.assets || [];
+  return assets.find((a) => a.kind === 'android') || null;
 }
 
 // Главный установщик: сначала Windows .exe, иначе первый ассет.

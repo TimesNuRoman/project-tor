@@ -36,6 +36,9 @@
     ],
     "resources": ["resources/**/*"],
     "externalBin": ["binaries/panel-server"],
+    "android": {
+      "minSdkVersion": 26
+    },
     "windows": {
       "webviewInstallMode": {
         "type": "downloadBootstrapper"

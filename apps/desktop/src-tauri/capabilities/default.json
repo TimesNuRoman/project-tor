@@ -3,6 +3,7 @@
   "identifier": "default",
   "description": "Основное окно редактора и окно мини-чата",
   "windows": ["main", "mini", "live"],
+  "platforms": ["windows", "macOS", "linux"],
   "permissions": [
     "core:default",
     "core:window:allow-minimize",

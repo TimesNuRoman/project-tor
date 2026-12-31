@@ -240,9 +240,11 @@
       <p class="lead">Project Tor работает с окнами и браузером, файлами и терминалом, почтой, мессенджерами, календарём и хостингом. Вы говорите, что нужно сделать — он делает. Всё считается и хранится у вас.</p>
       <div class="cta">
         <a class="btn btn--primary btn--lg" id="dlBtn" href="/download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>Скачать для Windows</a>
+        <a class="btn btn--ghost btn--lg" id="dlAndroid" href="/download/android"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/></svg>Скачать для Android</a>
         <a class="btn btn--ghost btn--lg" id="relBtn" href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener">Все релизы <span class="btn__arrow" aria-hidden="true">→</span></a>
       </div>
       <div class="meta" id="dlMeta">Установщик · Windows 10/11 x64</div>
+      <div class="meta" id="dlAndroidMeta">APK для Android 8+ · клиент к компьютеру</div>
       <div class="tags">
         <span class="tag">Локальный сервер внутри</span>
         <span class="tag">Свои ключи и данные</span>
@@ -349,15 +351,17 @@
       <div>
         <p class="eyebrow">Скачать</p>
         <h2 style="margin-top:16px">Скачать <em>Project Tor</em></h2>
-        <p>Один установщик: внутри приложение, локальный сервер и всё для работы. Ставится на Windows, дальше — как обычная программа.</p>
+        <p>Для Windows — один установщик: внутри приложение, локальный сервер и всё для работы. Для Android — APK-клиент, который подключается к Project Tor на компьютере по коду с ПК.</p>
         <div class="cta">
           <a class="btn btn--primary btn--lg" id="dlBtn2" href="/download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>Скачать установщик</a>
+          <a class="btn btn--ghost btn--lg" id="dlAndroid2" href="/download/android"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/></svg>Скачать для Android</a>
           <a class="btn btn--ghost btn--lg" id="relBtn2" href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener">Релизы на GitHub <span class="btn__arrow" aria-hidden="true">→</span></a>
         </div>
         <div class="meta" id="dlMeta2">Загружаю сведения о последней версии…</div>
       </div>
       <ul class="req">
         <li>Windows 10/11 x64</li>
+        <li>Android 8+ — APK-клиент к компьютеру (нужен Project Tor на ПК)</li>
         <li>~101 МБ установщик, ставится в пользовательскую папку</li>
         <li>Свой ключ модели (MiniMax) — ключ остаётся на вашем ПК</li>
         <li>Обновления — кнопкой в приложении, из этого репозитория</li>
@@ -447,6 +451,20 @@
         b1.href = a.url; b2.href = a.url;
         b1.setAttribute('download', a.name || '');
         b2.setAttribute('download', a.name || '');
+      }
+      var and = d.android;
+      var a1 = document.getElementById('dlAndroid'), a2 = document.getElementById('dlAndroid2');
+      var am = document.getElementById('dlAndroidMeta');
+      if (a1 && a2) {
+        a1.href = (and && and.url) || '/download/android';
+        a2.href = (and && and.url) || '/download/android';
+        if (and && and.name) {
+          a1.setAttribute('download', and.name);
+          a2.setAttribute('download', and.name);
+        }
+      }
+      if (am && and) {
+        am.innerHTML = 'APK для Android 8+ (клиент к ПК)' + (and.size ? ' · ' + fmtSize(and.size) : '');
       }
       if (d.page) {
         var r1 = document.getElementById('relBtn'), r2 = document.getElementById('relBtn2');

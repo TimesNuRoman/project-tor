@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { claimPair, rememberJoin } from '../lib/remoteAccess';
 import { isPublicSite, p2pJoin } from '../lib/p2p';
+import { isMobileShell } from '../lib/desktopWin';
 
 /**
  * Экран подключения телефона к личному серверу на компьютере (#/join?c=КОД).
@@ -42,7 +43,10 @@ export default function JoinScreen() {
   const goTimer = useRef<number | null>(null);
   // Ссылка с публичного сайта: P2P через WebRTC — компьютер известен по p (или только по коду).
   const peer = useMemo(() => paramFromHash('p'), []);
-  const p2pMode = useMemo(() => !!peer || paramFromHash('p2p') === '1' || isPublicSite(), [peer]);
+  const p2pMode = useMemo(
+    () => !!peer || paramFromHash('p2p') === '1' || isPublicSite() || isMobileShell(),
+    [peer]
+  );
 
   const openApp = useCallback(() => {
     location.hash = '#/app/projects';

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/mobile-schema.json",
+  "identifier": "mobile",
+  "description": "Окно приложения Project Tor на Android",
+  "windows": ["main"],
+  "platforms": ["android"],
+  "permissions": ["core:default", "opener:default"]
+}

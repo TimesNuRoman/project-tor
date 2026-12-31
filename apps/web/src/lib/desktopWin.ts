@@ -30,10 +30,21 @@ function tauri(): TauriGlobal | null {
   return ((window as unknown as { __TAURI__?: TauriGlobal }).__TAURI__ ?? null) as TauriGlobal | null;
 }
 
-/** Открыто ли приложение в окне Project Tor (а не в браузере). */
+/** Приложение Project Tor для Android (или iPhone): Tauri-оболочка на телефоне. */
+export function isMobileShell(): boolean {
+  const t = tauri();
+  if (!(t?.core?.invoke || t?.window?.getCurrentWindow)) return false;
+  try {
+    return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  } catch {
+    return false;
+  }
+}
+
+/** Открыто ли приложение в окне Project Tor для компьютера (а не в браузере и не на телефоне). */
 export function isDesktopShell(): boolean {
   const t = tauri();
-  return !!(t?.core?.invoke || t?.window?.getCurrentWindow);
+  return !!(t?.core?.invoke || t?.window?.getCurrentWindow) && !isMobileShell();
 }
 
 /** Свернуть, развернуть/восстановить или закрыть окно приложения. */

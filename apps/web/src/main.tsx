@@ -16,9 +16,9 @@ import { startScheduleRunner } from './lib/scheduleRunner';
 import { startTelegramNotifier } from './lib/tgNotifier';
 import { startIgNotifier } from './lib/igNotifier';
 import { setServerUrl } from './lib/api';
-import { installP2PTransport, isP2PServer } from './lib/p2p';
+import { getP2PCfg, installP2PTransport, isP2PServer } from './lib/p2p';
 import { startP2PHostWatch } from './lib/p2pHost';
-import { isDesktopShell } from './lib/desktopWin';
+import { isDesktopShell, isMobileShell } from './lib/desktopWin';
 import { installViewportSync } from './lib/viewportSync';
 import { installExternalLinks } from './lib/externalLinks';
 import { installUiPrefs } from './lib/ui';
@@ -122,6 +122,14 @@ if (isLive) {
       </React.StrictMode>
     );
   });
+} else if (isMobileShell() && !(getP2PCfg() && isP2PServer())) {
+  // Приложение на Android без подключённого компьютера: вход по коду с ПК (P2P).
+  // После привязки сервером становится P2P-канал, и открывается обычное приложение.
+  createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <JoinScreen />
+    </React.StrictMode>
+  );
 } else {
   // В окне Project Tor (Tauri) — своя системная шапка вместо системной рамки:
   // знак и имя слева, кнопки окна справа; веб-версия её не показывает.

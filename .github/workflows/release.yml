@@ -119,3 +119,103 @@ jobs:
         # в текущей директории; из корня репозитория Functions не попадали в деплой.
         working-directory: landing
         run: npx --yes wrangler pages deploy . --project-name=projecttor --branch=main
+
+  android:
+    needs: release
+    if: ${{ inputs.mode != 'build' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.19.0
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            server/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Лицензии Android SDK
+        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
+      - name: Android NDK
+        run: |
+          NDK=$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1 || true)
+          if [ -z "$NDK" ]; then
+            sdkmanager --install "ndk;27.0.12077973" >/dev/null
+            NDK=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)
+          fi
+          echo "NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "NDK=$NDK"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Зависимости
+        run: npm ci --no-audit --no-fund
+
+      - name: Веб-приложение из артефакта релиза
+        uses: actions/download-artifact@v4
+        with:
+          name: panel-release-${{ github.run_number }}
+          path: rel-art
+
+      - name: Раскладка веба для Android (без моделей и озвучки для ПК)
+        run: |
+          rm -rf apps/web/dist && mkdir -p apps/web/dist
+          cp -a rel-art/apps/web/dist/. apps/web/dist/
+          rm -rf apps/web/dist/models apps/web/dist/ort apps/web/dist/tts apps/web/dist/tts-ref apps/web/dist/download
+
+      - name: Проект Android (Tauri init)
+        working-directory: apps/desktop
+        run: npx tauri android init --ci
+
+      - name: Сборка APK (release)
+        working-directory: apps/desktop
+        run: npx tauri android build --apk --target aarch64 --ci
+
+      - name: Подпись APK и загрузка в релиз
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          BUILD=$(grep -o 'window.__PANEL_BUILD = "[^"]*"' apps/web/dist/index.html | head -1 | sed 's/.*"\(.*\)"/\1/')
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}-${BUILD}"
+          APK_SRC=$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)
+          [ -n "$APK_SRC" ] || { echo "APK не найден"; exit 1; }
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/projecttor.keystore"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/zipalign" -f 4 "$APK_SRC" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" sign --ks "$RUNNER_TEMP/projecttor.keystore" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+            --key-pass "pass:$ANDROID_KEYSTORE_PASSWORD" \
+            --out "project-tor-android-${BUILD}.apk" "$RUNNER_TEMP/aligned.apk"
+          "$BT/apksigner" verify --print-certs "project-tor-android-${BUILD}.apk" | head -6
+          ls -la "project-tor-android-${BUILD}.apk"
+          gh release upload "$TAG" "project-tor-android-${BUILD}.apk" --clobber
+
+      - name: APK-артефакт
+        uses: actions/upload-artifact@v4
+        with:
+          name: panel-android-${{ github.run_number }}
+          path: project-tor-android-*.apk
+          retention-days: 30

@@ -5,14 +5,30 @@ description = "Project Tor — редактор макетов"
 edition = "2021"
 rust-version = "1.77"
 
+[lib]
+name = "project_tor_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "project-tor"
+path = "src/main.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Только для компьютера: трей, автозапуск, горячая клавиша, единственный экземпляр, sidecar.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-shell = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+
+# Только для телефона: системный браузер для внешних ссылок.
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri = { version = "2" }
+tauri-plugin-opener = "2"

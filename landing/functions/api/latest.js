@@ -1,16 +1,18 @@
 // GET /api/latest — последний релиз Project Tor (JSON, без секретов).
-import { latestRelease, primaryAsset } from '../_lib/release.js';
+import { androidAsset, latestRelease, primaryAsset } from '../_lib/release.js';
 
 export async function onRequestGet({ env }) {
   try {
     const rel = await latestRelease(env);
     const main = primaryAsset(rel);
+    const android = androidAsset(rel);
     return new Response(JSON.stringify({
       tag: rel.tag,
       name: rel.name,
       published_at: rel.published_at,
       page: rel.page,
       download: main ? { name: main.name, size: main.size, url: main.url, downloads: main.downloads } : null,
+      android: android ? { name: android.name, size: android.size, url: android.url, downloads: android.downloads } : null,
       assets: rel.assets,
     }, null, 2), {
       headers: {
