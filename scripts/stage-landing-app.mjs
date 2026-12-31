@@ -5,7 +5,7 @@
  */
 import { execSync } from 'node:child_process';
 import { copyFileSync, cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,7 +31,17 @@ for (const dir of ['app', 'brand', 'fonts', 'photos']) {
   rmSync(join(landing, dir), { recursive: true, force: true });
 }
 mkdirSync(appDir, { recursive: true });
-cpSync(distApp, appDir, { recursive: true });
+// Тяжёлые ресурсы для локальных моделей/озвучки на ПК в Cloudflare Pages не нужны
+// (и Pages не принимает файлы больше 25 МиБ — models/ormbg-q8.onnx весит 42 МиБ).
+const SKIP_APP_DIRS = new Set(['models', 'ort', 'tts', 'tts-ref', 'gifs']);
+cpSync(distApp, appDir, {
+  recursive: true,
+  filter: (src) => {
+    const rel = relative(distApp, src);
+    if (!rel) return true;
+    return !SKIP_APP_DIRS.has(rel.split(sep)[0]);
+  }
+});
 for (const dir of ['brand', 'fonts', 'photos']) {
   cpSync(join(dist, dir), join(landing, dir), { recursive: true });
 }
