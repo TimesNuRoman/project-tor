@@ -67,7 +67,7 @@
 .pm-chips::-webkit-scrollbar { display: none; }
 .pm-chip {
   height: 40px;
-  padding: 0 18px;
+  padding: 0 16px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: var(--panel-2);
@@ -1364,8 +1364,15 @@
   .pm-row-main { gap: 10px; }
   .pm-row-name { font-size: calc(14px * var(--ui-fs, 1)); }
   .pm-dots { width: 32px; height: 32px; }
-  .pm-chips { gap: 6px; }
-  .pm-chip { height: 38px; padding: 0 13px; font-size: calc(13.5px * var(--ui-fs, 1)); }
+  /* Чипсы должны целиком влезать в капсулу без обрезки на узких телефонах */
+  .pm-top { gap: 8px; }
+  .pm-chips { gap: 5px; }
+  .pm-chip { height: 38px; padding: 0 10px; font-size: calc(13.5px * var(--ui-fs, 1)); }
+}
+@media (max-width: 345px) {
+  .pm-avatar { display: none; }
+  .pm-top { gap: 6px; }
+  .pm-chip { padding: 0 9px; }
 }
 
 .pm-modal-btn.pm-modal-danger { background: var(--danger); border-color: var(--danger); color: #fff; }
