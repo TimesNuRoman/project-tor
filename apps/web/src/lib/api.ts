@@ -86,7 +86,7 @@ export interface User {
 type AiKeysRes = {
   keys: Record<string, string>;
   custom: { name: string; baseUrl: string };
-  cloudflare?: { accountId?: string };
+  cloudflare?: { accountId?: string; oauthClientId?: string; oauth?: boolean };
 };
 
 export interface ProjectMeta {
@@ -1347,6 +1347,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ accountId })
     }),
+  cfOauthStart: (clientId: string) =>
+    req<{ url?: string; redirectUri?: string; error?: string }>('/api/cf/oauth/start', {
+      method: 'POST',
+      body: JSON.stringify({ clientId })
+    }),
+  cfOauthStatus: () =>
+    req<{ status: 'idle' | 'pending' | 'done' | 'error'; error?: string; accountId?: string; at?: number }>(
+      '/api/cf/oauth/status'
+    ),
 
   /** Прямой вызов Pollinations из браузера — сервер не нужен (CORS открыт). */
   async directPollinationsChat(

@@ -45,6 +45,7 @@ import {
   type UpdateSource
 } from '@panel/core';
 import { getBridgeStatus, type BridgeStatus } from '../lib/modelBridge';
+import { openExternal } from '../lib/externalLinks';
 import { checkUpdate, tauriInvoke, type UpdateEnv } from '../lib/update';
 import { useUpdateInstall } from '../lib/useUpdateInstall';
 import { useCloud } from '../lib/cloud';
@@ -237,6 +238,10 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const [customBase, setCustomBase] = useState(cloud.customProvider.baseUrl || '');
   const [cfAccount, setCfAccountInput] = useState(cloud.cfAccount || '');
   const [cfUsage, setCfUsage] = useState<{ loading?: boolean; data?: CfUsage; error?: string } | null>(null);
+  const [cfClientId, setCfClientId] = useState(cloud.cfOauthClientId || '');
+  const [cfOauthBusy, setCfOauthBusy] = useState(false);
+  const [cfOauthNote, setCfOauthNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const cfOauthTimer = useRef<number | null>(null);
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [dataTick, setDataTick] = useState(0);
   const [note, setNote] = useState('');
@@ -505,8 +510,8 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const hasKey = activeProvider === 'custom' ? Boolean(customBase.trim()) : Boolean(activeKey);
   const fmtNeurons = (n: number) => String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 
-  const loadCfUsage = async () => {
-    const key = keyValue.trim() || activeKey;
+  const loadCfUsage = async (keyOverride?: string) => {
+    const key = String(keyOverride ?? '').trim() || keyValue.trim() || activeKey;
     if (!key) return;
     setCfUsage((u) => ({ ...(u || {}), loading: true, error: undefined }));
     try {
@@ -522,6 +527,74 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     if (activeProvider === 'cloudflare' && hasKey) void loadCfUsage();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProvider]);
+
+  useEffect(() => {
+    setCfClientId(cloud.cfOauthClientId || '');
+  }, [cloud.cfOauthClientId]);
+
+  useEffect(() => {
+    return () => {
+      if (cfOauthTimer.current) window.clearTimeout(cfOauthTimer.current);
+    };
+  }, []);
+
+  const startCfOauth = async () => {
+    const cid = cfClientId.trim();
+    if (!cid) {
+      setCfOauthNote({ ok: false, text: 'Вставь OAuth Client ID из Cloudflare (Manage Account → OAuth clients)' });
+      return;
+    }
+    setCfOauthBusy(true);
+    setCfOauthNote(null);
+    try {
+      const res = await api.cfOauthStart(cid);
+      if (!res?.url) throw new Error(res?.error || 'Сервер не выдал ссылку Cloudflare');
+      openExternal(res.url);
+      setCfOauthNote({ ok: true, text: 'Открыли Cloudflare в браузере — войди и разреши доступ. Ждём подтверждение…' });
+      const started = Date.now();
+      const poll = async () => {
+        try {
+          const st = await api.cfOauthStatus();
+          if (st.status === 'done') {
+            await cloud.loadAiKeys();
+            void loadCfUsage(useCloud.getState().providerKeys.cloudflare || '');
+            try {
+              await cloud.loadProviderModels('cloudflare', true);
+            } catch {
+              /* список моделей обновится позже */
+            }
+            setCfOauthBusy(false);
+            setCfOauthNote({
+              ok: true,
+              text:
+                'Cloudflare подключён через OAuth' +
+                (st.accountId ? ' — аккаунт ' + st.accountId.slice(0, 8) + '…' : '') +
+                '. Токен обновляется автоматически.'
+            });
+            return;
+          }
+          if (st.status === 'error') {
+            setCfOauthBusy(false);
+            setCfOauthNote({ ok: false, text: st.error || 'Вход через Cloudflare не выполнен' });
+            return;
+          }
+        } catch {
+          /* сервер ещё думает — продолжим опрос */
+        }
+        if (Date.now() - started > 5 * 60 * 1000) {
+          setCfOauthBusy(false);
+          setCfOauthNote({ ok: false, text: 'Время на вход истекло — попробуй снова' });
+          return;
+        }
+        cfOauthTimer.current = window.setTimeout(() => void poll(), 2500);
+      };
+      cfOauthTimer.current = window.setTimeout(() => void poll(), 2000);
+    } catch (err) {
+      setCfOauthBusy(false);
+      setCfOauthNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось начать вход через Cloudflare' });
+    }
+  };
+
   const keysCount = PROVIDER_IDS.filter((id) => Boolean(cloud.providerKeys[id])).length;
   const cloudOn = cloud.serverEnabled && !!cloud.token;
   const build = (window as unknown as { __PANEL_BUILD?: string }).__PANEL_BUILD ?? '—';
@@ -2004,6 +2077,51 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                   </button>
                 ) : null}
               </div>
+              {activeProvider === 'cloudflare' ? (
+                <div className="st-cf-oauth" data-cf-oauth="1" style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
+                  <div className="st-row-between">
+                    <span className="st-label">Или войти через Cloudflare (OAuth)</span>
+                    <span className={'st-badge' + (cloud.cfOauth ? ' is-on' : '')} data-cf-oauth="badge">
+                      {cloud.cfOauth ? 'OAuth подключён' : 'не подключён'}
+                    </span>
+                  </div>
+                  <p className="st-note">
+                    Один раз создай OAuth-клиент в Cloudflare: <b>Manage Account → OAuth clients → Create client</b>. Redirect URL —{' '}
+                    <code>http://localhost:8976/oauth/callback</code>, Token authentication method — <b>None (PKCE)</b>, scopes: Account
+                    Settings Read, Workers AI Read, Workers AI Write, Account Analytics Read. Вставь Client ID сюда — дальше вход одной
+                    кнопкой, токен обновляется сам.
+                  </p>
+                  <div className="st-row">
+                    <input
+                      className="st-input"
+                      data-cf-oauth="client"
+                      placeholder="OAuth Client ID (из Cloudflare)"
+                      value={cfClientId}
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      onChange={(e) => {
+                        setCfClientId(e.target.value);
+                        setCfOauthNote(null);
+                      }}
+                    />
+                    <button
+                      className="st-btn"
+                      type="button"
+                      data-cf-oauth="start"
+                      disabled={cfOauthBusy || !cfClientId.trim()}
+                      onClick={() => void startCfOauth()}
+                    >
+                      <Icon name={cfOauthBusy ? 'clock' : 'link'} size={16} />
+                      {cfOauthBusy ? 'Ждём подтверждение…' : 'Войти через Cloudflare'}
+                    </button>
+                  </div>
+                  {cfOauthNote ? (
+                    <div className={'st-note ' + (cfOauthNote.ok ? 'st-note-ok' : 'st-note-err')} data-cf-oauth="note">
+                      {cfOauthNote.text}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               {keyCheck ? (
                 <div className={'st-note ' + (keyCheck.ok ? 'st-note-ok' : 'st-note-err')}>{keyCheck.text}</div>
               ) : null}

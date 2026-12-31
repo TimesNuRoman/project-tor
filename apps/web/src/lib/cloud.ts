@@ -23,10 +23,14 @@ import {
   fullModelId,
   providerDef,
   readCfAccount,
+  readCfOauthClientId,
+  readCfOauthEnabled,
   readCustomProvider,
   readProviderKeys,
   readProviderModels,
   writeCfAccount,
+  writeCfOauthClientId,
+  writeCfOauthEnabled,
   writeCustomProvider,
   writeProviderKeys,
   writeProviderModels,
@@ -109,6 +113,9 @@ interface CloudState {
   providerModels: Record<string, ProviderModel[]>;
   /** Account ID Cloudflare Workers AI (синхронизируется с сервером). */
   cfAccount: string;
+  /** OAuth-подключение Cloudflare: Client ID и флаг входа через OAuth. */
+  cfOauthClientId: string;
+  cfOauth: boolean;
   activeProvider: ProviderId;
   customProvider: CustomProvider;
   setActiveProvider(provider: ProviderId): void;
@@ -146,9 +153,19 @@ function storedActiveProvider(): ProviderId {
 }
 
 function applyAiKeysResponse(
-  res: { keys?: Record<string, string>; custom?: { name?: string; baseUrl?: string }; cloudflare?: { accountId?: string } },
-  current: { keys: Record<string, string>; custom: CustomProvider; cfAccount?: string }
-): { keys: Record<string, string>; custom: CustomProvider; cfAccount: string } {
+  res: {
+    keys?: Record<string, string>;
+    custom?: { name?: string; baseUrl?: string };
+    cloudflare?: { accountId?: string; oauthClientId?: string; oauth?: boolean };
+  },
+  current: {
+    keys: Record<string, string>;
+    custom: CustomProvider;
+    cfAccount?: string;
+    cfOauthClientId?: string;
+    cfOauth?: boolean;
+  }
+): { keys: Record<string, string>; custom: CustomProvider; cfAccount: string; cfOauthClientId: string; cfOauth: boolean } {
   const keys: Record<string, string> = {};
   const rawKeys = res?.keys && typeof res.keys === 'object' ? res.keys : current.keys;
   for (const id of PROVIDER_IDS) {
@@ -163,10 +180,16 @@ function applyAiKeysResponse(
   const cfAccount = /^[a-f0-9]{32}$/i.test(rawAcc)
     ? rawAcc
     : String(current.cfAccount ?? '').trim() || readCfAccount();
+  const rawCid = String(res?.cloudflare?.oauthClientId ?? '').trim();
+  const cfOauthClientId = rawCid || String(current.cfOauthClientId ?? '').trim() || readCfOauthClientId();
+  const cfOauth =
+    res?.cloudflare?.oauth !== undefined ? Boolean(res.cloudflare.oauth) : Boolean(current.cfOauth ?? readCfOauthEnabled());
   writeProviderKeys(keys);
   writeCustomProvider(custom);
   writeCfAccount(cfAccount);
-  return { keys, custom, cfAccount };
+  writeCfOauthClientId(cfOauthClientId);
+  writeCfOauthEnabled(cfOauth);
+  return { keys, custom, cfAccount, cfOauthClientId, cfOauth };
 }
 
 function bridgeExtras(models: string[]): string[] {
@@ -196,6 +219,8 @@ export const useCloud = create<CloudState>((set, get) => ({
   providerKeys: initialKeys,
   providerModels: initialModels,
   cfAccount: readCfAccount(),
+  cfOauthClientId: readCfOauthClientId(),
+  cfOauth: readCfOauthEnabled(),
   activeProvider: storedActiveProvider(),
   customProvider: initialCustom,
   chatModel:
@@ -367,12 +392,16 @@ export const useCloud = create<CloudState>((set, get) => ({
         const merged = applyAiKeysResponse(res, {
           keys: get().providerKeys,
           custom: get().customProvider,
-          cfAccount: get().cfAccount
+          cfAccount: get().cfAccount,
+          cfOauthClientId: get().cfOauthClientId,
+          cfOauth: get().cfOauth
         });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
           cfAccount: merged.cfAccount,
+          cfOauthClientId: merged.cfOauthClientId,
+          cfOauth: merged.cfOauth,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
         });
@@ -429,11 +458,13 @@ export const useCloud = create<CloudState>((set, get) => ({
     if (get().serverEnabled && get().token) {
       try {
         const res = clean ? await api.setAiKey(provider, clean) : await api.deleteAiKey(provider);
-        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: get().cfAccount });
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: get().cfAccount, cfOauthClientId: get().cfOauthClientId, cfOauth: get().cfOauth });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
           cfAccount: merged.cfAccount,
+          cfOauthClientId: merged.cfOauthClientId,
+          cfOauth: merged.cfOauth,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
         });
@@ -474,11 +505,13 @@ export const useCloud = create<CloudState>((set, get) => ({
     if (get().serverEnabled && get().token) {
       try {
         const res = await api.deleteAiKey(provider);
-        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: get().cfAccount });
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: get().cfAccount, cfOauthClientId: get().cfOauthClientId, cfOauth: get().cfOauth });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
           cfAccount: merged.cfAccount,
+          cfOauthClientId: merged.cfOauthClientId,
+          cfOauth: merged.cfOauth,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, nextModels, merged.custom, bridgeExtras(get().models))
         });
@@ -501,11 +534,13 @@ export const useCloud = create<CloudState>((set, get) => ({
     if (get().serverEnabled && get().token) {
       try {
         const res = await api.setAiCustom(clean);
-        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: clean, cfAccount: get().cfAccount });
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: clean, cfAccount: get().cfAccount, cfOauthClientId: get().cfOauthClientId, cfOauth: get().cfOauth });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
           cfAccount: merged.cfAccount,
+          cfOauthClientId: merged.cfOauthClientId,
+          cfOauth: merged.cfOauth,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
         });
@@ -525,11 +560,13 @@ export const useCloud = create<CloudState>((set, get) => ({
     if (get().serverEnabled && get().token) {
       try {
         const res = await api.setAiCloudflare(clean);
-        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: clean });
+        const merged = applyAiKeysResponse(res, { keys: get().providerKeys, custom: get().customProvider, cfAccount: clean, cfOauthClientId: get().cfOauthClientId, cfOauth: get().cfOauth });
         set({
           providerKeys: merged.keys,
           customProvider: merged.custom,
           cfAccount: merged.cfAccount,
+          cfOauthClientId: merged.cfOauthClientId,
+          cfOauth: merged.cfOauth,
           localKey: merged.keys.minimax ?? '',
           models: buildModelList(merged.keys, get().providerModels, merged.custom, bridgeExtras(get().models))
         });

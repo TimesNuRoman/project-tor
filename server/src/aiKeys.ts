@@ -28,7 +28,11 @@ export interface AiCustomProvider {
 interface Store {
   keys: Record<string, string>;
   custom?: { name?: string; baseUrl?: string };
-  cloudflare?: { accountId?: string };
+  cloudflare?: {
+    accountId?: string;
+    oauthClientId?: string;
+    oauth?: { refreshToken?: string; expiresAt?: number };
+  };
   updatedAt?: number;
 }
 
@@ -80,7 +84,7 @@ function saveStore(store: Store): void {
 export interface AiKeysResponse {
   keys: Record<string, string>;
   custom: AiCustomProvider;
-  cloudflare: { accountId: string };
+  cloudflare: { accountId: string; oauthClientId: string; oauth: boolean };
 }
 
 export function getAiKeys(): AiKeysResponse {
@@ -99,7 +103,9 @@ export function getAiKeys(): AiKeysResponse {
     cloudflare: {
       accountId: /^[a-f0-9]{32}$/i.test(String(s.cloudflare?.accountId ?? '').trim())
         ? String(s.cloudflare?.accountId).trim()
-        : ''
+        : '',
+      oauthClientId: String(s.cloudflare?.oauthClientId ?? '').trim(),
+      oauth: Boolean(String(s.cloudflare?.oauth?.refreshToken ?? '').trim())
     }
   };
 }
@@ -113,6 +119,11 @@ export function setAiKey(providerRaw: unknown, keyRaw: unknown): AiKeysResponse 
   const store = loadStore();
   if (key) store.keys[provider] = key;
   else delete store.keys[provider];
+  // Ручной API-токен заменяет OAuth-подключение Cloudflare.
+  if (provider === 'cloudflare' && store.cloudflare?.oauth) {
+    const { oauth, ...rest } = store.cloudflare;
+    store.cloudflare = rest;
+  }
   if (provider === 'minimax') process.env.MINIMAX_API_KEY = key;
   saveStore(store);
   return getAiKeys();
@@ -123,19 +134,68 @@ export function removeAiKey(providerRaw: unknown): AiKeysResponse {
   if (!isProvider(provider)) throw new Error('неизвестный провайдер: ' + provider);
   const store = loadStore();
   delete store.keys[provider];
+  if (provider === 'cloudflare' && store.cloudflare?.oauth) {
+    const { oauth, ...rest } = store.cloudflare;
+    store.cloudflare = rest;
+  }
   if (provider === 'minimax') process.env.MINIMAX_API_KEY = '';
   saveStore(store);
   return getAiKeys();
 }
 
 export function setAiCloudflare(inputRaw: unknown): AiKeysResponse {
-  const raw = (inputRaw && typeof inputRaw === 'object' ? inputRaw : {}) as { accountId?: unknown };
-  const accountId = String(raw.accountId ?? '').trim();
-  if (accountId && !/^[a-f0-9]{32}$/i.test(accountId)) {
-    throw new Error('Account ID Cloudflare — 32 шестнадцатеричных символа');
-  }
+  const raw = (inputRaw && typeof inputRaw === 'object' ? inputRaw : {}) as { accountId?: unknown; oauthClientId?: unknown };
   const store = loadStore();
-  store.cloudflare = { accountId };
+  const prev = store.cloudflare ?? {};
+  let accountId = prev.accountId ?? '';
+  if ('accountId' in raw) {
+    const v = String(raw.accountId ?? '').trim();
+    if (v && !/^[a-f0-9]{32}$/i.test(v)) throw new Error('Account ID Cloudflare — 32 шестнадцатеричных символа');
+    accountId = v;
+  }
+  let oauthClientId = prev.oauthClientId ?? '';
+  if ('oauthClientId' in raw) {
+    const v = String(raw.oauthClientId ?? '').trim();
+    if (v && !/^[A-Za-z0-9._-]{8,96}$/.test(v)) throw new Error('Client ID OAuth выглядит некорректно');
+    oauthClientId = v;
+  }
+  store.cloudflare = { ...prev, accountId, oauthClientId };
+  saveStore(store);
+  return getAiKeys();
+}
+
+/** Состояние OAuth Cloudflare (если вход был через OAuth, а не ручным токеном). */
+export function getCfOAuthState(): { clientId: string; refreshToken: string; expiresAt: number } {
+  const s = loadStore();
+  return {
+    clientId: String(s.cloudflare?.oauthClientId ?? '').trim(),
+    refreshToken: String(s.cloudflare?.oauth?.refreshToken ?? '').trim(),
+    expiresAt: Number(s.cloudflare?.oauth?.expiresAt) || 0
+  };
+}
+
+export function getCfApiToken(): string {
+  return String(loadStore().keys.cloudflare ?? '').trim();
+}
+
+/** Сохранить токены OAuth Cloudflare (access — в keys.cloudflare, refresh — в cloudflare.oauth). */
+export function saveCfOAuthTokens(input: {
+  accessToken: string;
+  refreshToken?: string;
+  expiresIn?: number;
+  accountId?: string;
+  clientId?: string;
+}): AiKeysResponse {
+  const store = loadStore();
+  const prev = store.cloudflare ?? {};
+  const oauth = { ...(prev.oauth ?? {}) };
+  if (input.refreshToken) oauth.refreshToken = input.refreshToken;
+  oauth.expiresAt = Date.now() + Math.max(0, Number(input.expiresIn) || 0) * 1000;
+  const accountId =
+    input.accountId && /^[a-f0-9]{32}$/i.test(input.accountId) ? input.accountId : (prev.accountId ?? '');
+  const oauthClientId = input.clientId ? String(input.clientId).trim() : (prev.oauthClientId ?? '');
+  store.cloudflare = { ...prev, accountId, oauthClientId, oauth };
+  store.keys.cloudflare = input.accessToken;
   saveStore(store);
   return getAiKeys();
 }

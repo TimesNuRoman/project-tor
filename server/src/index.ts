@@ -14,7 +14,8 @@ function forumTagsOf(raw: unknown): string[] {
   if (typeof raw === 'string') return raw.split(/[,;]/).map((t) => t.trim().toLowerCase()).filter(Boolean).slice(0, 8);
   return [];
 }
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
 import { hashPassword, newId, signToken, verifyPassword, verifyToken } from './auth.js';
 import {
   chatRequest,
@@ -48,7 +49,16 @@ import { loadOrt, matteState, runMatte } from './matte.js';
 import { fetchPageText, searchWeb } from './webSearch.js';
 import { fetchUpdateManifest, getUpdateJob, startUpdateInstallJob, updateEnv } from './update.js';
 import { bridgeChat, bridgeStatus, resetBridgeCache, SSE_HEADERS } from './bridges.js';
-import { getAiKeys, removeAiKey, setAiCloudflare, setAiCustom, setAiKey } from './aiKeys.js';
+import {
+  getAiKeys,
+  getCfApiToken,
+  getCfOAuthState,
+  removeAiKey,
+  saveCfOAuthTokens,
+  setAiCloudflare,
+  setAiCustom,
+  setAiKey
+} from './aiKeys.js';
 import {
   BUILTIN_APPROACHES,
   CATEGORIES,
@@ -1080,25 +1090,297 @@ app.post('/api/settings/ai-cloudflare', { preHandler: requireAuth }, async (req:
 });
 
 /** Cloudflare Workers AI: ключ и Account ID берём из хранилища (или из заголовков запроса). */
-function cfCreds(req: any): { token: string; accountId: string } {
+/* ===== Cloudflare OAuth (Authorization Code + PKCE, как wrangler login) ===== */
+
+const CF_API_BASE = (process.env.PANEL_CF_API_BASE || 'https://api.cloudflare.com/client/v4').replace(/\/+$/, '');
+const CF_OAUTH_AUTH_URL = process.env.PANEL_CF_OAUTH_AUTH_URL || 'https://dash.cloudflare.com/oauth2/auth';
+const CF_OAUTH_TOKEN_URL = process.env.PANEL_CF_OAUTH_TOKEN_URL || 'https://dash.cloudflare.com/oauth2/token';
+const CF_OAUTH_REDIRECT = process.env.PANEL_CF_OAUTH_REDIRECT || 'http://localhost:8976/oauth/callback';
+const CF_OAUTH_SCOPES = 'account-settings.read ai.read ai.write account-analytics.read offline_access';
+const CF_OAUTH_TTL_MS = 10 * 60 * 1000;
+
+interface CfOAuthPending {
+  state: string;
+  verifier: string;
+  clientId: string;
+  redirectUri: string;
+  createdAt: number;
+}
+
+let cfOAuthPending: CfOAuthPending | null = null;
+let cfOAuthResult: { status: 'idle' | 'pending' | 'done' | 'error'; error?: string; accountId?: string; at: number } = {
+  status: 'idle',
+  at: 0
+};
+let cfOAuthServer: ReturnType<typeof createServer> | null = null;
+
+function escapeHtml(s: string): string {
+  const map: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+  return String(s ?? '').replace(/[&<>"']/g, (c) => map[c] || c);
+}
+
+function cfOAuthPage(title: string, body: string): string {
+  return (
+    '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+    '<title>' + escapeHtml(title) + '</title><style>body{margin:0;background:#f4f2ee;color:#12161c;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}' +
+    '.card{max-width:520px;margin:12vh auto;padding:28px 30px;background:#fff;border:1px solid #e6e9ed;border-radius:20px}' +
+    'h2{margin:0 0 10px;font-size:22px}p{margin:0 0 10px;color:#374151}b{color:#12161c}</style></head><body><div class="card">' +
+    body +
+    '</div></body></html>'
+  );
+}
+
+async function cfRefreshAccessToken(force = false): Promise<string> {
+  const oauth = getCfOAuthState();
+  if (!oauth.refreshToken || !oauth.clientId) return '';
+  if (!force && oauth.expiresAt > Date.now() + 30000) {
+    const cur = getCfApiToken();
+    if (cur) return cur;
+  }
+  const body = new URLSearchParams({
+    grant_type: 'refresh_token',
+    client_id: oauth.clientId,
+    refresh_token: oauth.refreshToken
+  });
+  const res = await fetch(CF_OAUTH_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+    body
+  });
+  const json: any = await res.json().catch(() => null);
+  if (!res.ok || !json?.access_token) {
+    throw new Error(
+      'Не удалось обновить OAuth-токен Cloudflare: ' + String(json?.error_description || json?.error || 'код ' + res.status)
+    );
+  }
+  saveCfOAuthTokens({
+    accessToken: String(json.access_token),
+    ...(json.refresh_token ? { refreshToken: String(json.refresh_token) } : {}),
+    expiresIn: Number(json.expires_in) || 0,
+    clientId: oauth.clientId
+  });
+  return String(json.access_token);
+}
+
+async function cfCreds(req: any): Promise<{ token: string; accountId: string }> {
   const k = getAiKeys();
-  const token = String(req.headers?.['x-cf-token'] ?? '').trim() || String(k.keys.cloudflare ?? '');
   const rawAcc = String(req.headers?.['x-cf-account'] ?? '').trim() || String(k.cloudflare?.accountId ?? '');
   const accountId = /^[a-f0-9]{32}$/i.test(rawAcc) ? rawAcc : '';
+  const oauth = getCfOAuthState();
+  if (oauth.refreshToken) {
+    try {
+      const token = await cfRefreshAccessToken(false);
+      if (token) return { token, accountId };
+    } catch {
+      /* попробуем текущий токен ниже */
+    }
+  }
+  const token = String(req.headers?.['x-cf-token'] ?? '').trim() || String(k.keys.cloudflare ?? '');
   return { token, accountId };
 }
+
+async function handleCfOAuthCallback(url: URL): Promise<{ status: number; html: string }> {
+  const state = url.searchParams.get('state') || '';
+  const code = url.searchParams.get('code') || '';
+  const err = url.searchParams.get('error');
+  const pending = cfOAuthPending;
+  if (err) {
+    const msg = url.searchParams.get('error_description') || err;
+    cfOAuthResult = { status: 'error', error: msg, at: Date.now() };
+    if (pending && state === pending.state) cfOAuthPending = null;
+    return {
+      status: 200,
+      html: cfOAuthPage(
+        'Вход не выполнен',
+        '<h2>Вход не выполнен</h2><p><b>' + escapeHtml(msg) + '</b></p><p>Можно закрыть вкладку и попробовать снова в Project Tor.</p>'
+      )
+    };
+  }
+  if (!pending || !state || state !== pending.state || !code) {
+    cfOAuthResult = { status: 'error', error: 'Ответ Cloudflare не совпал с начатым входом', at: Date.now() };
+    return {
+      status: 400,
+      html: cfOAuthPage(
+        'Ошибка входа',
+        '<h2>Ошибка входа</h2><p>Ответ не совпал с начатым входом. Вернись в Project Tor и нажми «Войти через Cloudflare» ещё раз.</p>'
+      )
+    };
+  }
+  cfOAuthPending = null;
+  try {
+    const body = new URLSearchParams({
+      grant_type: 'authorization_code',
+      client_id: pending.clientId,
+      code,
+      redirect_uri: pending.redirectUri,
+      code_verifier: pending.verifier
+    });
+    const tr = await fetch(CF_OAUTH_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
+      body
+    });
+    const tj: any = await tr.json().catch(() => null);
+    if (!tr.ok || !tj?.access_token) {
+      throw new Error(String(tj?.error_description || tj?.error || 'код ' + tr.status));
+    }
+    let accountId = '';
+    try {
+      const ar = await fetch(CF_API_BASE + '/accounts', {
+        headers: { authorization: 'Bearer ' + String(tj.access_token), accept: 'application/json' }
+      });
+      const aj: any = await ar.json().catch(() => null);
+      const list: any[] = Array.isArray(aj?.result) ? aj.result : [];
+      const hit = list.find((a: any) => a && typeof a.id === 'string' && /^[a-f0-9]{32}$/i.test(a.id));
+      if (hit) accountId = hit.id;
+    } catch {
+      /* Account ID можно вписать вручную */
+    }
+    saveCfOAuthTokens({
+      accessToken: String(tj.access_token),
+      ...(tj.refresh_token ? { refreshToken: String(tj.refresh_token) } : {}),
+      expiresIn: Number(tj.expires_in) || 0,
+      accountId,
+      clientId: pending.clientId
+    });
+    cfOAuthResult = { status: 'done', accountId, at: Date.now() };
+    return {
+      status: 200,
+      html: cfOAuthPage(
+        'Cloudflare подключён',
+        '<h2>Cloudflare подключён ✓</h2><p>Project Tor получил доступ к Workers AI' +
+          (accountId ? ' (аккаунт ' + accountId.slice(0, 8) + '…)' : '') +
+          '.</p><p>Можно закрыть вкладку и вернуться в Project Tor.</p>'
+      )
+    };
+  } catch (e) {
+    const msg = String((e as Error)?.message || e);
+    cfOAuthResult = { status: 'error', error: msg, at: Date.now() };
+    return {
+      status: 200,
+      html: cfOAuthPage(
+        'Ошибка Cloudflare',
+        '<h2>Не удалось обменять код</h2><p><b>' + escapeHtml(msg) + '</b></p><p>Закрой вкладку и попробуй снова.</p>'
+      )
+    };
+  }
+}
+
+function startCfOAuthListener(redirectUri: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    try {
+      cfOAuthServer?.close();
+    } catch {
+      /* не слушал */
+    }
+    cfOAuthServer = null;
+    let u: URL;
+    try {
+      u = new URL(redirectUri);
+    } catch {
+      reject(new Error('Некорректный redirect URI: ' + redirectUri));
+      return;
+    }
+    const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+    const srv = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url || '/', redirectUri);
+        if (url.pathname !== u.pathname) {
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('not found');
+          return;
+        }
+        const out = await handleCfOAuthCallback(url);
+        res.writeHead(out.status, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(out.html);
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(String(e));
+      } finally {
+        try {
+          srv.close();
+        } catch {
+          /* уже закрыт */
+        }
+        if (cfOAuthServer === srv) cfOAuthServer = null;
+      }
+    });
+    srv.on('error', (e: any) => {
+      cfOAuthServer = null;
+      reject(
+        new Error(
+          e?.code === 'EADDRINUSE'
+            ? 'Порт ' + port + ' занят другой программой — закрой её и попробуй снова'
+            : String(e?.message || e)
+        )
+      );
+    });
+    srv.listen(port, () => {
+      cfOAuthServer = srv;
+      resolve();
+    });
+  });
+}
+
+app.post('/api/cf/oauth/start', { preHandler: requireAuth }, async (req: any, reply: any) => {
+  try {
+    const store = getAiKeys();
+    const fromBody = String(req.body?.clientId ?? '').trim();
+    const clientId = fromBody || String(store.cloudflare?.oauthClientId ?? '');
+    if (!clientId) {
+      return reply.code(400).send({ error: 'Нужен OAuth Client ID из Cloudflare: Manage Account → OAuth clients → Create client' });
+    }
+    if (!/^[A-Za-z0-9._-]{8,96}$/.test(clientId)) {
+      return reply.code(400).send({ error: 'OAuth Client ID выглядит некорректно' });
+    }
+    setAiCloudflare({ oauthClientId: clientId });
+    const redirectUri = CF_OAUTH_REDIRECT;
+    await startCfOAuthListener(redirectUri);
+    const verifier = randomBytes(48).toString('base64url');
+    const challenge = createHash('sha256').update(verifier).digest('base64url');
+    const state = randomBytes(16).toString('hex');
+    cfOAuthPending = { state, verifier, clientId, redirectUri, createdAt: Date.now() };
+    cfOAuthResult = { status: 'pending', at: Date.now() };
+    const timer = setTimeout(() => {
+      if (cfOAuthPending && Date.now() - cfOAuthPending.createdAt >= CF_OAUTH_TTL_MS) {
+        cfOAuthPending = null;
+        try {
+          cfOAuthServer?.close();
+        } catch {
+          /* уже закрыт */
+        }
+        cfOAuthServer = null;
+        cfOAuthResult = { status: 'error', error: 'Время на вход истекло — попробуй снова', at: Date.now() };
+      }
+    }, CF_OAUTH_TTL_MS + 500);
+    timer.unref?.();
+    const auth = new URL(CF_OAUTH_AUTH_URL);
+    auth.searchParams.set('response_type', 'code');
+    auth.searchParams.set('client_id', clientId);
+    auth.searchParams.set('redirect_uri', redirectUri);
+    auth.searchParams.set('scope', CF_OAUTH_SCOPES);
+    auth.searchParams.set('state', state);
+    auth.searchParams.set('code_challenge', challenge);
+    auth.searchParams.set('code_challenge_method', 'S256');
+    return { url: auth.toString(), redirectUri };
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error)?.message || 'Не удалось начать вход через Cloudflare' });
+  }
+});
+
+app.get('/api/cf/oauth/status', { preHandler: requireAuth }, async () => cfOAuthResult);
 
 /**
  * Прокси Cloudflare Workers AI: у api.cloudflare.com нет CORS-заголовков, поэтому
  * браузер не может обращаться к нему напрямую — запросы идут через личный сервер.
  */
 app.get('/api/cf/accounts', { preHandler: requireAuth }, async (req: any, reply: any) => {
-  const { token } = cfCreds(req);
+  const { token } = await cfCreds(req);
   if (!token) {
     return reply.code(400).send({ success: false, errors: [{ message: 'Сначала сохрани API-токен Cloudflare в настройках' }] });
   }
   try {
-    const res = await fetch('https://api.cloudflare.com/client/v4/accounts', {
+    const res = await fetch(CF_API_BASE + '/accounts', {
       headers: { authorization: 'Bearer ' + token, accept: 'application/json' }
     });
     const text = await res.text();
@@ -1109,7 +1391,7 @@ app.get('/api/cf/accounts', { preHandler: requireAuth }, async (req: any, reply:
 });
 
 app.get('/api/cf/models', { preHandler: requireAuth }, async (req: any, reply: any) => {
-  const { token, accountId } = cfCreds(req);
+  const { token, accountId } = await cfCreds(req);
   if (!token) {
     return reply.code(400).send({ success: false, errors: [{ message: 'Сначала сохрани API-токен Cloudflare в настройках' }] });
   }
@@ -1122,7 +1404,7 @@ app.get('/api/cf/models', { preHandler: requireAuth }, async (req: any, reply: a
     if (v !== undefined && String(v) !== '') qs.set(key, String(v));
   }
   const url =
-    'https://api.cloudflare.com/client/v4/accounts/' +
+    CF_API_BASE + '/accounts/' +
     encodeURIComponent(accountId) +
     '/ai/models/search' +
     (qs.toString() ? '?' + qs.toString() : '');
@@ -1136,12 +1418,12 @@ app.get('/api/cf/models', { preHandler: requireAuth }, async (req: any, reply: a
 });
 
 app.post('/api/cf/graphql', { preHandler: requireAuth }, async (req: any, reply: any) => {
-  const { token } = cfCreds(req);
+  const { token } = await cfCreds(req);
   if (!token) {
     return reply.code(400).send({ errors: [{ message: 'Сначала сохрани API-токен Cloudflare в настройках' }] });
   }
   try {
-    const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+    const res = await fetch(CF_API_BASE + '/graphql', {
       method: 'POST',
       headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', accept: 'application/json' },
       body: JSON.stringify(req.body ?? {})
@@ -1154,13 +1436,13 @@ app.post('/api/cf/graphql', { preHandler: requireAuth }, async (req: any, reply:
 });
 
 app.post('/api/cf/chat', { preHandler: requireAuth }, async (req: any, reply: any) => {
-  const { token, accountId } = cfCreds(req);
+  const { token, accountId } = await cfCreds(req);
   if (!token) return reply.code(400).send({ error: 'Сначала сохрани API-токен Cloudflare в настройках' });
   if (!accountId) return reply.code(400).send({ error: 'Не указан Account ID Cloudflare' });
   let up: Response;
   try {
     up = await fetch(
-      'https://api.cloudflare.com/client/v4/accounts/' + encodeURIComponent(accountId) + '/ai/v1/chat/completions',
+      CF_API_BASE + '/accounts/' + encodeURIComponent(accountId) + '/ai/v1/chat/completions',
       {
         method: 'POST',
         headers: {

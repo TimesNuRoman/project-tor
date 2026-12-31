@@ -304,6 +304,8 @@ const LS_KEYS = 'panel.providerKeys.v1';
 const LS_CUSTOM = 'panel.customProvider.v1';
 const LS_MODELS = 'panel.providerModels.v1';
 const LS_CF_ACCOUNT = 'panel.cfAccount.v1';
+const LS_CF_OAUTH_CLIENT = 'panel.cfOauthClientId.v1';
+const LS_CF_OAUTH_ON = 'panel.cfOauth.v1';
 
 function lsGet(key: string): string | null {
   try {
@@ -440,6 +442,23 @@ export function readCfAccount(): string {
 export function writeCfAccount(accountId: string): void {
   const v = String(accountId ?? '').trim();
   lsSet(LS_CF_ACCOUNT, /^[a-f0-9]{32}$/i.test(v) ? v : '');
+}
+
+/** OAuth-подключение Cloudflare: Client ID и флаг «вход выполнен через OAuth». */
+export function readCfOauthClientId(): string {
+  return String(lsGet(LS_CF_OAUTH_CLIENT) ?? '').trim();
+}
+
+export function writeCfOauthClientId(v: string): void {
+  lsSet(LS_CF_OAUTH_CLIENT, String(v ?? '').trim());
+}
+
+export function readCfOauthEnabled(): boolean {
+  return lsGet(LS_CF_OAUTH_ON) === '1';
+}
+
+export function writeCfOauthEnabled(on: boolean): void {
+  lsSet(LS_CF_OAUTH_ON, on ? '1' : '');
 }
 
 /** Есть ли ключ (или настроенный адрес) для модели. */
