@@ -27,6 +27,15 @@ await build({
   sourcemap: false,
   legalComments: 'none',
   alias: { 'better-sqlite3': resolve(here, '../server-shim/sqlite.cjs') },
+  // OAuth-приложения Project Tor (Cloudflare и GitHub) вшиваются в серверный бандл
+  // установщика из секретов сборки; в исходниках и в dev их нет.
+  define: {
+    __PANEL_BUILT_ENV__: JSON.stringify({
+      PANEL_CF_OAUTH_CLIENT_ID: process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '',
+      GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID ?? '',
+      GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET ?? ''
+    })
+  },
   // нативный движок вырезания фона: .node и .dll в бандл не завернуть — кладём node_modules рядом
   external: ['onnxruntime-node'],
   // CJS-зависимости зовут require('node:…') и __dirname — в ESM-сборке даём им настоящие require/__dirname.

@@ -16,6 +16,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { builtEnv } from './builtEnv.js';
 
 export type GhSource = 'server' | 'env' | 'gh';
 
@@ -96,7 +97,11 @@ function oauthBase(): string {
 }
 
 function clientId(): string {
-  return String(process.env.GITHUB_CLIENT_ID ?? '').trim() || String(loadConfig().oauthClientId ?? '').trim();
+  return (
+    String(process.env.GITHUB_CLIENT_ID ?? '').trim() ||
+    String(loadConfig().oauthClientId ?? '').trim() ||
+    builtEnv('GITHUB_CLIENT_ID')
+  );
 }
 
 /* ---------------- токен: сохранённый, окружение, GitHub CLI ---------------- */
@@ -437,11 +442,16 @@ function ghOAuthCallback(): string {
 }
 
 function ghOAuthSecret(cfg: GhConfig): string {
-  return String(cfg.oauthClientSecret ?? '').trim() || String(process.env.GITHUB_CLIENT_SECRET ?? '').trim();
+  return (
+    String(cfg.oauthClientSecret ?? '').trim() ||
+    String(process.env.GITHUB_CLIENT_SECRET ?? '').trim() ||
+    builtEnv('GITHUB_CLIENT_SECRET')
+  );
 }
 
 function oauthFields(cfg: GhConfig): Pick<GhStatus, 'oauthClientId' | 'oauthSecretSet' | 'oauthCallback'> {
-  const cid = String(cfg.oauthClientId ?? '').trim() || String(process.env.GITHUB_CLIENT_ID ?? '').trim();
+  const cid =
+    String(cfg.oauthClientId ?? '').trim() || String(process.env.GITHUB_CLIENT_ID ?? '').trim() || builtEnv('GITHUB_CLIENT_ID');
   return {
     ...(cid ? { oauthClientId: cid } : {}),
     oauthSecretSet: !!ghOAuthSecret(cfg),
@@ -625,7 +635,10 @@ function startGhOAuthListener(redirectUri: string): Promise<void> {
 async function ghOAuthStart(body: any): Promise<{ ok: boolean; error?: string; url?: string; redirectUri?: string }> {
   const cfg = loadConfig();
   const clientId =
-    String(body?.clientId ?? '').trim() || String(cfg.oauthClientId ?? '').trim() || String(process.env.GITHUB_CLIENT_ID ?? '').trim();
+    String(body?.clientId ?? '').trim() ||
+    String(cfg.oauthClientId ?? '').trim() ||
+    String(process.env.GITHUB_CLIENT_ID ?? '').trim() ||
+    builtEnv('GITHUB_CLIENT_ID');
   const clientSecret = String(body?.clientSecret ?? '').trim() || ghOAuthSecret(cfg);
   if (!clientId) {
     return { ok: false, error: 'Нужен Client ID OAuth-приложения GitHub (Settings → Developer settings → OAuth Apps)' };

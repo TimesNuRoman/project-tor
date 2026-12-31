@@ -4,6 +4,7 @@ import fastifyStatic from '@fastify/static';
 import websocket from '@fastify/websocket';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { builtEnv } from './builtEnv.js';
 import { Readable } from 'node:stream';
 import { openDb } from './db.js';
 import { registerForum } from './forum.js';
@@ -1327,7 +1328,10 @@ app.post('/api/cf/oauth/start', { preHandler: requireAuth }, async (req: any, re
     const store = getAiKeys();
     const fromBody = String(req.body?.clientId ?? '').trim();
     const clientId =
-      fromBody || String(store.cloudflare?.oauthClientId ?? '').trim() || String(process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '').trim();
+      fromBody ||
+      String(store.cloudflare?.oauthClientId ?? '').trim() ||
+      String(process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '').trim() ||
+      builtEnv('PANEL_CF_OAUTH_CLIENT_ID');
     if (!clientId) {
       return reply.code(400).send({ error: 'Нужен OAuth Client ID из Cloudflare: Manage Account → OAuth clients → Create client' });
     }

@@ -72,6 +72,10 @@ jobs:
 
       - name: Сервер и sidecar для Windows
         working-directory: apps/desktop
+        env:
+          PANEL_CF_OAUTH_CLIENT_ID: ${{ secrets.PANEL_CF_OAUTH_CLIENT_ID }}
+          GITHUB_CLIENT_ID: ${{ secrets.GITHUB_CLIENT_ID }}
+          GITHUB_CLIENT_SECRET: ${{ secrets.GITHUB_CLIENT_SECRET }}
         run: |
           npm run server -- --ort win32-x64
           npm run sidecar -- --target x86_64-pc-windows-msvc

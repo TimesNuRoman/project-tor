@@ -4,6 +4,7 @@
  */
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { builtEnv } from './builtEnv.js';
 
 export const AI_KEY_PROVIDERS = [
   'minimax',
@@ -104,7 +105,10 @@ export function getAiKeys(): AiKeysResponse {
       accountId: /^[a-f0-9]{32}$/i.test(String(s.cloudflare?.accountId ?? '').trim())
         ? String(s.cloudflare?.accountId).trim()
         : '',
-      oauthClientId: String(s.cloudflare?.oauthClientId ?? '').trim() || String(process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '').trim(),
+      oauthClientId:
+        String(s.cloudflare?.oauthClientId ?? '').trim() ||
+        String(process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '').trim() ||
+        builtEnv('PANEL_CF_OAUTH_CLIENT_ID'),
       oauth: Boolean(String(s.cloudflare?.oauth?.refreshToken ?? '').trim())
     }
   };
