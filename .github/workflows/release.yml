@@ -107,4 +107,7 @@ jobs:
 
       - name: Лендинг на Cloudflare Pages
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && inputs.mode != 'build' }}
-        run: npx --yes wrangler pages deploy landing --project-name=projecttor --branch=main
+        # Важно: запускать из папки landing — Wrangler ищет functions/ и wrangler.toml (KV META_TOKENS)
+        # в текущей директории; из корня репозитория Functions не попадали в деплой.
+        working-directory: landing
+        run: npx --yes wrangler pages deploy . --project-name=projecttor --branch=main
