@@ -1105,13 +1105,15 @@ export default function IntegrationsScreen({
       <div className="pm-scroll">
         <div className="pg">
           <header className="st-top">
-            <button
-              className="st-back"
-              onClick={() => (page === 'list' ? onBack() : goPage('list'))}
-              aria-label={page === 'list' ? 'На главную' : 'Назад к интеграциям'}
-            >
-              <Icon name="arrowLeft" size={20} />
-            </button>
+            {page !== 'list' ? (
+              <button
+                className="st-back"
+                onClick={() => goPage('list')}
+                aria-label="Назад к интеграциям"
+              >
+                <Icon name="arrowLeft" size={20} />
+              </button>
+            ) : null}
             <h1>{pageTitle[page]}</h1>
           </header>
 
