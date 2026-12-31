@@ -53,7 +53,6 @@ import {
   type DriveStatus
 } from '../lib/drive';
 import {
-  googleConfig,
   googleDisconnect,
   googleOauthStart,
   googleOauthStatus,
@@ -61,7 +60,6 @@ import {
   type GoogleStatus
 } from '../lib/google';
 import {
-  yandexConfig,
   yandexDisconnect,
   yandexOauthStart,
   yandexOauthStatus,
@@ -193,24 +191,13 @@ export default function IntegrationsScreen({
   const drvFileRef = useRef<HTMLInputElement | null>(null);
   // Google: вход одного аккаунта, Gmail, Drive, Поиск, SEO.
   const [gg, setGg] = useState<{ state: 'loading' | 'ready' | 'off'; st?: GoogleStatus; error?: string }>({ state: 'loading' });
-  const [ggClientId, setGgClientId] = useState('');
-  const [ggClientSecret, setGgClientSecret] = useState('');
   const [ggOauthBusy, setGgOauthBusy] = useState(false);
   const [ggNote, setGgNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [ggApiKey, setGgApiKey] = useState('');
-  const [ggCx, setGgCx] = useState('');
-  const [ggCfgBusy, setGgCfgBusy] = useState(false);
   const ggOauthTimer = useRef<number | null>(null);
   // Яндекс: вход одного аккаунта, Почта, Диск, Поиск, Вебмастер, Метрика.
   const [yy, setYy] = useState<{ state: 'loading' | 'ready' | 'off'; st?: YandexStatus; error?: string }>({ state: 'loading' });
-  const [yyClientId, setYyClientId] = useState('');
-  const [yyClientSecret, setYyClientSecret] = useState('');
   const [yyOauthBusy, setYyOauthBusy] = useState(false);
   const [yyNote, setYyNote] = useState<{ ok: boolean; text: string } | null>(null);
-  const [yySearchKey, setYySearchKey] = useState('');
-  const [yyFolderId, setYyFolderId] = useState('');
-  const [yyMailPass, setYyMailPass] = useState('');
-  const [yyCfgBusy, setYyCfgBusy] = useState(false);
   const yyOauthTimer = useRef<number | null>(null);
   // Threads (Meta): одна строка-подпись в списке интеграций; сама страница — ThreadsPanel.
   const [thSummary, setThSummary] = useState('проверяем подключение…');
@@ -284,20 +271,10 @@ export default function IntegrationsScreen({
 
   const startGithubOauth = async () => {
     if (ghOauthBusy) return;
-    const cid = ghClientId.trim();
-    const secret = ghClientSecret.trim();
-    if (!cid) {
-      setGhOauthNote({ ok: false, text: 'Вставь Client ID OAuth-приложения GitHub' });
-      return;
-    }
-    if (!secret && !gh.st?.oauthSecretSet) {
-      setGhOauthNote({ ok: false, text: 'Вставь Client Secret OAuth-приложения GitHub' });
-      return;
-    }
     setGhOauthBusy(true);
     setGhOauthNote(null);
     try {
-      const r = await ghOauthStart(cid, secret);
+      const r = await ghOauthStart('', '');
       if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку GitHub');
       openExternal(r.url);
       setGhOauthNote({ ok: true, text: 'Открыли GitHub в браузере — нажми Authorize. Ждём подтверждение…' });
@@ -309,7 +286,6 @@ export default function IntegrationsScreen({
             const fresh = await ghStatus(true);
             setGh({ state: 'ready', st: fresh });
             setGhOauthBusy(false);
-            setGhClientSecret('');
             const doneText = 'GitHub подключён через OAuth' + (st.login ? ': @' + st.login : '');
             setGhOauthNote({ ok: true, text: doneText });
             setGhNote({ ok: true, text: doneText });
@@ -949,7 +925,6 @@ export default function IntegrationsScreen({
     try {
       const st = await yandexStatus();
       setYy({ state: 'ready', st });
-      if (st.clientId) setYyClientId((v) => v || st.clientId || '');
     } catch (err) {
       setYy({ state: 'off', error: (err as Error)?.message ?? 'не удалось проверить Яндекс' });
     }
@@ -957,20 +932,10 @@ export default function IntegrationsScreen({
 
   const startYandexOauth = async () => {
     if (yyOauthBusy) return;
-    const cid = yyClientId.trim();
-    const secret = yyClientSecret.trim();
-    if (!cid) {
-      setYyNote({ ok: false, text: 'Вставь Client ID приложения Яндекса' });
-      return;
-    }
-    if (!secret && !yy.st?.clientSecretSet) {
-      setYyNote({ ok: false, text: 'Вставь Client Secret приложения Яндекса' });
-      return;
-    }
     setYyOauthBusy(true);
     setYyNote(null);
     try {
-      const r = await yandexOauthStart(cid, secret);
+      const r = await yandexOauthStart('', '');
       if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку Яндекса');
       openExternal(r.url);
       setYyNote({ ok: true, text: 'Открыли Яндекс в браузере — войди и разреши доступ. Ждём подтверждение…' });
@@ -982,7 +947,6 @@ export default function IntegrationsScreen({
             const fresh = await yandexStatus();
             setYy({ state: 'ready', st: fresh });
             setYyOauthBusy(false);
-            setYyClientSecret('');
             const doneText = 'Яндекс подключён' + (st.email || fresh.email ? ': ' + (st.email || fresh.email) : '');
             setYyNote({ ok: true, text: doneText });
             return;
@@ -1009,29 +973,6 @@ export default function IntegrationsScreen({
     }
   };
 
-  const saveYandexConfig = async () => {
-    if (yyCfgBusy) return;
-    setYyCfgBusy(true);
-    setYyNote(null);
-    try {
-      const body: { searchApiKey?: string; searchFolderId?: string; mailPassword?: string } = {};
-      if (yySearchKey.trim()) body.searchApiKey = yySearchKey.trim();
-      if (yyFolderId.trim()) body.searchFolderId = yyFolderId.trim();
-      if (yyMailPass.trim()) body.mailPassword = yyMailPass.trim();
-      const st = await yandexConfig(body);
-      setYy({ state: 'ready', st });
-      setYySearchKey('');
-      setYyFolderId('');
-      setYyMailPass('');
-      const ready = st.searchReady ? 'Поиск Яндекса настроен' : 'Сохранено';
-      setYyNote({ ok: true, text: ready + (st.mailConfigured ? ' · Почта готова' : '') });
-    } catch (err) {
-      setYyNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить настройки Яндекса' });
-    } finally {
-      setYyCfgBusy(false);
-    }
-  };
-
   const disconnectYandex = async () => {
     try {
       const st = await yandexDisconnect();
@@ -1047,7 +988,6 @@ export default function IntegrationsScreen({
     try {
       const st = await googleStatus();
       setGg({ state: 'ready', st });
-      if (st.clientId) setGgClientId((v) => v || st.clientId || '');
     } catch (err) {
       setGg({ state: 'off', error: (err as Error)?.message ?? 'не удалось проверить Google' });
     }
@@ -1055,20 +995,10 @@ export default function IntegrationsScreen({
 
   const startGoogleOauth = async () => {
     if (ggOauthBusy) return;
-    const cid = ggClientId.trim();
-    const secret = ggClientSecret.trim();
-    if (!cid) {
-      setGgNote({ ok: false, text: 'Вставь Client ID OAuth-клиента Google' });
-      return;
-    }
-    if (!secret && !gg.st?.clientSecretSet) {
-      setGgNote({ ok: false, text: 'Вставь Client Secret OAuth-клиента Google' });
-      return;
-    }
     setGgOauthBusy(true);
     setGgNote(null);
     try {
-      const r = await googleOauthStart(cid, secret);
+      const r = await googleOauthStart('', '');
       if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку Google');
       openExternal(r.url);
       setGgNote({ ok: true, text: 'Открыли Google в браузере — выбери аккаунт и разреши доступ. Ждём подтверждение…' });
@@ -1080,7 +1010,6 @@ export default function IntegrationsScreen({
             const fresh = await googleStatus();
             setGg({ state: 'ready', st: fresh });
             setGgOauthBusy(false);
-            setGgClientSecret('');
             const doneText = 'Google подключён' + (st.email || fresh.email ? ': ' + (st.email || fresh.email) : '');
             setGgNote({ ok: true, text: doneText });
             return;
@@ -1104,23 +1033,6 @@ export default function IntegrationsScreen({
     } catch (err) {
       setGgOauthBusy(false);
       setGgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось начать вход через Google' });
-    }
-  };
-
-  const saveGoogleSearch = async () => {
-    if (ggCfgBusy) return;
-    setGgCfgBusy(true);
-    setGgNote(null);
-    try {
-      const st = await googleConfig({ apiKey: ggApiKey.trim(), searchCx: ggCx.trim() });
-      setGg({ state: 'ready', st });
-      setGgApiKey('');
-      setGgCx('');
-      setGgNote({ ok: true, text: st.searchReady ? 'Google Поиск настроен — ключ и CX сохранены' : 'Сохранено; укажи и API-ключ, и CX, чтобы включить Google Поиск' });
-    } catch (err) {
-      setGgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось сохранить настройки Google' });
-    } finally {
-      setGgCfgBusy(false);
     }
   };
 
@@ -2562,141 +2474,33 @@ export default function IntegrationsScreen({
               </section>
             ) : (
               <section className="st-card" data-github="setup">
-                <p className="st-note">
-                  GitHub не подключён. Подключи аккаунт — и агент сможет работать с твоими репозиториями: смотреть issues и
-                  pull request, создавать их, читать и коммитить файлы, искать по GitHub и проверять уведомления.
-                </p>
+                <p className="st-note">Войдите через GitHub, чтобы агент мог работать с репозиториями, issues, pull request'ами и файлами.</p>
                 {gh.st?.invalid ? (
                   <p className="st-note gh-err" data-github="invalid">
-                    Сохранённый токен не принят: {gh.st.error || 'проверь его и подключи заново'}
+                    Сохранённый токен не принят: {gh.st.error || 'войдите заново'}
                   </p>
                 ) : null}
-                <ol className="st-steps">
-                  <li>
-                    Открой{' '}
-                    <a className="st-link" href={GH_TOKEN_URL} target="_blank" rel="noreferrer" data-github="token-link">
-                      создание токена на GitHub
-                    </a>{' '}
-                    (права repo, read:user, notifications, read:org, gist уже отмечены) и нажми «Generate token».
-                  </li>
-                  <li>Скопируй токен (начинается на ghp_ или github_pat_) и вставь сюда:</li>
-                </ol>
-                <div className="st-row" style={{ marginTop: 8 }}>
-                  <input
-                    className="st-input"
-                    data-github="token"
-                    type="password"
-                    autoComplete="off"
-                    placeholder="ghp_… или github_pat_…"
-                    value={ghToken}
-                    onChange={(e) => setGhToken(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void connectGithub();
-                    }}
-                  />
-                </div>
                 <div className="st-row" style={{ marginTop: 10 }}>
                   <button
                     className="st-btn"
-                    data-github="connect"
-                    disabled={ghBusy || !ghToken.trim()}
-                    onClick={() => void connectGithub()}
+                    data-github="oauth-start"
+                    disabled={ghOauthBusy}
+                    onClick={() => void startGithubOauth()}
                   >
-                    {ghBusy ? 'Проверяем токен…' : 'Подключить GitHub'}
-                  </button>
-                  {gh.st?.deviceFlow ? (
-                    <button className="st-btn ghost" data-github="device" disabled={ghBusy} onClick={() => void startDevice()}>
-                      Войти по коду GitHub
-                    </button>
-                  ) : null}
-                  <button className="st-btn ghost" data-github="refresh" disabled={ghBusy} onClick={() => void refreshGithub()}>
-                    Проверить снова
+                    <Icon name={ghOauthBusy ? 'clock' : 'link'} size={16} />
+                    {ghOauthBusy ? 'Ждём подтверждение…' : 'Войти через GitHub'}
                   </button>
                 </div>
-                <div className="st-cf-oauth" data-github="oauth" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
-                  <div className="st-row-between">
-                    <span className="st-label">Или войти через GitHub (OAuth)</span>
-                    <span className={'st-badge' + (gh.st?.oauthClientId ? ' is-on' : '')} data-github="oauth-badge">
-                      {gh.st?.oauthClientId ? 'OAuth настроен' : 'не настроен'}
-                    </span>
-                  </div>
-                  <p className="st-note">
-                    Один раз создай OAuth App: GitHub → Settings → Developer settings → OAuth Apps → New OAuth App.
-                    Authorization callback URL — <code>{gh.st?.oauthCallback || 'http://localhost:8977/oauth/github/callback'}</code>.
-                    Вставь Client ID и Client Secret — дальше вход одной кнопкой, токен сохранится на сервере.
+                {ghOauthNote ? (
+                  <p className={'st-note ' + (ghOauthNote.ok ? 'gh-ok' : 'gh-err')} data-github="oauth-note">
+                    {ghOauthNote.text}
                   </p>
-                  <div className="st-row">
-                    <input
-                      className="st-input"
-                      data-github="oauth-client"
-                      placeholder="Client ID OAuth-приложения"
-                      value={ghClientId}
-                      spellCheck={false}
-                      autoCapitalize="none"
-                      onChange={(e) => {
-                        setGhClientId(e.target.value);
-                        setGhOauthNote(null);
-                      }}
-                    />
-                    <input
-                      className="st-input"
-                      data-github="oauth-secret"
-                      type="password"
-                      autoComplete="off"
-                      placeholder={gh.st?.oauthSecretSet ? 'Client Secret (сохранён)' : 'Client Secret'}
-                      value={ghClientSecret}
-                      onChange={(e) => {
-                        setGhClientSecret(e.target.value);
-                        setGhOauthNote(null);
-                      }}
-                    />
-                  </div>
-                  <div className="st-row" style={{ marginTop: 8 }}>
-                    <button
-                      className="st-btn"
-                      data-github="oauth-start"
-                      disabled={ghOauthBusy || !ghClientId.trim()}
-                      onClick={() => void startGithubOauth()}
-                    >
-                      <Icon name={ghOauthBusy ? 'clock' : 'link'} size={16} />
-                      {ghOauthBusy ? 'Ждём подтверждение…' : 'Войти через GitHub'}
-                    </button>
-                  </div>
-                  {ghOauthNote ? (
-                    <p className={'st-note ' + (ghOauthNote.ok ? 'gh-ok' : 'gh-err')} data-github="oauth-note">
-                      {ghOauthNote.text}
-                    </p>
-                  ) : null}
-                </div>
-                {ghDevice ? (
-                  <div data-github="device-info" style={{ marginTop: 12 }}>
-                    <p className="st-note">
-                      Введи этот код на странице{' '}
-                      <a className="st-link" href={ghDevice.verificationUri} target="_blank" rel="noreferrer">
-                        {ghDevice.verificationUri.replace(/^https?:\/\//, '')}
-                      </a>
-                      :
-                    </p>
-                    <div className="gh-code" data-github="code">
-                      {ghDevice.userCode}
-                    </div>
-                    <p className="st-note">
-                      Ждём подтверждения… Код действует до{' '}
-                      {new Date(ghDevice.expiresAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}.
-                    </p>
-                  </div>
                 ) : null}
                 {ghNote ? (
                   <p className={'st-note ' + (ghNote.ok ? 'gh-ok' : 'gh-err')} data-github="note">
                     {ghNote.text}
                   </p>
                 ) : null}
-                <p className="st-note" style={{ marginTop: 10 }}>
-                  Токен хранится{' '}
-                  {gh.st?.local ? 'только в этом браузере' : 'на твоём личном сервере (data/github.json, права 0600)'} и не
-                  попадает в запросы к ИИ. Если на компьютере уже выполнен вход через GitHub CLI (gh auth login), он
-                  подхватится сам.
-                </p>
               </section>
             )}
           </div>
@@ -2754,40 +2558,7 @@ export default function IntegrationsScreen({
                   </section>
                 ) : (
                   <section className="st-card" data-yandex="disconnected">
-                    <div className="st-row-between">
-                      <span className="st-label">Вход через Яндекс</span>
-                      <span className={'st-badge' + (yy.st?.clientId ? ' is-on' : '')} data-yandex="oauth-badge">
-                        {yy.st?.clientId ? 'OAuth настроен' : 'не настроен'}
-                      </span>
-                    </div>
-                    <p className="st-note">
-                      Создай приложение в{' '}
-                      <a className="st-link" href="https://oauth.yandex.ru/client/new" target="_blank" rel="noreferrer">
-                        oauth.yandex.ru → Мои приложения
-                      </a>{' '}
-                      (тип «Веб-сервисы») и добавь Redirect URI{' '}
-                      <b>{yy.st?.oauthCallback || 'http://localhost:8979/oauth/yandex/callback'}</b>. Отметь доступы: Почта
-                      (IMAP и SMTP), Яндекс Диск (чтение и запись), Вебмастер (проверка и статистика), Метрика, логин и email.
-                    </p>
-                    <div className="st-row" style={{ marginTop: 10 }}>
-                      <input
-                        className="st-input"
-                        data-yandex="client-id"
-                        placeholder="Client ID приложения Яндекса"
-                        value={yyClientId}
-                        onChange={(e) => setYyClientId(e.target.value)}
-                      />
-                    </div>
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <input
-                        className="st-input"
-                        type="password"
-                        data-yandex="client-secret"
-                        placeholder={yy.st?.clientSecretSet ? 'Client Secret сохранён — введи новый, чтобы сменить' : 'Client Secret'}
-                        value={yyClientSecret}
-                        onChange={(e) => setYyClientSecret(e.target.value)}
-                      />
-                    </div>
+                    <p className="st-note">Войдите через Яндекс, чтобы агент мог работать с Почтой, Диском, поиском, Вебмастером и Метрикой.</p>
                     <div className="st-row" style={{ marginTop: 10 }}>
                       <button className="st-btn" data-yandex="start" disabled={yyOauthBusy} onClick={() => void startYandexOauth()}>
                         {yyOauthBusy ? 'Ждём подтверждение…' : 'Войти через Яндекс'}
@@ -2795,54 +2566,6 @@ export default function IntegrationsScreen({
                     </div>
                   </section>
                 )}
-
-                <section className="st-card" data-yandex="search">
-                  <div className="st-row-between">
-                    <span className="st-label">Яндекс Поиск, Почта и ключи</span>
-                    <span className={'st-badge' + (yy.st?.searchReady ? ' is-on' : '')} data-yandex="search-badge">
-                      {yy.st?.searchReady ? 'поиск готов' : 'поиск не настроен'}
-                    </span>
-                  </div>
-                  <p className="st-note">
-                    Для Поиска нужен API-ключ сервисного аккаунта Yandex Cloud (Search API v2) и folderId каталога. Без них
-                    поиск агента работает через обычный веб-поиск. Пароль приложения для Почты нужен только если вход по IMAP
-                    через OAuth не подходит (Яндекс ID → Безопасность → Пароли приложений, доступ «Почта»).
-                  </p>
-                  <div className="st-row" style={{ marginTop: 10 }}>
-                    <input
-                      className="st-input"
-                      type="password"
-                      data-yandex="search-key"
-                      placeholder={yy.st?.searchKeySet ? 'API-ключ сохранён — введи новый, чтобы сменить' : 'API-ключ Yandex Search API'}
-                      value={yySearchKey}
-                      onChange={(e) => setYySearchKey(e.target.value)}
-                    />
-                  </div>
-                  <div className="st-row" style={{ marginTop: 8 }}>
-                    <input
-                      className="st-input"
-                      data-yandex="search-folder"
-                      placeholder={yy.st?.searchFolderSet ? 'folderId сохранён — введи новый, чтобы сменить' : 'folderId каталога Yandex Cloud'}
-                      value={yyFolderId}
-                      onChange={(e) => setYyFolderId(e.target.value)}
-                    />
-                  </div>
-                  <div className="st-row" style={{ marginTop: 8 }}>
-                    <input
-                      className="st-input"
-                      type="password"
-                      data-yandex="mail-pass"
-                      placeholder="Пароль приложения для Почты (необязательно)"
-                      value={yyMailPass}
-                      onChange={(e) => setYyMailPass(e.target.value)}
-                    />
-                  </div>
-                  <div className="st-row" style={{ marginTop: 10 }}>
-                    <button className="st-btn" data-yandex="save-config" disabled={yyCfgBusy} onClick={() => void saveYandexConfig()}>
-                      {yyCfgBusy ? 'Сохраняем…' : 'Сохранить настройки'}
-                    </button>
-                  </div>
-                </section>
 
                 {yyNote ? (
                   <p className={'st-note ' + (yyNote.ok ? 'gh-ok' : 'gh-err')} data-yandex="note">
@@ -2916,37 +2639,7 @@ export default function IntegrationsScreen({
                   </section>
                 ) : (
                   <section className="st-card" data-google="disconnected">
-                    <div className="st-row-between">
-                      <span className="st-label">Вход через Google</span>
-                      <span className={'st-badge' + (gg.st?.clientId ? ' is-on' : '')} data-google="oauth-badge">
-                        {gg.st?.clientId ? 'OAuth настроен' : 'не настроен'}
-                      </span>
-                    </div>
-                    <p className="st-note">
-                      Создай OAuth-клиент типа <b>Web application</b> в Google Cloud Console → Credentials и добавь
-                      Authorized redirect URI <b>{gg.st?.oauthCallback || 'http://localhost:8978/oauth/google/callback'}</b>.
-                      В том же проекте включи API: Gmail API, Google Drive API, Google Search Console API, Analytics Data API,
-                      Analytics Admin API, PageSpeed Insights API и Custom Search API.
-                    </p>
-                    <div className="st-row" style={{ marginTop: 10 }}>
-                      <input
-                        className="st-input"
-                        data-google="client-id"
-                        placeholder="Client ID (…apps.googleusercontent.com)"
-                        value={ggClientId}
-                        onChange={(e) => setGgClientId(e.target.value)}
-                      />
-                    </div>
-                    <div className="st-row" style={{ marginTop: 8 }}>
-                      <input
-                        className="st-input"
-                        type="password"
-                        data-google="client-secret"
-                        placeholder={gg.st?.clientSecretSet ? 'Client Secret сохранён — введи новый, чтобы сменить' : 'Client Secret'}
-                        value={ggClientSecret}
-                        onChange={(e) => setGgClientSecret(e.target.value)}
-                      />
-                    </div>
+                    <p className="st-note">Войдите через Google, чтобы агент мог работать с Gmail, Диском, поиском и SEO.</p>
                     <div className="st-row" style={{ marginTop: 10 }}>
                       <button className="st-btn" data-google="start" disabled={ggOauthBusy} onClick={() => void startGoogleOauth()}>
                         {ggOauthBusy ? 'Ждём подтверждение…' : 'Войти через Google'}
@@ -2954,47 +2647,6 @@ export default function IntegrationsScreen({
                     </div>
                   </section>
                 )}
-
-                <section className="st-card" data-google="search">
-                  <div className="st-row-between">
-                    <span className="st-label">Google Поиск и PageSpeed</span>
-                    <span className={'st-badge' + (gg.st?.searchReady ? ' is-on' : '')} data-google="search-badge">
-                      {gg.st?.searchReady ? 'готов' : 'не настроен'}
-                    </span>
-                  </div>
-                  <p className="st-note">
-                    Для Google Поиска (Custom Search JSON API) нужны API-ключ и ID поисковой системы (cx) из{' '}
-                    <a className="st-link" href="https://programmablesearchengine.google.com/" target="_blank" rel="noreferrer">
-                      Programmable Search Engine
-                    </a>
-                    . Этот же API-ключ используется для PageSpeed Insights. Если ключа нет, поиск агента работает
-                    через обычный веб-поиск.
-                  </p>
-                  <div className="st-row" style={{ marginTop: 10 }}>
-                    <input
-                      className="st-input"
-                      type="password"
-                      data-google="api-key"
-                      placeholder={gg.st?.searchKeySet ? 'API-ключ сохранён — введи новый, чтобы сменить' : 'API-ключ Google'}
-                      value={ggApiKey}
-                      onChange={(e) => setGgApiKey(e.target.value)}
-                    />
-                  </div>
-                  <div className="st-row" style={{ marginTop: 8 }}>
-                    <input
-                      className="st-input"
-                      data-google="search-cx"
-                      placeholder={gg.st?.searchCxSet ? 'CX сохранён — введи новый, чтобы сменить' : 'CX поисковой системы (Programmable Search Engine ID)'}
-                      value={ggCx}
-                      onChange={(e) => setGgCx(e.target.value)}
-                    />
-                  </div>
-                  <div className="st-row" style={{ marginTop: 10 }}>
-                    <button className="st-btn" data-google="save-search" disabled={ggCfgBusy} onClick={() => void saveGoogleSearch()}>
-                      {ggCfgBusy ? 'Сохраняем…' : 'Сохранить ключи'}
-                    </button>
-                  </div>
-                </section>
 
                 {ggNote ? (
                   <p className={'st-note ' + (ggNote.ok ? 'gh-ok' : 'gh-err')} data-google="note">
