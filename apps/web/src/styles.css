@@ -3216,9 +3216,10 @@ body {
   padding: 3px;
   border-radius: 12px;
 }
+.top-bar .canvas-actions.pv-wrap { margin-left: 0; margin-right: 0; }
 .top-bar .canvas-actions .icon-btn { width: 32px; height: 32px; border-radius: 9px; }
 @media (max-width: 760px) {
-  .top-bar { top: 8px; left: 72px; right: 8px; gap: 6px; }
+  .top-bar { top: 12px; left: 72px; right: 8px; gap: 6px; }
   .top-bar .sheets-bar { padding: 4px 6px; }
   .top-bar .canvas-actions .icon-btn { width: 30px; height: 30px; }
 }/* ===== встроенный браузер ===== */

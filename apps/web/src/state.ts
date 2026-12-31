@@ -85,7 +85,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   history,
   dirty: false,
   codeLive: false,
-  codeViews: 'all',
+  codeViews: 'single',
 
   setTool: (tool) => set({ tool }),
   setCodeLive: (codeLive) => set({ codeLive }),

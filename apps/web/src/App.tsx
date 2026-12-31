@@ -34,7 +34,6 @@ import FontGenSheet from './components/FontGenSheet';
 import MatteProgress from './components/MatteProgress';
 import { useEditor, type Tool } from './state';
 import { openCurrentPreview } from './lib/mockPreview';
-import { openKitSheet } from './lib/kitUi';
 import { loadLocal, localActiveId, localProjects, saveLocal, saveLocalProjectDoc } from './lib/persist';
 import { setFileContextProvider } from './lib/storage';
 import { syncChatScope } from './lib/chat';
@@ -47,7 +46,6 @@ import {
   applyAutoLayout,
   duplicateNode,
   groupNodes,
-  isCodeSheet,
   normalizePaths,
   removeNode,
   syncActiveSheet,
@@ -144,8 +142,6 @@ export default function App() {
   const commit = useEditor((s) => s.commit);
   const undo = useEditor((s) => s.undo);
   const redo = useEditor((s) => s.redo);
-  const codeViews = useEditor((s) => s.codeViews);
-  const setCodeViews = useEditor((s) => s.setCodeViews);
 
   const [tab, setTab] = useState<SideTab>('props');
   const [route, setRoute] = useState<Route>(routeOf(location.hash));
@@ -911,18 +907,7 @@ export default function App() {
         <Canvas />
         <div className="top-bar">
           {(doc.sheets?.length ?? 0) > 1 ? <SheetBar /> : null}
-          <div className="canvas-actions">
-            {isCodeSheet(doc) ? (
-              <button
-                className="icon-btn code-views-toggle"
-                aria-pressed={codeViews === 'all'}
-                title={codeViews === 'all' ? 'Один вид — лист целиком' : 'Три адаптива: ПК, планшет, телефон'}
-                aria-label={codeViews === 'all' ? 'Включить один вид' : 'Показать три адаптива'}
-                onClick={() => setCodeViews(codeViews === 'all' ? 'single' : 'all')}
-              >
-                <Icon name="resizeHorizontal" size={19} />
-              </button>
-            ) : null}
+          <div className="canvas-actions pv-wrap">
             <button
               className="icon-btn pv-launch"
               title="Смотреть макет в браузере"
@@ -931,19 +916,13 @@ export default function App() {
             >
               <Icon name="monitor" size={19} />
             </button>
-            <button
-              className="icon-btn kit-launch"
-              title="Компоненты макета: блоки, графики, таблицы, интерактив"
-              aria-label="Компоненты макета"
-              onClick={() => openKitSheet()}
-            >
-              <Icon name="grid" size={19} />
-            </button>
+          </div>
+          <div className="canvas-actions">
             <button className="icon-btn" title="Отменить (Ctrl+Z)" onClick={undo}>
-              <Icon name="undo" size={20} />
+              <Icon name="undo" size={19} />
             </button>
             <button className="icon-btn" title="Повторить (Ctrl+Shift+Z)" onClick={redo}>
-              <Icon name="redo" size={20} />
+              <Icon name="redo" size={19} />
             </button>
           </div>
         </div>
