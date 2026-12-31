@@ -4,6 +4,7 @@ import App from './App';
 import AppTitleBar from './components/AppTitleBar';
 import MiniChat from './components/MiniChat';
 import DavydPage from './components/DavydPage';
+import DavydHost from './components/DavydHost';
 import { LivePage, LiveWindowHost } from './lib/liveWin';
 import JoinScreen from './components/JoinScreen';
 import NotifyLayer from './components/NotifyLayer';
@@ -143,6 +144,7 @@ if (isLive) {
     createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
         <App />
+        <DavydHost />
         <LiveWindowHost />
         <NotifyLayer />
       </React.StrictMode>

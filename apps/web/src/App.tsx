@@ -55,6 +55,7 @@ import { cloneForPaste, copyNodes, readNodes } from './lib/clipboard';
 import Icon from './components/Icon';
 import { isDesktopShell } from './lib/desktopWin';
 import { openMiniChat } from './lib/desktopApp';
+import { openDavyd } from './lib/davyd';
 
 const TOOL_KEYS: Record<string, Tool> = {
   v: 'select',
@@ -688,20 +689,13 @@ export default function App() {
         <ProjectsScreen
           onOpenEditor={() => go('editor')}
           onStartWork={() => {
-            // Довуд — это мини-чат, а не редактор с макетом: в приложении открываем
-            // его отдельное окно, в браузере — вкладку #/mini. Основное окно остаётся
-            // на месте, и мини-чат управляет им и всеми проектами через appBridge.
+            // Довуд — это чат поверх приложения, без макета: в приложении открываем
+            // его окно, в браузере — плавный оверлей над «Проектами» (тот же AgentPanel).
             if (isDesktopShell()) {
               void openMiniChat();
               return;
             }
-            const url = location.pathname + location.search + '#/mini';
-            const win = window.open(url, '_blank');
-            if (!win) {
-              // Всплывающее окно заблокировано — открываем мини-чат в этой же вкладке.
-              location.hash = '#/mini';
-              location.reload();
-            }
+            openDavyd();
           }}
           onOpenSettings={() => go('settings')}
           onOpenLibrary={() => go('library')}
