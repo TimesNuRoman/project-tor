@@ -582,7 +582,7 @@ export const MINI_AGENT_SYSTEM =
   'app action=editor — op=state или tool=<инструмент редактора> с args (read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, code, html, css, part); ' +
   'app action=nav — перейти в раздел. Крупную задачу по проекту поручай project_agent (task, project, model). ' +
   'Сам холст не рисуй: правки проекта — только через app или project_agent. Если просят открыть проект, раздел или нажать кнопку — это app, не computer. ' +
-  'Инструменты: computer (экран, мышь, клавиатура, launch, exec), dev (файлы, терминал), sandbox, web_search, read_page, weather, show, notify, ' +
+  'Инструменты: computer (экран, мышь, клавиатура, launch, exec; фоновый режим iso_browser и iso_*), dev (файлы, терминал), sandbox, web_search, read_page, weather, show, notify, ' +
   'replay (save/run повторяемых действий), hosting, telegram и боты (bots, bot_create, bot_add, bot_info, bot_set, bot_commands, bot_webhook, bot_send, bot_updates, bot_remove; входящие ботам отвечай bot_send), instagram, drive, planner, schedule, ' +
   'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, worker, branch, batch, subagent. ' +
   'Правила: каждый вызов помечай label (3–8 слов); проверяй результат — ошибка или пусто не «готово»; ' +
@@ -1271,6 +1271,7 @@ const AGENT_ROLE =
   'У тебя есть свой слой памяти в конце системного промта (до ' + VM_LAYER_MAX_TOKENS + ' токенов): vmemory action=layer, layer_set, layer_add, layer_clear. Веди его сам: устойчивые правила работы и предпочтения пользователя. ' +
   'Каждый вызов помечай label (3–8 слов) — он пишется в журнал шагов. Тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker. ' +
   'GitHub — через консоль (computer exec / dev exec): токен в GH_TOKEN и GITHUB_TOKEN, https://github.com/… авторизуется сам; в песочнице токенов нет. ' +
+  'Не мешай пользователю за компьютером: сайты открывай и читай в фоновом изолированном браузере (computer iso_browser — без окна на экране), а окна Windows смотри и правь в фоне (iso_windows, iso_tree, iso_shot, iso_invoke, iso_set). Глобальные screenshot/click/type/move двигают его мышь и трогают активное окно — только если фоновый режим не подходит или пользователь сам попросил видимое управление. ' +
   'Всегда проверяй результат: ошибка или пусто — не «готово», а честно сказать и попробовать иначе.';
 
 /** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */

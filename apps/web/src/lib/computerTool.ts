@@ -15,6 +15,7 @@ export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
   description:
 'Компьютер пользователя. batch — несколько действий подряд одним вызовом: steps: [{action:"launch",app:"…"},{action:"wait",ms:800},{action:"click",x,y},{action:"type",text:"…"},{action:"key",key:"enter"},{action:"screenshot"}] — выполнит по порядку и вернёт сводку и последний снимок; ' +
     'exec — команда в терминале (cmd, cwd — папка, по умолчанию домашняя); exec с background:true — запустить долгую команду (бот, сервер, watch) в фоне: сразу вернёт id, процесс работает сам; procs — список фоновых процессов, proc_logs (id, lines) — логи, proc_stop (id) — остановить; ' +
+    'Фоновый режим (не трогает мышь, курсор и активное окно пользователя): iso_browser — свой headless-браузер для сайтов (op: open — url, shot — снимок, click — selector/text/x/y, type — selector/text, key, scroll, text, back/forward/reload, status, close; параметры url, selector, op); iso_windows — список окон (hwnd/title/размер), iso_tree — дерево элементов UI Automation (window: title или hwnd, max), iso_invoke — нажать элемент (window, index из iso_tree), iso_set — вписать текст в поле (window, index, text), iso_shot — снимок окна в фоне (window), iso_click — клик в окне по x,y от окна, iso_launch — запустить программу свёрнутой (path, args); ' +
     'launch — открыть программу, сайт или файл по названию («хром», «телеграм», «калькулятор», «ютуб», путь, ссылка); ' +
     'args — аргументы программы; apps — найти программы по слову (q); screenshot — снимок экрана; ' +
     'click/move/scroll/type/key — мышь и клавиатура (key: "ctrl+c", "enter"); wait (ms) — пауза; ' +
@@ -48,6 +49,13 @@ export const COMPUTER_TOOL_SCHEMA: ToolSchema = {
         description: 'Действия подряд: [{action:"click",x,y}]',
         items: { type: 'object' }
       },
+      op: { type: 'string', description: 'Операция изолированного браузера: open | shot | click | type | key | scroll | text | back | forward | reload | status | close' },
+      url: { type: 'string', description: 'Адрес для iso_browser open' },
+      selector: { type: 'string', description: 'CSS-селектор элемента (iso_browser click/type)' },
+      window: { type: 'string', description: 'Заголовок или hwnd окна для iso_tree/iso_shot/iso_invoke/iso_set/iso_click' },
+      index: { type: 'number', description: 'Номер элемента i из iso_tree (iso_invoke/iso_set)' },
+      path: { type: 'string', description: 'Путь к программе (iso_launch)' },
+      full: { type: 'boolean', description: 'true — снимок всей страницы (iso_browser shot)' },
       ms: { type: 'number', description: 'Пауза для wait, мс' }
     },
     required: ['action']
@@ -170,6 +178,71 @@ function isOffline(msg: string): boolean {
 export async function runComputerAction(input: Record<string, unknown>, hooks?: ComputerHooks): Promise<ComputerOut> {
   const action = normAct(String(input.action ?? '').trim());
   try {
+    if (action.startsWith('iso_')) {
+      const r = await computerAction({ ...input, action });
+      if (r.ok === false) return { summary: 'Фоновый режим: ' + String(r.error ?? 'ошибка') };
+      if (action === 'iso_windows') {
+        const wins = Array.isArray(r.windows) ? (r.windows as Record<string, unknown>[]) : [];
+        if (!wins.length) return { summary: 'Фоновые окна не найдены.' };
+        return {
+          summary:
+            'Окна для фоновой работы (' + wins.length + '):\n' +
+            wins.slice(0, 30).map((w) => '- ' + String(w.title || '(без названия)') + ' [hwnd ' + String(w.hwnd ?? '') + ', ' + String(w.w ?? w.width ?? '?') + '×' + String(w.h ?? w.height ?? '?') + (w.visible === false ? ', скрыто' : '') + ']').join('\n')
+        };
+      }
+      if (action === 'iso_tree') {
+        const els = Array.isArray(r.elements) ? (r.elements as Record<string, unknown>[]) : [];
+        const winInfo = r.window && typeof r.window === 'object' ? (r.window as Record<string, unknown>) : {};
+        if (!els.length) return { summary: 'В окне «' + String(winInfo.title ?? '') + '» не нашлось элементов UI Automation.' };
+        return {
+          summary:
+            'Элементы окна «' + String(winInfo.title ?? '') + '» (hwnd ' + String(winInfo.hwnd ?? '') + ', всего ' + els.length + '):\n' +
+            els.slice(0, 120).map((e) => {
+              const pat = Array.isArray(e.pat) && e.pat.length ? ' [' + (e.pat as unknown[]).join(',') + ']' : '';
+              const nm = String(e.name ?? '').trim();
+              return String(e.i ?? '') + '. ' + String(e.type ?? '') + (nm ? ' «' + nm + '»' : '') + (e.id ? ' #' + String(e.id) : '') + ' (' + String(e.w ?? 0) + '×' + String(e.h ?? 0) + ')' + pat;
+            }).join('\n')
+        };
+      }
+      if (r.image) {
+        const image = String(r.image);
+        const mime = String(r.mime ?? 'image/jpeg');
+        const winInfo = r.window && typeof r.window === 'object' ? (r.window as Record<string, unknown>) : {};
+        const caption = action === 'iso_browser' ? 'Изолированный браузер' : 'Окно в фоне' + (winInfo.title ? ': ' + String(winInfo.title) : '');
+        hooks?.onShow?.({ kind: 'image', name: action === 'iso_browser' ? 'Изолированный браузер.jpg' : 'Снимок окна.jpg', mime, url: image, caption });
+        return {
+          summary:
+            (action === 'iso_browser' ? 'Снимок изолированного браузера' : 'Снимок окна в фоне') +
+            ' показан и приложен тебе.' +
+            (r.width && r.height ? ' Размер ' + String(r.width) + '×' + String(r.height) + '.' : '') +
+            (r.url ? ' Страница: ' + String(r.url) + (r.title ? ' — ' + String(r.title) : '') + '.' : '') +
+            (action === 'iso_browser' ? ' Клик/ввод делай в изолированном браузере (по selector/text или x,y этого снимка).' : ' Клик по элементу — iso_invoke, поле — iso_set (индекс из iso_tree).'),
+          image
+        };
+      }
+      if (action === 'iso_browser') {
+        const op = String(input.op ?? '').toLowerCase() || 'status';
+        if (op === 'open' || op === 'goto' || op === 'navigate') {
+          const txt = String(r.text ?? '').replace(/\s+/g, ' ').trim();
+          return { summary: 'Изолированный браузер открыл ' + String(r.url ?? '') + (r.title ? ' — «' + String(r.title) + '»' : '') + (txt ? '.\n' + txt.slice(0, 1400) : '') };
+        }
+        if (op === 'text' || op === 'read') {
+          return { summary: 'Страница ' + String(r.url ?? '') + ' — «' + String(r.title ?? '') + '»:\n' + String(r.text ?? '').slice(0, 6000) };
+        }
+        if (op === 'click' || op === 'rightclick' || op === 'doubleclick') return { summary: 'В изолированном браузере: ' + op + ' в (' + String(r.x ?? '') + ', ' + String(r.y ?? '') + ')' + (r.target ? ' по «' + String(r.target) + '»' : '') + '.' };
+        if (op === 'type' || op === 'fill' || op === 'input') return { summary: 'В изолированном браузере введён текст (' + String(r.length ?? 0) + ' симв.).' };
+        if (op === 'key' || op === 'press') return { summary: 'В изолированном браузере нажато: ' + String(r.key ?? '') + '.' };
+        if (op === 'scroll') return { summary: 'Изолированный браузер прокручен (' + String(r.dy ?? 0) + ').' };
+        if (op === 'close' || op === 'stop') return { summary: 'Изолированный браузер закрыт.' };
+        if (op === 'status') return { summary: r.running ? 'Изолированный браузер открыт: ' + String(r.url ?? '') + (r.title ? ' — ' + String(r.title) : '') + '.' : 'Изолированный браузер не запущен.' };
+        return { summary: 'Изолированный браузер: ' + op + ' выполнено.' };
+      }
+      if (action === 'iso_invoke') return { summary: 'В окне в фоне нажат элемент (' + String(r.how ?? 'invoke') + ').' };
+      if (action === 'iso_set') return { summary: 'В окне в фоне поле заполнено (' + String(r.how ?? 'value') + ').' };
+      if (action === 'iso_click') return { summary: 'В окне в фоне клик по координатам.' };
+      if (action === 'iso_launch') return { summary: 'Программа запущена свёрнутой' + (r.pid ? ' (pid ' + String(r.pid) + ')' : '') + '.' };
+      return { summary: 'Фоновый режим выполнен.' };
+    }
     if (action === 'screenshot') {
       const r = await computerAction({ action: 'screenshot' });
       if (!r.ok) return { summary: 'Снимок экрана не получился: ' + String(r.error ?? 'ошибка') };

@@ -55,6 +55,9 @@ await build({
   logLevel: 'info'
 });
 
+// PowerShell-помощник фоновых окон Windows (изолированный computer use).
+copyFileSync(resolve(root, 'server/src/iso-helper.ps1'), resolve(out, 'iso-helper.ps1'));
+
 // WASM-декодер Opus (opusscript) читает .wasm рядом с бандлом — кладём его в папку сервера.
 const opusWasm = resolve(root, 'server/node_modules/opusscript/build/opusscript_native_wasm.wasm');
 if (existsSync(opusWasm)) copyFileSync(opusWasm, resolve(out, 'opusscript_native_wasm.wasm'));

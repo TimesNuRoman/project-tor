@@ -20,6 +20,7 @@ import { ensureWinHelper } from './winHelper.js';
 import { clientIp, isHostMode, isHostUser, isLocalOrigin, isLoopbackIp } from './host.js';
 import { githubConsoleEnv } from './github.js';
 import { decodeWinOutput } from './wincodec.js';
+import { isoAction, isoCaps } from './computerIso.js';
 
 export { decodeWinOutput };
 
@@ -1727,7 +1728,9 @@ export function registerComputer(app: any): void {
         input: plat === 'win32' || plat === 'darwin' ? true : await hasBin('xdotool'),
         launch: true,
         apps: true,
-        exec: true
+        exec: true,
+        isolatedBrowser: !!isoCaps().browser,
+        isolatedWindows: isoCaps().windowsBg
       }
     };
   });
@@ -1843,6 +1846,7 @@ export function registerComputer(app: any): void {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const action = String(body.action ?? '').toLowerCase();
     try {
+      if (action.startsWith('iso_')) return await isoAction(body);
       if (action === 'screenshot') return await takeShot();
       if (action === 'input') return await sendInput(body);
       if (action === 'launch') {
