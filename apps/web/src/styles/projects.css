@@ -93,6 +93,22 @@
     linear-gradient(120deg, #5d7bff, #b26bff, #ff4d2e) border-box;
   border: 1.5px solid transparent;
 }
+/* Выбранное «Облако»: оранжевая заливка как у остальных активных чипсов,
+   градиентная рамка остаётся, текст белый и читается */
+.pm-chip.is-glow.is-on {
+  color: #fff;
+  background:
+    linear-gradient(#ff4d2e, #ff4d2e) padding-box,
+    linear-gradient(120deg, #5d7bff, #b26bff, #ff4d2e) border-box;
+  border-color: transparent;
+}
+.pm-chip.is-glow.is-on:hover {
+  color: #fff;
+  background:
+    linear-gradient(#e23a18, #e23a18) padding-box,
+    linear-gradient(120deg, #5d7bff, #b26bff, #ff4d2e) border-box;
+  border-color: transparent;
+}
 
 .pm-search-row {
   margin: 0 16px 14px;
