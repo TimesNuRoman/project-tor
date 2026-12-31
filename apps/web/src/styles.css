@@ -1712,7 +1712,11 @@ body {
   padding: 8px 12px 6px;
   border-bottom: none;
   overflow: visible;
+  touch-action: none;
 }
+/* Пока шапку тянут пальцем, геометрия чата меняется без CSS-перехода */
+.agent-float.is-sheet-drag { transition: none; }
+.agent-float.is-sheet-drag .float-body { overflow: hidden; }
 .chat-tabs-lead { display: block; }
 .chat-rail {
   justify-self: center;

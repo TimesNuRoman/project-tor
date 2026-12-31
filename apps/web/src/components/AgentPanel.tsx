@@ -308,7 +308,8 @@ export default function AgentPanel({
   onExpand,
   onToggleMode,
   onCollapse,
-  onResizeStart
+  onResizeStart,
+  onSheetGrab
 }: {
   onNeedAuth: () => void;
   title: string;
@@ -317,6 +318,8 @@ export default function AgentPanel({
   onToggleMode: () => void;
   onCollapse: () => void;
   onResizeStart?: (e: React.PointerEvent) => void;
+  /** Потянуть шапку чата: высота едет за пальцем, отпускание — развернуть/свернуть. */
+  onSheetGrab?: (e: React.PointerEvent, opts?: { tapToggle?: boolean }) => void;
 }) {
   const doc = useEditor((s) => s.doc);
   const commit = useEditor((s) => s.commit);
@@ -391,7 +394,6 @@ export default function AgentPanel({
   const roster = rosterMap[activeId] ?? {};
   const [codeOpen, setCodeOpen] = useState(false);
   // Жест за полоску посередине шапки: вверх — развернуть, вниз — свернуть.
-  const railRef = useRef<{ y: number; id: number } | null>(null);
   const [error, setError] = useState('');
   const lastPromptRef = useRef('');
   /** id сообщения агента для текущего хода — ключ: chatId + agent */
@@ -2053,7 +2055,20 @@ export default function AgentPanel({
   );
 
   const tabStrip = (
-    <div className="chat-tabs" onPointerDown={onResizeStart}>
+    <div
+      className="chat-tabs"
+      onPointerDown={(e) => {
+        if (onSheetGrab) {
+          const el = e.target as HTMLElement | null;
+          // кнопки шапки (модель и т. п.) не перехватываем — им нужен обычный клик
+          if (el && el.closest('button')) return;
+          e.stopPropagation();
+          onSheetGrab(e, { tapToggle: !!(el && el.closest('.chat-rail')) });
+          return;
+        }
+        onResizeStart?.(e);
+      }}
+    >
       <span className="chat-tabs-lead" aria-hidden="true" />
       <div
         className="chat-rail"
@@ -2062,30 +2077,6 @@ export default function AgentPanel({
         tabIndex={0}
         aria-label={mode === 'compact' ? 'Развернуть чат' : 'Свернуть чат'}
         title="Потяни вверх — развернуть, вниз — свернуть"
-        onPointerDown={(e) => {
-          e.stopPropagation();
-          e.preventDefault();
-          e.currentTarget.setPointerCapture(e.pointerId);
-          railRef.current = { y: e.clientY, id: e.pointerId };
-        }}
-        onPointerUp={(e) => {
-          const g = railRef.current;
-          railRef.current = null;
-          if (!g || g.id !== e.pointerId) return;
-          const dy = e.clientY - g.y;
-          if (dy <= -22) {
-            if (mode === 'compact') onExpand();
-          } else if (dy >= 22) {
-            if (mode === 'full') onToggleMode();
-            else onCollapse();
-          } else if (Math.abs(dy) < 10) {
-            if (mode === 'compact') onExpand();
-            else onToggleMode();
-          }
-        }}
-        onPointerCancel={() => {
-          railRef.current = null;
-        }}
         onKeyDown={(e) => {
           if (e.key !== 'Enter' && e.key !== ' ') return;
           e.preventDefault();

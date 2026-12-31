@@ -171,6 +171,19 @@ export default function App() {
   const [agentMode, setAgentMode] = useState<'compact' | 'full'>('compact');
   const [agentHeight, setAgentHeight] = useState(300);
   const resizeRef = useRef<{ y: number; h: number } | null>(null);
+  // Тяга за шапку чата: высота едет за пальцем, затем плавно доводится до нужного вида.
+  const [sheetDrag, setSheetDrag] = useState<{ h: number } | null>(null);
+  const sheetDragRef = useRef<{
+    y0: number;
+    t0: number;
+    startH: number;
+    startMode: 'compact' | 'full';
+    moved: boolean;
+    tapToggle: boolean;
+    lastY: number;
+    lastT: number;
+    vy: number;
+  } | null>(null);
   const panelRef = useRef<HTMLElement | null>(null);
   const panelWrapRef = useRef<HTMLDivElement | null>(null);
   // Размер доступной области: по умолчанию — экран, а не абстрактные 1200×800.
@@ -326,34 +339,123 @@ export default function App() {
     };
   }, [agentMode, route, agentOpen]);
 
-  const geo = useMemo(() => {
+  // Два крайних положения чата: свёрнутый (по содержимому) и развёрнутый (весь экран).
+  const sheetBounds = useMemo(() => {
     const narrow = box.w <= 760;
-    if (agentMode === 'full') {
-      // На телефоне развёрнутый чат идёт от края до края: живая страница в ответе
-      // получает всю ширину экрана, без полей панели.
-      const pad = narrow ? 0 : 12;
-      return {
-        left: pad,
-        top: pad,
-        width: Math.max(0, box.w - pad * 2),
-        height: Math.max(0, box.h - pad * 2)
-      };
-    }
+    const pad = narrow ? 0 : 12;
+    const gap = narrow ? 0 : 16;
+    // На телефоне развёрнутый чат идёт от края до края: живая страница в ответе
+    // получает всю ширину экрана, без полей панели.
+    const full = {
+      left: pad,
+      top: pad,
+      width: Math.max(0, box.w - pad * 2),
+      height: Math.max(0, box.h - pad * 2)
+    };
     // Ширина никогда не больше экрана: иначе страница растянется и панель уедет.
     const width = Math.max(0, Math.min(narrow ? box.w - 16 : Math.min(880, box.w - 120), box.w - 16));
     // Компактный чат — по высоте содержимого, но не выше экрана,
     // чтобы список агентов и строка ввода всегда помещались целиком.
-    const gap = narrow ? 0 : 16;
     const maxH = Math.max(110, box.h - gap);
     const wantH = Math.max(110, compactH || agentHeight || 140);
     const height = Math.min(wantH, maxH);
-    return {
+    const compact = {
       left: Math.max(0, Math.round((box.w - width) / 2)),
       top: Math.max(0, Math.round(box.h - height - gap)),
       width,
       height
     };
-  }, [agentMode, box.w, box.h, compactH, agentHeight]);
+    return { full, compact };
+  }, [box.w, box.h, compactH, agentHeight]);
+
+  const geo = useMemo(() => {
+    const { full, compact } = sheetBounds;
+    const base = agentMode === 'full' ? full : compact;
+    if (!sheetDrag) return base;
+    // Пока палец тянет шапку, чат морфит между свёрнутым и развёрнутым:
+    // высота идёт за пальцем, ширина/отступы и низ — пропорционально.
+    const h = Math.max(84, Math.min(full.height, sheetDrag.h));
+    const span = Math.max(1, full.height - compact.height);
+    const t = Math.min(1, Math.max(0, (h - compact.height) / span));
+    const lerp = (a: number, b: number) => a + (b - a) * t;
+    const bottom = lerp(compact.top + compact.height, full.top + full.height);
+    return {
+      left: Math.round(lerp(compact.left, full.left)),
+      top: Math.round(bottom - h),
+      width: Math.round(lerp(compact.width, full.width)),
+      height: Math.round(h)
+    };
+  }, [agentMode, sheetBounds, sheetDrag]);
+
+  // Жест за шапку чата: палец ведёт высоту, отпускание доводит до нужного вида.
+  const onSheetGrab = (e: React.PointerEvent, opts?: { tapToggle?: boolean }) => {
+    const startH =
+      panelRef.current?.getBoundingClientRect().height ??
+      (agentMode === 'full' ? sheetBounds.full.height : sheetBounds.compact.height);
+    sheetDragRef.current = {
+      y0: e.clientY,
+      t0: performance.now(),
+      startH,
+      startMode: agentMode,
+      moved: false,
+      tapToggle: !!opts?.tapToggle,
+      lastY: e.clientY,
+      lastT: performance.now(),
+      vy: 0
+    };
+    const bounds = sheetBounds;
+    const onMove = (ev: PointerEvent) => {
+      const cur = sheetDragRef.current;
+      if (!cur) return;
+      const dy = ev.clientY - cur.y0;
+      const now = performance.now();
+      if (now > cur.lastT) {
+        const v = ((ev.clientY - cur.lastY) / Math.max(1, now - cur.lastT)) * 1000;
+        cur.vy = cur.vy * 0.4 + v * 0.6;
+        cur.lastY = ev.clientY;
+        cur.lastT = now;
+      }
+      if (!cur.moved && Math.abs(dy) > 6) cur.moved = true;
+      if (!cur.moved) return;
+      const rawH = cur.startH - dy;
+      setSheetDrag({ h: Math.max(84, Math.min(bounds.full.height, rawH)) });
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      const cur = sheetDragRef.current;
+      sheetDragRef.current = null;
+      if (!cur) return;
+      const endY = ev.type !== 'pointercancel' && typeof ev.clientY === 'number' ? ev.clientY : cur.lastY;
+      const dy = endY - cur.y0;
+      const span = Math.max(1, bounds.full.height - bounds.compact.height);
+      if (!cur.moved) {
+        setSheetDrag(null);
+        if (cur.tapToggle) {
+          if (cur.startMode === 'compact') setAgentMode('full');
+          else setAgentMode('compact');
+        }
+        return;
+      }
+      setSheetDrag(null);
+      if (cur.startMode === 'compact') {
+        if (dy < -span * 0.26 || cur.vy < -650) {
+          setAgentMode('full');
+          return;
+        }
+        if (dy > 92 || cur.vy > 900) {
+          setAgentOpen(false);
+          return;
+        }
+      } else if (dy > span * 0.22 || cur.vy > 650) {
+        setAgentMode('compact');
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
 
   // Кнопка «Ответить» в уведомлении или звонке агента: открыть редактор и чат.
   useEffect(() => {
@@ -849,7 +951,9 @@ export default function App() {
 
         <section
           ref={panelRef}
-          className={'agent-float ' + agentMode + (agentOpen ? ' open' : ' closed')}
+          className={
+            'agent-float ' + agentMode + (agentOpen ? ' open' : ' closed') + (sheetDrag ? ' is-sheet-drag' : '')
+          }
           style={{
             left: geo.left,
             top: geo.top,
@@ -868,6 +972,7 @@ export default function App() {
               onExpand={() => setAgentMode('full')}
               onToggleMode={() => setAgentMode((m) => (m === 'compact' ? 'full' : 'compact'))}
               onCollapse={() => setAgentOpen(false)}
+              onSheetGrab={onSheetGrab}
               onResizeStart={(e) => {
                 resizeRef.current = { y: e.clientY, h: agentHeight };
               }}
