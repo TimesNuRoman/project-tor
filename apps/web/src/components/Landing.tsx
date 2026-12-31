@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
+import ConnectPhoneModal from './ConnectPhoneModal';
 import { useCloud } from '../lib/cloud';
 import { useEditor } from '../state';
 import { loadLocalProjectDoc, localProjects, preserveCurrentWork, setLocalActiveId, cloudThumbs } from '../lib/persist';
@@ -133,6 +134,7 @@ export default function Landing({
   const commit = useEditor((s) => s.commit);
   const loadDoc = useEditor((s) => s.loadDoc);
   const [sheet, setSheet] = useState<Feature | null>(null);
+  const [phoneOpen, setPhoneOpen] = useState(false);
   // Подсказка-прямоугольник над/под карточкой возможности: своя траектория у каждой.
   const [tip, setTip] = useState<{ i: number; x: number; y: number; above: boolean; n: number } | null>(null);
   const tipSeq = useRef(0);
@@ -308,6 +310,17 @@ export default function Landing({
             </div>
           ) : null}
         </section>
+
+        <button type="button" className="hm-connect" onClick={() => setPhoneOpen(true)}>
+          <span className="hm-connect-ic">
+            <Icon name="phone" size={20} />
+          </span>
+          <span className="hm-connect-text">
+            <b>Подключить телефон</b>
+            <em>Открыть Project Tor с вашего компьютера на телефоне — по ссылке или QR</em>
+          </span>
+          <Icon name="arrowRight" size={18} />
+        </button>
 
         {cont ? (
           <button className="pm-row hm-continue" onClick={() => void openContinue()}>
@@ -786,6 +799,8 @@ export default function Landing({
         onSettings={onOpenSettings}
         onLibrary={onOpenLibrary}
       />
+
+      {phoneOpen ? <ConnectPhoneModal onClose={() => setPhoneOpen(false)} /> : null}
 
       {tip ? (
         <div

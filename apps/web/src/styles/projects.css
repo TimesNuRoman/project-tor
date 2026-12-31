@@ -3006,3 +3006,59 @@
 @media (min-width: 900px) {
   .pm-cover-wrap { width: 176px; }
 }
+
+/* ===== Кнопка «Подключить телефон» на Главной ===== */
+.hm-connect {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 16px 14px;
+  max-width: 1120px;
+  width: calc(100% - 32px);
+  box-sizing: border-box;
+  padding: 11px 14px;
+  border-radius: 18px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+  transition: border-color var(--dur-2) var(--ease-soft), background var(--dur-2) var(--ease-soft), transform var(--dur-2) var(--ease-soft);
+}
+.hm-connect:hover { border-color: var(--line-strong); background: var(--panel-2); }
+.hm-connect:active { transform: scale(0.995); }
+.hm-connect-ic {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  border-radius: 12px;
+  background: #ff4d2e;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 20px -12px rgba(255, 77, 46, 0.8);
+}
+.hm-connect-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.hm-connect-text b {
+  font-size: calc(14.5px * var(--ui-fs, 1));
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.hm-connect-text em {
+  font-style: normal;
+  font-size: calc(12px * var(--ui-fs, 1));
+  color: var(--muted);
+  line-height: 1.3;
+}
+.hm-connect > svg { color: var(--muted); flex: none; }
+@media (min-width: 1024px) {
+  .pg > .hm-connect { margin: 0 0 22px; width: auto; }
+}
