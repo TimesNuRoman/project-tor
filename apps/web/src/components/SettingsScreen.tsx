@@ -30,6 +30,8 @@ import {
 } from '../lib/remoteAccess';
 import QrCode from './QrCode';
 import QrScanner from './QrScanner';
+import { p2pJoin, p2pLink, peerHostId } from '../lib/p2p';
+import { hostP2PStatus, setHostPairCode } from '../lib/p2pHost';
 import {
   APP_VERSION,
   LOCAL_MODEL_CATALOG,
@@ -688,6 +690,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
         setRaNote({ ok: true, text: 'Доступ включён — сервер на ПК открывается в интернете' });
       } else {
         setPair(null);
+        setHostP2pPairOff();
         setHostInternet({ state: 'off' });
         try {
           setTunnel(await tunnelStop());
@@ -728,6 +731,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       setRaNote({ ok: false, text: 'Не удалось скопировать — выдели ссылку и скопируй вручную' });
     }
   };
+  const setHostP2pPairOff = () => setHostPairCode(null);
 
   useEffect(() => {
     // Доступ с телефона нужен и в «Аккаунте» (на ПК там QR для телефона), и в «Приложении».
@@ -735,6 +739,14 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     void loadRemote();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [page]);
+
+  // Временный P2P-пир для одноразового кода, пока карточка доступа открыта.
+  useEffect(() => {
+    if (!remoteOn || !pair?.code) return;
+    setHostPairCode(pair.code);
+  }, [remoteOn, pair?.code]);
+
+  useEffect(() => () => setHostPairCode(null), []);
 
   // Пока карточка открыта — следим за туннелем и обновляем обратный отсчёт кода
   useEffect(() => {
@@ -1072,14 +1084,18 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   };
 
   /** Разобрать ссылку из QR (#/join?c=КОД) — вернуть адрес компьютера и код. */
-  const parsePairLink = (raw: string): { base: string; code: string } | null => {
+  const parsePairLink = (raw: string): { base: string; code: string; peer?: string; p2p?: boolean } | null => {
     const s = raw.trim();
     if (!/^https?:\/\//i.test(s)) return null;
     try {
       const u = new URL(s);
       const q = u.hash.includes('?') ? u.hash.slice(u.hash.indexOf('?') + 1) : u.search.replace(/^\?/, '');
-      const c = new URLSearchParams(q).get('c');
-      if (c && c.trim()) return { base: u.origin, code: c.trim() };
+      const sp = new URLSearchParams(q);
+      const c = (sp.get('c') ?? '').trim();
+      const p = (sp.get('p') ?? '').trim();
+      if (c && (p || sp.get('p2p') === '1')) return { base: u.origin, code: c, peer: p, p2p: true };
+      if (c && /(^|\.)(mcode\.io|mcode\.cn)$/i.test(u.hostname)) return { base: u.origin, code: c, p2p: true };
+      if (c) return { base: u.origin, code: c };
     } catch {
       /* попробуем строкой ниже */
     }
@@ -1103,6 +1119,32 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       return;
     }
     const parsed = parsePairLink(raw);
+    const codeOnly = !parsed && /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(raw);
+    const goApp = () => {
+      location.hash = '#/app/projects';
+      location.reload();
+    };
+    // P2P: ссылка из QR на публичный сайт или один только код.
+    if (parsed?.p2p || codeOnly) {
+      setLinkBusy(true);
+      try {
+        setLinkNote({ ok: true, text: 'Ищем компьютер в сети P2P…' });
+        await p2pJoin(parsed?.peer || '', parsed?.code || raw, (s) => setLinkNote({ ok: true, text: s }));
+        setLinkCode('');
+        setScanOpen(false);
+        setLinkNote({ ok: true, text: 'Компьютер подключён — открываем проекты…' });
+        window.setTimeout(goApp, 800);
+        return;
+      } catch (err) {
+        if (!codeOnly || !linkBase.trim()) {
+          setLinkNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось подключиться к компьютеру' });
+          return;
+        }
+        // По P2P не вышло — пробуем прямой адрес компьютера.
+      } finally {
+        setLinkBusy(false);
+      }
+    }
     const base = String(parsed?.base || linkBase.trim()).replace(/\/+$/, '');
     const code = parsed?.code ?? raw;
     if (!base) {
@@ -1125,10 +1167,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       setLinkCode('');
       setScanOpen(false);
       setLinkNote({ ok: true, text: 'Компьютер подключён — открываем проекты…' });
-      window.setTimeout(() => {
-        location.hash = '#/app/projects';
-        location.reload();
-      }, 800);
+      window.setTimeout(goApp, 800);
     } catch (err) {
       setLinkNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось подключиться к компьютеру' });
     } finally {
@@ -1140,7 +1179,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const onScanResult = (text: string) => {
     const parsed = parsePairLink(text);
     if (parsed) {
-      setLinkBase(parsed.base);
+      if (!parsed.p2p) setLinkBase(parsed.base);
       void linkToPc(text);
       return;
     }
@@ -1223,7 +1262,10 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const tunnelUrl = tunnel?.state === 'on' && tunnel.url ? tunnel.url : '';
   const directUrl = hostInternet?.state === 'on' && hostInternet.url ? hostInternet.url : '';
   const pairBase = directUrl || tunnelUrl || lanUrl;
-  const pairUrl = pair && pairBase ? pairLink(pairBase, pair.code) : '';
+  const p2pUrl = pair ? p2pLink(peerHostId(), pair.code) : '';
+  const directPairUrl = pair && pairBase ? pairLink(pairBase, pair.code) : '';
+  const pairUrl = p2pUrl;
+  const p2p = hostP2PStatus();
   const pairLeft = pair ? Math.max(0, Math.floor((pair.expiresAt - Date.now()) / 1000)) : 0;
   const pairLeftText =
     String(Math.floor(pairLeft / 60)).padStart(2, '0') + ':' + String(pairLeft % 60).padStart(2, '0');
@@ -1261,7 +1303,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               : 'Готовим код…'}
           </p>
           <div className="ra-link-row">
-            <span className="ra-label">Ссылка для телефона</span>
+            <span className="ra-label">Ссылка для телефона (P2P, из любой сети)</span>
             <code className="ra-link" data-remote="link">
               {pairUrl || '—'}
             </code>
@@ -1277,9 +1319,28 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               </button>
             </div>
           </div>
+          {directPairUrl ? (
+            <div className="ra-link-row" data-remote="direct">
+              <span className="ra-label">Запасной прямой адрес ПК</span>
+              <code className="ra-link">{directPairUrl}</code>
+              <div className="st-row">
+                <button className="st-btn ghost ra-mini" onClick={() => void copyPairLink(directPairUrl)}>
+                  <Icon name="copy" size={14} />
+                  Скопировать
+                </button>
+              </div>
+            </div>
+          ) : null}
+          <p className="st-note" data-remote="p2p">
+            {p2p.pair
+              ? 'P2P-канал готов: телефон подключается напрямую по WebRTC (PeerJS), без туннелей и проброса портов.'
+              : p2p.error
+                ? 'P2P-канал не поднялся: ' + p2p.error
+                : 'Поднимаем P2P-канал через PeerJS…'}
+          </p>
           <p className="st-note">
-            Интернет-доступ включается автоматически: QR и ссылка сразу работают из любой сети.
-            Дома, в той же Wi-Fi, можно открыть и локальный адрес компьютера.
+            P2P работает из любой сети. В запасе — SSH-туннель, проброс порта и быстрый SSH (localhost.run):
+            прямой адрес появится ниже, если они поднимутся.
           </p>
           <div className="st-row">
             {tunnel?.state === 'on' ? (
@@ -1623,7 +1684,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                     <input
                       className="st-input"
                       data-pc="base"
-                      placeholder="Адрес компьютера для кода: http://192.168.1.5:8787"
+                      placeholder="Запасной адрес ПК (Wi-Fi/туннель): http://192.168.1.5:8787"
                       value={linkBase}
                       onChange={(e) => {
                         setLinkBase(e.target.value);

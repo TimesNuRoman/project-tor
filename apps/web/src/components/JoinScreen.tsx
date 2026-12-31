@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { claimPair, rememberJoin } from '../lib/remoteAccess';
+import { isPublicSite, p2pJoin } from '../lib/p2p';
 
 /**
  * Экран подключения телефона к личному серверу на компьютере (#/join?c=КОД).
@@ -8,13 +9,17 @@ import { claimPair, rememberJoin } from '../lib/remoteAccess';
  */
 type Phase = 'idle' | 'working' | 'ok' | 'error';
 
-function codeFromHash(): string {
+function paramFromHash(name: string): string {
   try {
     const q = location.hash.split('?')[1] ?? '';
-    return (new URLSearchParams(q).get('c') ?? '').trim();
+    return (new URLSearchParams(q).get(name) ?? '').trim();
   } catch {
     return '';
   }
+}
+
+function codeFromHash(): string {
+  return paramFromHash('c');
 }
 
 function Mark() {
@@ -33,7 +38,11 @@ export default function JoinScreen() {
   const [phase, setPhase] = useState<Phase>(initial ? 'working' : 'idle');
   const [error, setError] = useState('');
   const [code, setCode] = useState(initial);
+  const [stage, setStage] = useState('');
   const goTimer = useRef<number | null>(null);
+  // Ссылка с публичного сайта: P2P через WebRTC — компьютер известен по p (или только по коду).
+  const peer = useMemo(() => paramFromHash('p'), []);
+  const p2pMode = useMemo(() => !!peer || paramFromHash('p2p') === '1' || isPublicSite(), [peer]);
 
   const openApp = useCallback(() => {
     location.hash = '#/app/projects';
@@ -49,9 +58,14 @@ export default function JoinScreen() {
       }
       setPhase('working');
       setError('');
+      setStage('');
       try {
-        const res = await claimPair(location.origin, c);
-        rememberJoin(location.origin, res.token);
+        if (p2pMode) {
+          await p2pJoin(peer, c, (s) => setStage(s));
+        } else {
+          const res = await claimPair(location.origin, c);
+          rememberJoin(location.origin, res.token);
+        }
         setPhase('ok');
         goTimer.current = window.setTimeout(openApp, 1200);
       } catch (e) {
@@ -59,7 +73,7 @@ export default function JoinScreen() {
         setPhase('error');
       }
     },
-    [openApp]
+    [openApp, p2pMode, peer]
   );
 
   useEffect(() => {
@@ -85,12 +99,12 @@ export default function JoinScreen() {
         <p className="join-text">
           {phase === 'ok'
             ? 'Сейчас откроются проекты с компьютера. Локальные модели, запущенные на нём, тоже доступны.'
-            : 'Отсканируй QR в настройках Project Tor на компьютере («Настройки → Приложение → Доступ с телефона») — или впиши код оттуда.'}
+            : 'Отсканируй QR на компьютере в окне «Подключить телефон» — или впиши код оттуда. Соединение идёт напрямую по P2P (WebRTC), без проброса портов и туннелей.'}
         </p>
         {phase === 'working' ? (
           <div className="join-status working" data-join="working">
             <span className="join-spin" />
-            Подключаемся к компьютеру…
+            {stage || 'Подключаемся к компьютеру…'}
           </div>
         ) : null}
         {phase === 'ok' ? (

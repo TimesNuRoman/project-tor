@@ -6,8 +6,9 @@ const dir = resolve(process.cwd(), 'dist');
 const file = resolve(dir, 'index.html');
 const stamp = Date.now().toString(36);
 let html = readFileSync(file, 'utf8');
-html = html.replace(/(<script[^>]*src=")([^"]+)(")/g, (m, a, src, b) => a + src + '?v=' + stamp + b);
-html = html.replace(/(<link[^>]*href=")([^"]*\/assets\/[^"]+)(")/g, (m, a, href, b) => a + href + '?v=' + stamp + b);
+// Важно: НЕ добавляем ?v= к адресам ассетов. Имена файлов и так с хэшем, а динамические
+// чанки импортируют файл входа без query — с ?v= браузер считал бы это вторым модулем
+// и запускал приложение дважды.
 if (!html.includes('Cache-Control')) {
   html = html.replace(
     '<meta charset="utf-8" />',

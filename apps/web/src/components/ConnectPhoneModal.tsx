@@ -18,16 +18,22 @@ import {
   type PairCode
 } from '../lib/remoteAccess';
 import { remoteInfo } from '../lib/desktopApp';
+import { p2pJoin, p2pLink, peerHostId } from '../lib/p2p';
+import { hostP2PStatus, setHostPairCode } from '../lib/p2pHost';
 
-/** Разобрать ссылку вида http://192.168.1.5:8787/#/join?c=КОД */
-function parsePairLink(raw: string): { base: string; code: string } | null {
+/** Разобрать ссылку вида http://192.168.1.5:8787/#/join?c=КОД или P2P-ссылку с публичного сайта. */
+function parsePairLink(raw: string): { base: string; code: string; peer?: string; p2p?: boolean } | null {
   const s = raw.trim();
   if (!/^https?:\/\//i.test(s)) return null;
   try {
     const u = new URL(s);
     const q = u.hash.includes('?') ? u.hash.slice(u.hash.indexOf('?') + 1) : u.search.replace(/^\?/, '');
-    const c = new URLSearchParams(q).get('c');
-    if (c && c.trim()) return { base: u.origin, code: c.trim() };
+    const sp = new URLSearchParams(q);
+    const c = (sp.get('c') ?? '').trim();
+    const p = (sp.get('p') ?? '').trim();
+    if (c && (p || sp.get('p2p') === '1')) return { base: u.origin, code: c, peer: p, p2p: true };
+    if (c && /(^|\.)(mcode\.io|mcode\.cn)$/i.test(u.hostname)) return { base: u.origin, code: c, p2p: true };
+    if (c) return { base: u.origin, code: c };
   } catch {
     /* попробуем строкой ниже */
   }
@@ -158,6 +164,14 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
     };
   }, []);
 
+  // Временный P2P-пир для одноразового кода: по нему телефон с одним кодом найдёт компьютер.
+  useEffect(() => {
+    if (mode !== 'host' || !remoteOn || !pair?.code) return;
+    setHostPairCode(pair.code);
+  }, [mode, remoteOn, pair?.code]);
+
+  useEffect(() => () => setHostPairCode(null), []);
+
   // Обратный отсчёт кода и состояние интернет-доступа ПК (UPnP / SSH-туннель).
   useEffect(() => {
     if (mode !== 'host' || !remoteOn) return;
@@ -183,7 +197,10 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
 
   const directUrl = internet?.state === 'on' && internet.url ? internet.url : '';
   const pairBase = directUrl || lanUrl;
-  const pairUrl = pair && pairBase ? pairLink(pairBase, pair.code) : '';
+  const p2pUrl = pair ? p2pLink(peerHostId(), pair.code) : '';
+  const directPairUrl = pair && pairBase ? pairLink(pairBase, pair.code) : '';
+  const pairUrl = p2pUrl;
+  const p2p = hostP2PStatus();
   const pairLeft = pair ? Math.max(0, Math.floor((pair.expiresAt - Date.now()) / 1000)) : 0;
   const pairLeftText =
     String(Math.floor(pairLeft / 60)).padStart(2, '0') + ':' + String(pairLeft % 60).padStart(2, '0');
@@ -226,6 +243,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
         setPair(null);
         setInternet({ state: 'off' });
         setSshStatus({ state: 'off' });
+        setHostPairCode(null);
       }
     } catch (err) {
       setNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось изменить доступ' });
@@ -267,13 +285,18 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
     }
   };
 
-  const copyLink = async () => {
+  const copyText = async (text: string, okText: string) => {
     try {
-      await navigator.clipboard.writeText(pairUrl);
-      setNote({ ok: true, text: 'Ссылка скопирована' });
+      await navigator.clipboard.writeText(text);
+      setNote({ ok: true, text: okText });
     } catch {
       setNote({ ok: false, text: 'Не удалось скопировать — выдели ссылку и скопируй вручную' });
     }
+  };
+  const copyLink = () => copyText(pairUrl, 'Ссылка скопирована');
+  const goApp = () => {
+    location.hash = '#/app/projects';
+    location.reload();
   };
 
   const connect = async (rawInput: string) => {
@@ -284,6 +307,27 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
       return;
     }
     const parsed = parsePairLink(raw);
+    const codeOnly = !parsed && /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(raw);
+    // P2P: ссылка из QR на публичный сайт или один только код (ищем временный пир кода).
+    if (parsed?.p2p || codeOnly) {
+      setBusy(true);
+      try {
+        setLinkNote({ ok: true, text: 'Ищем компьютер в сети P2P…' });
+        await p2pJoin(parsed?.peer || '', parsed?.code || raw, (s) => setLinkNote({ ok: true, text: s }));
+        setLinkNote({ ok: true, text: 'Компьютер подключён — открываем приложение…' });
+        setScanOpen(false);
+        window.setTimeout(goApp, 700);
+        return;
+      } catch (err) {
+        if (!codeOnly || !base.trim()) {
+          setLinkNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось подключиться к компьютеру' });
+          return;
+        }
+        // По P2P не вышло — пробуем прямой адрес компьютера из поля ниже.
+      } finally {
+        setBusy(false);
+      }
+    }
     const b = String(parsed?.base || base.trim()).replace(/\/+$/, '');
     const code = parsed?.code ?? raw;
     if (!b) {
@@ -305,10 +349,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
       }
       setLinkNote({ ok: true, text: 'Компьютер подключён — открываем приложение…' });
       setScanOpen(false);
-      window.setTimeout(() => {
-        location.hash = '#/app/projects';
-        location.reload();
-      }, 700);
+      window.setTimeout(goApp, 700);
     } catch (err) {
       setLinkNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось подключиться к компьютеру' });
     } finally {
@@ -319,7 +360,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
   const onScanResult = (text: string) => {
     const parsed = parsePairLink(text);
     if (parsed) {
-      setBase(parsed.base);
+      if (!parsed.p2p) setBase(parsed.base);
       void connect(text);
       return;
     }
@@ -365,15 +406,11 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                   <span className={'cp-badge' + (remoteOn ? ' is-on' : '')}>
                     {!remoteOn
                       ? 'выключен'
-                      : directUrl
-                        ? internet?.kind === 'ssh'
-                          ? 'интернет · SSH-туннель'
-                          : internet?.kind === 'quick'
-                            ? 'интернет · быстрый SSH'
-                            : 'интернет · прямой адрес ПК'
-                        : internet?.state === 'checking'
-                          ? 'настраиваем интернет…'
-                          : 'включён'}
+                      : p2p.pair || p2p.stable
+                        ? 'включён · P2P'
+                        : p2p.error
+                          ? 'P2P: ошибка'
+                          : 'включаем P2P…'}
                   </span>
                   {remoteOn ? (
                     <button type="button" className="cp-btn ghost sm" data-cp="toggle" disabled={remoteBusy} onClick={() => void toggleRemote()}>
@@ -418,7 +455,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                           : 'Готовим код…'}
                       </p>
                       <div className="cp-link-row">
-                        <span className="cp-label">Ссылка на хост Project Tor</span>
+                        <span className="cp-label">Ссылка для телефона (P2P, из любой сети)</span>
                         <code className="cp-link" data-cp="link">{pairUrl || '—'}</code>
                         <div className="cp-row">
                           <button type="button" className="cp-btn ghost sm" data-cp="copy" disabled={!pairUrl} onClick={() => void copyLink()}>
@@ -427,6 +464,30 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                           </button>
                         </div>
                       </div>
+                      <div className="cp-note" data-cp="p2p">
+                        {p2p.pair
+                          ? 'P2P-канал готов: телефон подключится напрямую по WebRTC (PeerJS), без туннелей и проброса портов.'
+                          : p2p.error
+                            ? 'P2P-канал не поднялся: ' + p2p.error
+                            : 'Поднимаем P2P-канал через PeerJS…'}
+                      </div>
+                      {directPairUrl ? (
+                        <div className="cp-link-row" data-cp="direct">
+                          <span className="cp-label">Запасной прямой адрес ПК (Wi-Fi или SSH-туннель)</span>
+                          <code className="cp-link">{directPairUrl}</code>
+                          <div className="cp-row">
+                            <button
+                              type="button"
+                              className="cp-btn ghost sm"
+                              data-cp="copy-direct"
+                              onClick={() => void copyText(directPairUrl, 'Прямая ссылка скопирована')}
+                            >
+                              <Icon name="copy" size={14} />
+                              Скопировать
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                       {internet?.state === 'checking' ? (
                         <div className="cp-note" data-cp="internet">
                           <span className="join-spin" /> Открываем интернет-доступ: SSH-туннель / проброс порта…
@@ -464,8 +525,9 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                     </div>
                   </div>
                   <p className="cp-note">
-                    Сервер на этом компьютере сам выбирает способ доступа в интернет: SSH-туннель на ваш сервер, затем
-                    UPnP-проброс порта, а если провайдер режет UPnP — быстрый SSH-туннель localhost.run (без Cloudflare).
+                    Основной путь — P2P через WebRTC (бесплатный сигнальный сервер PeerJS): телефон и компьютер соединяются
+                    напрямую, без туннелей и проброса портов. Если сеть режет WebRTC, в запасе остаются SSH-туннель на ваш
+                    сервер, UPnP-проброс порта и быстрый SSH-туннель localhost.run.
                   </p>
                   <details className="cp-ssh" data-cp="ssh-box">
                     <summary>SSH-туннель на свой сервер</summary>
@@ -559,7 +621,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                 <input
                   data-cp="input"
                   value={input}
-                  placeholder="http://192.168.1.5:8787/#/join?c=… или код"
+                  placeholder="https://panel-editor.space.mcode.io/#/join?p=…&c=… или код"
                   autoCapitalize="characters"
                   autoComplete="off"
                   spellCheck={false}
@@ -573,7 +635,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                 />
               </label>
               <label className="cp-field">
-                <span>Адрес компьютера (нужен только для кода)</span>
+                <span>Адрес компьютера (запасной вариант по Wi-Fi/туннелю)</span>
                 <input
                   data-cp="base"
                   value={base}

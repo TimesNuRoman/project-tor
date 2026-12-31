@@ -16,6 +16,8 @@ import { startScheduleRunner } from './lib/scheduleRunner';
 import { startTelegramNotifier } from './lib/tgNotifier';
 import { startIgNotifier } from './lib/igNotifier';
 import { setServerUrl } from './lib/api';
+import { installP2PTransport, isP2PServer } from './lib/p2p';
+import { startP2PHostWatch } from './lib/p2pHost';
 import { isDesktopShell } from './lib/desktopWin';
 import { installViewportSync } from './lib/viewportSync';
 import { installExternalLinks } from './lib/externalLinks';
@@ -76,6 +78,8 @@ async function desktopBootstrap(): Promise<void> {
   }
 }
 
+// Телефон, подключённый к компьютеру по P2P: все запросы к серверу идут через WebRTC-канал.
+installP2PTransport();
 installViewportSync();
 installUiPrefs();
 // Внешние ссылки (OAuth Threads/Meta/Telegram, GitHub, релизы) — в системный браузер.
@@ -136,6 +140,8 @@ if (isLive) {
   // Ядро приложения слушает мини-чат: проекты, разделы и нажатия по интерфейсу.
   startAppControl();
   void desktopBootstrap().then(() => {
+    // На компьютере держим P2P-пир для подключения телефона (если доступ включён).
+    if (!isP2PServer()) startP2PHostWatch();
     // На компьютере держим проекты синхронными с личным сервером (их видит телефон).
     if (isDesktopShell()) startHostSync();
     // Файлы хранилища сами уходят в облако при входе в аккаунт (если автосинхронизация включена).
