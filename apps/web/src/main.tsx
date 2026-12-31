@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import AppTitleBar from './components/AppTitleBar';
 import MiniChat from './components/MiniChat';
+import DavydPage from './components/DavydPage';
 import { LivePage, LiveWindowHost } from './lib/liveWin';
 import JoinScreen from './components/JoinScreen';
 import NotifyLayer from './components/NotifyLayer';
@@ -103,9 +104,12 @@ if (isLive) {
   document.documentElement.classList.add('tor-mini');
   void desktopBootstrap().then(() => {
     startScheduleRunner();
+    // В настольном приложении — своё окно мини-чата, в браузере — тот же
+    // интерфейс агентского чата (AgentPanel) без макета.
+    const desktopMini = isDesktopShell();
     createRoot(document.getElementById('root')!).render(
       <React.StrictMode>
-        <MiniChat />
+        {desktopMini ? <MiniChat /> : <DavydPage />}
         <LiveWindowHost />
         <NotifyLayer />
       </React.StrictMode>

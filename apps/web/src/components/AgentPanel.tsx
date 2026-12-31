@@ -304,6 +304,7 @@ function fileSizeText(n: number): string {
 export default function AgentPanel({
   onNeedAuth,
   title,
+  emptyTitle = 'Спроси агента — он правит холст',
   mode,
   onExpand,
   onToggleMode,
@@ -313,6 +314,8 @@ export default function AgentPanel({
 }: {
   onNeedAuth: () => void;
   title: string;
+  /** Заголовок пустого чата (в отдельном мини-чате он свой, без «холста»). */
+  emptyTitle?: string;
   mode: 'compact' | 'full';
   onExpand: () => void;
   onToggleMode: () => void;
@@ -2190,7 +2193,7 @@ export default function AgentPanel({
           <div className="chat-list" ref={listRef}>
         {messages.length === 0 ? (
           <div className="chat-empty">
-            <div className="chat-empty-title">Спроси агента — он правит холст</div>
+            <div className="chat-empty-title">{emptyTitle}</div>
             <div className="chat-presets">
               {PRESETS.map((p) => (
                 <button key={p} className="preset" onClick={() => void send(p)}>
