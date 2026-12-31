@@ -20,7 +20,8 @@ import type {
   TgLoginPending,
   TgMe,
   TgMember,
-  TgMessage
+  TgMessage,
+  TgQrHandlers
 } from './telegram';
 
 const APP_VERSION = '0.1.0';
@@ -166,7 +167,7 @@ function messageOf(m: any, chatId: string, sender: string): TgMessage {
 
 export function createTelegramBackend(): TgBackend {
   let client: TelegramClient | null = null;
-  let pending: { client: TelegramClient; phone: string; phoneCodeHash: string } | null = null;
+  let pending: { client: TelegramClient; phone: string; phoneCodeHash: string; cancelled?: boolean } | null = null;
   let incomingCb: ((msg: TgIncomingRaw) => void) | null = null;
   let handlerClient: TelegramClient | null = null;
   let rawClient: TelegramClient | null = null;
@@ -583,6 +584,69 @@ export function createTelegramBackend(): TgBackend {
       return { phoneCodeHash: String(sent.phoneCodeHash ?? ''), maskedPhone: maskPhone(phone), viaApp: /App|Firebase|Fragment/.test(cls) };
     },
 
+    async qrLogin(apiId, apiHash, h: TgQrHandlers): Promise<TgAuthResult> {
+      if (pending) {
+        pending.cancelled = true;
+        const old = pending.client;
+        pending = null;
+        try {
+          await old.disconnect();
+        } catch {
+          /* ignore */
+        }
+      }
+      const c = new TelegramClient(new StringSession(''), apiId, apiHash, clientOptions() as any);
+      await withTimeout(c.connect(), 25000, 'TIMEOUT');
+      const state = { client: c, phone: '', phoneCodeHash: '', cancelled: false };
+      pending = state;
+      try {
+        await c.signInUserWithQrCode(
+          { apiId, apiHash },
+          {
+            qrCode: async ({ token, expires }: { token: Buffer; expires: number }) => {
+              if (state.cancelled || h.isCancelled()) throw new Error('AUTH_USER_CANCEL');
+              const url = 'tg://login?token=' + Buffer.from(token).toString('base64url');
+              h.onQr(url, Number(expires) ? Number(expires) * 1000 : Date.now() + 30000);
+            },
+            password: async (hint?: string) => {
+              if (state.cancelled || h.isCancelled()) throw new Error('AUTH_USER_CANCEL');
+              h.onPasswordHint?.(String(hint ?? ''));
+              return await h.onPassword(String(hint ?? ''));
+            },
+            onError: async (err: any) => {
+              if (state.cancelled || h.isCancelled()) return true;
+              const msg = String(err?.errorMessage || err?.message || err || '');
+              if (/AUTH_USER_CANCEL/.test(msg)) return true;
+              if (/PASSWORD_HASH_INVALID|PASSWORD|SRP|Password is empty|SESSION_PASSWORD_NEEDED/i.test(msg)) {
+                h.onPasswordError(
+                  /PASSWORD_HASH_INVALID/i.test(msg) ? 'Неверный облачный пароль Telegram (2FA)' : msg || 'Ошибка пароля Telegram'
+                );
+                return false;
+              }
+              return true;
+            }
+          } as any
+        );
+        const session = String((c.session as any).save());
+        const me = await meOf(c);
+        if (pending === state) pending = null;
+        client = c;
+        identity = null;
+        rawClient = null;
+        handlerClient = null;
+        if (incomingCb) attachIncoming(c);
+        return { session, me };
+      } catch (e) {
+        if (pending === state) pending = null;
+        try {
+          await c.disconnect();
+        } catch {
+          /* ignore */
+        }
+        throw e;
+      }
+    },
+
     async signInCode(p: TgLoginPending, code: string): Promise<TgCodeResult> {
       if (!pending) throw new Error('PHONE_CODE_EXPIRED');
       try {
@@ -615,6 +679,7 @@ export function createTelegramBackend(): TgBackend {
 
     async cancelPending() {
       if (pending) {
+        pending.cancelled = true;
         const c = pending.client;
         pending = null;
         try {

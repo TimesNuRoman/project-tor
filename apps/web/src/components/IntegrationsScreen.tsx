@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
+import QrCode from './QrCode';
 import { ghConnect, ghDevicePoll, ghDeviceStart, ghDisconnect, ghStatus, type GhStatus } from '../lib/github';
 import {
   HOSTING_PLATFORMS,
@@ -17,6 +18,10 @@ import {
   telegramLoginCancel,
   telegramLoginCode,
   telegramLoginPassword,
+  telegramLoginQrCancel,
+  telegramLoginQrPassword,
+  telegramLoginQrStart,
+  telegramLoginQrStatus,
   telegramLoginStart,
   telegramRename,
   telegramReset,
@@ -26,6 +31,7 @@ import {
   telegramStatus,
   telegramTest,
   type TelegramLoginDone,
+  type TelegramQrState,
   type TelegramStatus,
   type TgAccountView
 } from '../lib/telegram';
@@ -128,7 +134,9 @@ export default function IntegrationsScreen({
   });
   // Telegram (режим аккаунта): вход по коду и облачному паролю, статус, несколько аккаунтов.
   const [tg, setTg] = useState<{ state: 'loading' | 'ready' | 'off'; st?: TelegramStatus; error?: string }>({ state: 'loading' });
-  const [tgStep, setTgStep] = useState<'creds' | 'code' | 'password'>('creds');
+  const [tgStep, setTgStep] = useState<'creds' | 'code' | 'password' | 'qr'>('creds');
+  const [tgQr, setTgQr] = useState<TelegramQrState | null>(null);
+  const tgQrTimer = useRef<number | null>(null);
   const [tgBusy, setTgBusy] = useState(false);
   const [tgNote, setTgNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [tgForm, setTgForm] = useState({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
@@ -539,6 +547,85 @@ export default function IntegrationsScreen({
     return false;
   }
 
+  function tgQrStop() {
+    if (tgQrTimer.current) {
+      window.clearTimeout(tgQrTimer.current);
+      tgQrTimer.current = null;
+    }
+  }
+
+  async function tgQrPoll() {
+    tgQrStop();
+    let ticks = 0;
+    const poll = async () => {
+      ticks += 1;
+      try {
+        const st = await telegramLoginQrStatus();
+        if (st.state === 'idle' && ticks > 3) return;
+        setTgQr(st);
+        if (st.state === 'done') {
+          if (st.status) setTg({ state: 'ready', st: st.status });
+          else void tgRefresh({ ok: true, text: 'Аккаунт Телеграм подключён через QR' });
+          setTgNote({ ok: true, text: 'Аккаунт Телеграм подключён через QR' });
+          setTgQr(null);
+          setTgStep('creds');
+          setTgAdd(false);
+          setTgPending('');
+          setTgForm({ apiId: '', apiHash: '', phone: '', code: '', password: '', label: '' });
+          return;
+        }
+        if (st.state === 'error') {
+          setTgNote({ ok: false, text: st.error || 'QR-вход не удался' });
+          return;
+        }
+        if (st.state === 'password') setTgStep('password');
+        else if (st.state === 'waiting' || st.state === 'starting') setTgStep('qr');
+      } catch {
+        /* сервер ещё запускает вход */
+      }
+      tgQrTimer.current = window.setTimeout(() => void poll(), 1500);
+    };
+    await poll();
+  }
+
+  async function tgQrStart() {
+    if (tgBusy) return;
+    setTgBusy(true);
+    setTgNote(null);
+    tgQrStop();
+    try {
+      const r = await telegramLoginQrStart(tgForm.apiId.trim(), tgForm.apiHash.trim(), tgForm.label.trim() || undefined);
+      if (r.ok === false) {
+        setTgNote({ ok: false, text: r.error || 'Не удалось запустить QR-вход' });
+        return;
+      }
+      setTgQr({ state: r.state || 'starting', url: r.url, expiresAt: r.expiresAt, hint: r.hint, error: r.error, accountId: r.accountId });
+      setTgStep('qr');
+      setTgForm((f) => ({ ...f, code: '', password: '' }));
+      setTgNote({ ok: true, text: 'Открой Telegram на телефоне → Настройки → Устройства → Сканировать QR' });
+      void tgQrPoll();
+    } catch (err) {
+      setTgNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось запустить QR-вход' });
+    } finally {
+      setTgBusy(false);
+    }
+  }
+
+  async function tgQrCancel() {
+    tgQrStop();
+    setTgQr(null);
+    setTgStep('creds');
+    setTgNote(null);
+    setTgPending('');
+    await telegramLoginQrCancel();
+  }
+
+  useEffect(() => {
+    return () => {
+      if (tgQrTimer.current) window.clearTimeout(tgQrTimer.current);
+    };
+  }, []);
+
   async function tgCode() {
     if (tgBusy) return;
     setTgBusy(true);
@@ -564,6 +651,19 @@ export default function IntegrationsScreen({
     setTgBusy(true);
     setTgNote(null);
     try {
+      if (tgQr) {
+        const r = await telegramLoginQrPassword(tgForm.password);
+        if (r.ok === false) {
+          setTgNote({ ok: false, text: r.error || 'Пароль не подошёл' });
+          return;
+        }
+        setTgForm((f) => ({ ...f, password: '' }));
+        setTgQr((q) => (q ? { ...q, state: (r.state as TelegramQrState['state']) || 'password', error: r.error || '' } : q));
+        setTgNote({ ok: true, text: 'Пароль принят — завершаем вход…' });
+        tgQrStop();
+        tgQrTimer.current = window.setTimeout(() => void tgQrPoll(), 1200);
+        return;
+      }
       const r = await telegramLoginPassword(tgForm.password, tgPending || undefined);
       if (tgLoginDone(r, 'Аккаунт Телеграм подключён')) return;
       setTgNote({ ok: false, text: r.error || 'Пароль не подошёл' });
@@ -575,6 +675,10 @@ export default function IntegrationsScreen({
   }
 
   async function tgCancelLogin() {
+    if (tgQr) {
+      await tgQrCancel();
+      return;
+    }
     setTgStep('creds');
     setTgNote(null);
     await telegramLoginCancel(tgPending || undefined);
@@ -1824,7 +1928,7 @@ export default function IntegrationsScreen({
                     )}
                     <p className="st-note" style={{ marginTop: 6 }} data-telegram="builtin-hint">
                       Вход через приложение Project Tor: api_id и api_hash уже встроены — нужен только номер телефона и
-                      код из Telegram. Свои api_id/api_hash (из{' '}
+                      код из Telegram, либо войди по QR-коду из приложения Telegram. Свои api_id/api_hash (из{' '}
                       <a
                         className="st-link"
                         href="https://my.telegram.org/apps"
@@ -1886,6 +1990,15 @@ export default function IntegrationsScreen({
                           >
                             {tgBusy ? 'Отправляем код…' : 'Получить код в Telegram'}
                           </button>
+                          <button
+                            className="st-btn ghost"
+                            data-telegram="qr-start"
+                            disabled={tgBusy}
+                            onClick={() => void tgQrStart()}
+                          >
+                            <Icon name="aim" size={16} />
+                            Войти по QR
+                          </button>
                           {tgAccounts().length ? (
                             <button
                               className="st-btn ghost"
@@ -1901,6 +2014,40 @@ export default function IntegrationsScreen({
                               Отмена
                             </button>
                           ) : null}
+                        </div>
+                      </div>
+                    ) : tgStep === 'qr' ? (
+                      <div data-telegram="form-qr">
+                        <p className="st-note" style={{ marginTop: 8 }}>
+                          Открой Telegram на телефоне → <b>Настройки → Устройства → Сканировать QR</b> и наведи на код. Если у
+                          аккаунта облачный пароль (2FA) — попросим его следующим шагом.
+                        </p>
+                        {tgQr?.url ? (
+                          <div
+                            data-telegram="qr-box"
+                            style={{ marginTop: 10, display: 'inline-block', background: '#fff', padding: 10, borderRadius: 16 }}
+                          >
+                            <QrCode text={tgQr.url} size={200} />
+                          </div>
+                        ) : (
+                          <p className="st-note" style={{ marginTop: 10 }}>
+                            Готовим QR-код…
+                          </p>
+                        )}
+                        {tgQr?.error ? (
+                          <p className="st-note gh-err" style={{ marginTop: 8 }} data-telegram="qr-error">
+                            {tgQr.error}
+                          </p>
+                        ) : null}
+                        <div className="st-row" style={{ marginTop: 10 }}>
+                          <button
+                            className="st-btn ghost"
+                            data-telegram="qr-cancel"
+                            disabled={tgBusy}
+                            onClick={() => void tgQrCancel()}
+                          >
+                            Отмена
+                          </button>
                         </div>
                       </div>
                     ) : tgStep === 'code' ? (
@@ -1944,9 +2091,16 @@ export default function IntegrationsScreen({
                     ) : (
                       <div data-telegram="form-password">
                         <p className="st-note" style={{ marginTop: 8 }}>
-                          У аккаунта включён облачный пароль (2FA). Введи пароль Telegram — он проверится здесь же и никуда
-                          не сохраняется.
+                          {tgQr
+                            ? 'Аккаунт с облачным паролем (2FA). Введи пароль Telegram — после подтверждения вход по QR завершится.'
+                            : 'У аккаунта включён облачный пароль (2FA). Введи пароль Telegram — он проверится здесь же и никуда не сохраняется.'}
                         </p>
+                        {tgQr?.hint ? (
+                          <p className="st-note" style={{ marginTop: 4 }}>Подсказка: {tgQr.hint}</p>
+                        ) : null}
+                        {tgQr?.error ? (
+                          <p className="st-note gh-err" style={{ marginTop: 4 }}>{tgQr.error}</p>
+                        ) : null}
                         <div className="st-row" style={{ marginTop: 8 }}>
                           <input
                             className="st-input"

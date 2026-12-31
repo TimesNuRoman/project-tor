@@ -208,6 +208,50 @@ export async function telegramLoginPassword(password: string, account?: string):
   return (await needSrv('/api/telegram/login/password', jsonInit('POST', body), 45000)) as unknown as TelegramLoginDone;
 }
 
+
+export interface TelegramQrState {
+  state: 'idle' | 'starting' | 'waiting' | 'password' | 'error' | 'done';
+  url?: string;
+  expiresAt?: number;
+  hint?: string;
+  error?: string;
+  accountId?: string;
+  status?: TelegramStatus;
+}
+
+/** Вход в Telegram по QR-коду (сканирование в приложении): без SMS-кода. */
+export async function telegramLoginQrStart(
+  apiId: string,
+  apiHash: string,
+  label?: string
+): Promise<TelegramQrState & { ok?: boolean; error?: string }> {
+  const body: Record<string, unknown> = {};
+  if (apiId.trim()) body.apiId = apiId.trim();
+  if (apiHash.trim()) body.apiHash = apiHash.trim();
+  if (label?.trim()) body.label = label.trim();
+  const r = await needSrv('/api/telegram/login/qr/start', jsonInit('POST', body), 45000);
+  return r as unknown as TelegramQrState & { ok?: boolean; error?: string };
+}
+
+export async function telegramLoginQrStatus(): Promise<TelegramQrState> {
+  return (await needSrv('/api/telegram/login/qr/status')) as unknown as TelegramQrState;
+}
+
+export async function telegramLoginQrPassword(password: string): Promise<TelegramQrState & { ok?: boolean; error?: string }> {
+  return (await needSrv('/api/telegram/login/qr/password', jsonInit('POST', { password }), 30000)) as unknown as TelegramQrState & {
+    ok?: boolean;
+    error?: string;
+  };
+}
+
+export async function telegramLoginQrCancel(): Promise<void> {
+  try {
+    await srv('/api/telegram/login/qr/cancel', jsonInit('POST', {}), 10000);
+  } catch {
+    /* необязательно */
+  }
+}
+
 export async function telegramLoginCancel(account?: string): Promise<void> {
   try {
     await srv('/api/telegram/login/cancel', jsonInit('POST', account ? { account } : {}), 10000);

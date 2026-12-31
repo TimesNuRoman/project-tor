@@ -96,6 +96,32 @@ export function createTelegramBackend(): TgBackend {
       pending = { phone, phoneCodeHash: 'fake-code-hash', apiId, apiHash };
       return { phoneCodeHash: 'fake-code-hash', maskedPhone: '+375••••••233', viaApp: true };
     },
+
+    async qrLogin(_apiId, _apiHash, h) {
+      h.onQr('tg://login?token=FAKE-QR-TOKEN', Date.now() + 30000);
+      await new Promise((r) => setTimeout(r, 350));
+      if (h.isCancelled()) throw new Error('AUTH_USER_CANCEL');
+      const wantPwd = String(process.env.PANEL_TELEGRAM_FAKE_QR_PASSWORD ?? '');
+      if (wantPwd) {
+        for (let i = 0; i < 3; i++) {
+          h.onPasswordHint?.('подсказка 2FA');
+          let pwd = '';
+          try {
+            pwd = await h.onPassword('подсказка 2FA');
+          } catch (e) {
+            throw new Error('AUTH_USER_CANCEL');
+          }
+          if (h.isCancelled()) throw new Error('AUTH_USER_CANCEL');
+          if (pwd === wantPwd) break;
+          h.onPasswordError('Неверный облачный пароль Telegram (2FA)');
+          if (i === 2) throw new Error('PASSWORD_HASH_INVALID');
+        }
+      }
+      return {
+        session: 'fake-session-qr',
+        me: { id: '999000111', username: 'qr_user', firstName: 'QR', lastName: 'Login', phone: PHONE }
+      };
+    },
     async signInCode(p, code) {
       if (!pending) throw new Error('PHONE_CODE_EXPIRED');
       if (code !== CODE) throw new Error('PHONE_CODE_INVALID');

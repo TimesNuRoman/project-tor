@@ -100,6 +100,18 @@ export interface TgAuthResult {
   me: TgMe;
 }
 
+/** Колбэки QR-входа (сканирование в приложении Telegram). */
+export interface TgQrHandlers {
+  /** Новый QR-токен (ссылка tg://login?token=…), живёт ~30 секунд. */
+  onQr(url: string, expiresAt: number): void;
+  /** Аккаунт с облачным паролем: спрашиваем пароль у пользователя. */
+  onPassword(hint: string): Promise<string>;
+  onPasswordHint?(hint: string): void;
+  /** Неверный пароль — GramJS спросит ещё раз через onPassword. */
+  onPasswordError(message: string): void;
+  isCancelled(): boolean;
+}
+
 export type TgCodeResult = { ok: true; auth: TgAuthResult } | { ok: false; needPassword: true };
 
 /** Входящее сообщение от бэкенда Telegram (ещё без учёта аккаунта и очереди). */
@@ -142,6 +154,8 @@ export interface TgBackend {
   sendCode(apiId: number, apiHash: string, phone: string): Promise<{ phoneCodeHash: string; maskedPhone: string; viaApp: boolean }>;
   signInCode(pending: TgLoginPending, code: string): Promise<TgCodeResult>;
   signInPassword(pending: TgLoginPending, password: string): Promise<TgAuthResult>;
+  /** Вход по QR-коду приложения Telegram. */
+  qrLogin?(apiId: number, apiHash: string, handlers: TgQrHandlers): Promise<TgAuthResult>;
   cancelPending(): Promise<void>;
   connect(session: string, apiId: number, apiHash: string): Promise<void>;
   isConnected(): boolean;
@@ -1163,6 +1177,148 @@ export async function loginCancel(accountRef?: unknown): Promise<{ ok: true }> {
   return { ok: true };
 }
 
+/* ---------------- вход по QR (как OAuth-кнопка в Telegram) ---------------- */
+
+export interface TelegramQrState {
+  state: 'idle' | 'starting' | 'waiting' | 'password' | 'error' | 'done';
+  url: string;
+  expiresAt: number;
+  hint: string;
+  error: string;
+  accountId: string;
+  at: number;
+}
+
+let qrState: TelegramQrState = { state: 'idle', url: '', expiresAt: 0, hint: '', error: '', accountId: '', at: 0 };
+let qrPasswordWaiter: { resolve: (p: string) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> } | null =
+  null;
+let qrCancelled = false;
+let qrRun = 0;
+
+function qrSet(patch: Partial<TelegramQrState>): void {
+  qrState = { ...qrState, ...patch, at: Date.now() };
+}
+
+function qrResolvePassword(password: string): void {
+  const w = qrPasswordWaiter;
+  qrPasswordWaiter = null;
+  if (w) {
+    clearTimeout(w.timer);
+    w.resolve(password);
+  }
+}
+
+function qrRejectPassword(message: string): void {
+  const w = qrPasswordWaiter;
+  qrPasswordWaiter = null;
+  if (w) {
+    clearTimeout(w.timer);
+    w.reject(new Error(message));
+  }
+}
+
+export async function loginQrCancel(): Promise<{ ok: true }> {
+  const oldId = qrState.accountId;
+  qrCancelled = true;
+  qrRun += 1;
+  qrRejectPassword('AUTH_USER_CANCEL');
+  qrSet({ state: 'idle', url: '', expiresAt: 0, hint: '', error: '' });
+  try {
+    const e = oldId ? pool.get(oldId) : null;
+    if (e) await e.be.cancelPending();
+  } catch {
+    /* уже отключён */
+  }
+  return { ok: true };
+}
+
+export async function loginQrStart(
+  apiIdRaw: unknown,
+  apiHashRaw: unknown,
+  labelRaw?: unknown,
+  accountRef?: unknown
+): Promise<{ ok: boolean; error?: string; accountId?: string; state?: string }> {
+  const apiId = validApiId(apiIdRaw) || DEFAULT_TG_API_ID;
+  const apiHash = validApiHash(apiHashRaw) || DEFAULT_TG_API_HASH;
+  const cfg = loadConfig();
+  const acct = accountRef ? findAccount(cfg, accountRef) : null;
+  const accountId = acct ? acct.id : newAccountId(cfg);
+  const label = str(labelRaw).slice(0, 40);
+  await loginQrCancel().catch(() => undefined);
+  qrCancelled = false;
+  const gen = ++qrRun;
+  qrSet({ state: 'starting', url: '', expiresAt: 0, hint: '', error: '', accountId });
+  let entry = pool.get(accountId);
+  if (!entry) {
+    entry = { be: await newBackend(), connKey: '' };
+    pool.set(accountId, entry);
+  }
+  const be = entry.be;
+  if (!be.qrLogin) return { ok: false, error: 'QR-вход недоступен в этом режиме', accountId };
+  const run = gen;
+  void (async () => {
+    try {
+      const auth = await be.qrLogin!(apiId, apiHash, {
+        onQr(url, expiresAt) {
+          if (qrCancelled || run !== qrRun) return;
+          qrSet({ state: 'waiting', url, expiresAt, error: '' });
+        },
+        onPasswordHint(hint) {
+          if (!qrCancelled && run === qrRun) qrSet({ state: 'password', hint: hint || qrState.hint });
+        },
+        async onPassword(hint) {
+          if (qrCancelled || run !== qrRun) throw new Error('AUTH_USER_CANCEL');
+          qrSet({ state: 'password', hint: hint || qrState.hint });
+          return await new Promise<string>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              qrPasswordWaiter = null;
+              reject(new Error('Время на ввод пароля истекло'));
+            }, 3 * 60 * 1000);
+            qrPasswordWaiter = { resolve, reject, timer };
+          });
+        },
+        onPasswordError(message) {
+          if (!qrCancelled && run === qrRun) qrSet({ state: 'password', error: message });
+        },
+        isCancelled() {
+          return qrCancelled || run !== qrRun;
+        }
+      });
+      if (qrCancelled || run !== qrRun) return;
+      const pending: PendingEntry = {
+        apiId,
+        apiHash,
+        phone: auth.me.phone || '',
+        phoneCodeHash: '',
+        at: Date.now(),
+        accountId,
+        ...(label ? { label } : {})
+      };
+      saveLogin(pending, auth, loadConfig());
+      pendings.delete(accountId);
+      qrSet({ state: 'done', url: '', expiresAt: 0, error: '' });
+    } catch (e) {
+      if (qrCancelled || run !== qrRun) return;
+      if (qrState.state === 'done') return;
+      qrSet({ state: 'error', error: tgErrorText(e) });
+    }
+  })();
+  return { ok: true, accountId, state: qrState.state };
+}
+
+export function loginQrStatus(): TelegramQrState & { status?: TelegramStatus } {
+  return { ...qrState, ...(qrState.state === 'done' ? { status: telegramStatus() } : {}) };
+}
+
+export function loginQrPassword(pwdRaw: unknown): { ok: boolean; error?: string; state?: string } {
+  const password = String(pwdRaw ?? '');
+  if (!password) return { ok: false, error: 'Введи облачный пароль Telegram' };
+  if (qrState.state !== 'password' || !qrPasswordWaiter) return { ok: false, error: 'Сейчас пароль не запрашивается' };
+  qrSet({ error: '' });
+  qrResolvePassword(password);
+  return { ok: true, state: qrState.state };
+}
+
 export async function testTelegram(
   accountRef?: unknown
 ): Promise<{ ok: boolean; accountId?: string; summary?: string; error?: string }> {
@@ -1705,6 +1861,16 @@ export function registerTelegram(app: any, guard: Guard): void {
   });
 
   app.post('/api/telegram/login/cancel', { preHandler: guard }, async (req: any) => await loginCancel(req.body?.account));
+
+  app.post('/api/telegram/login/qr/start', { preHandler: guard }, async (req: any) =>
+    await loginQrStart(req.body?.apiId, req.body?.apiHash, req.body?.label, req.body?.account ?? req.body?.id)
+  );
+
+  app.get('/api/telegram/login/qr/status', { preHandler: guard }, async () => loginQrStatus());
+
+  app.post('/api/telegram/login/qr/password', { preHandler: guard }, async (req: any) => loginQrPassword(req.body?.password));
+
+  app.post('/api/telegram/login/qr/cancel', { preHandler: guard }, async () => await loginQrCancel());
 
   app.post('/api/telegram/test', { preHandler: guard }, async (req: any) => await testTelegram(req.body?.account));
 
