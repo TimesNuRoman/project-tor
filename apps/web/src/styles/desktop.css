@@ -187,9 +187,15 @@
   }
 
   /* шапки страниц: одинаковый ритм */
-  .pg > .pm-top,
   .pg > .st-top {
     padding: 0 0 18px;
+    max-width: none;
+  }
+  /* стеклянная капсула чипсов на ПК — по содержимому, с отступом снизу */
+  .pg > .pm-top {
+    width: fit-content;
+    padding: 6px;
+    margin: 0 0 18px;
     max-width: none;
   }
   .pg > .st-top h1 { font-size: calc(30px * var(--ui-fs, 1)); line-height: 1.1; }

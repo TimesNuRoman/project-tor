@@ -21,12 +21,25 @@
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 18px 16px 14px;
-  max-width: 1120px;
-  /* чипсы и кнопка «+» парят сверху при прокрутке списка проектов */
+  /* Стеклянная капсула как у навбара: шапка с чипсами и «+» парит сверху
+     при прокрутке списка проектов, содержимое за ней мягко размывается */
   position: sticky;
-  top: env(safe-area-inset-top, 0px);
+  top: max(10px, env(safe-area-inset-top, 0px));
   z-index: 20;
+  box-sizing: border-box;
+  margin: 10px 16px 8px;
+  padding: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 62%, transparent);
+  -webkit-backdrop-filter: blur(30px) saturate(1.8);
+  backdrop-filter: blur(30px) saturate(1.8);
+  border: 1px solid color-mix(in srgb, var(--ink) 8%, transparent);
+  box-shadow: 0 20px 38px -14px rgba(18, 22, 28, 0.42), 0 4px 12px rgba(18, 22, 28, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+:root[data-theme="dark"] .pm-top {
+  background: color-mix(in srgb, var(--panel) 70%, transparent);
+  border-color: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 20px 40px -14px rgba(0, 0, 0, 0.7), 0 4px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 .pm-avatar {
   width: 40px;
