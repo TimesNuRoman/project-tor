@@ -90,7 +90,22 @@ export default function AppNav({
   const [ind, setInd] = useState<{ left: number; width: number } | null>(null);
   const [ready, setReady] = useState(false);
   const [dragging, setDragging] = useState(false);
+  const [moving, setMoving] = useState(false);
   const [dragKey, setDragKey] = useState<NavKey | null>(null);
+  const moveTimerRef = useRef<number | null>(null);
+
+  // Пока плашка едет, она чуть крупнее капсулы — «продавливает» её границы.
+  const pulse = useCallback((ms = 460) => {
+    setMoving(true);
+    if (moveTimerRef.current) window.clearTimeout(moveTimerRef.current);
+    moveTimerRef.current = window.setTimeout(() => {
+      moveTimerRef.current = null;
+      setMoving(false);
+    }, ms);
+  }, []);
+  useEffect(() => () => {
+    if (moveTimerRef.current) window.clearTimeout(moveTimerRef.current);
+  }, []);
 
   const measure = useCallback((key: NavKey | null): { left: number; width: number } | null => {
     if (!key) return null;
@@ -114,6 +129,7 @@ export default function AppNav({
     if (fromPrev) {
       setInd(fromPrev);
       setReady(false);
+      pulse();
       const raf = requestAnimationFrame(() => {
         setReady(true);
         setInd(measure(curRef.current) || cur);
@@ -125,7 +141,7 @@ export default function AppNav({
       const raf = requestAnimationFrame(() => setReady(true));
       return () => cancelAnimationFrame(raf);
     }
-  }, [current, measure, ready]);
+  }, [current, measure, ready, pulse]);
 
   // При изменении ширины (поворот экрана, изменение шрифта) плашку ставим заново.
   useEffect(() => {
@@ -259,7 +275,7 @@ export default function AppNav({
       {/* Телефон: плавающая капсула из четырёх главных разделов */}
       <div
         ref={pillRef}
-        className={'pm-nav-pill' + (dragging ? ' is-dragging' : '')}
+        className={'pm-nav-pill' + (dragging ? ' is-dragging' : '') + (moving ? ' is-moving' : '')}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(e) => finishDrag(e, false)}
