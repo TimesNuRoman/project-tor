@@ -71,6 +71,12 @@ const TOOL_KEYS: Record<string, Tool> = {
 
 type Route = 'landing' | 'projects' | 'settings' | 'integrations' | 'library' | 'storage' | 'vmemory' | 'map' | 'editor' | 'forum' | 'notes' | 'brand' | 'icons' | 'preview' | 'dev';
 
+/** Порядок экранов для направления анимации перехода (как вкладки навбара слева направо). */
+const ROUTE_SEQ: Route[] = [
+  'landing', 'projects', 'map', 'storage', 'vmemory', 'forum', 'integrations', 'settings', 'library', 'editor',
+  'brand', 'icons', 'dev', 'notes', 'preview'
+];
+
 function routeOf(hash: string): Route {
   if (hash.startsWith('#/app/preview')) return 'preview';
   if (hash.startsWith('#/app/editor')) return 'editor';
@@ -143,6 +149,20 @@ export default function App() {
 
   const [tab, setTab] = useState<SideTab>('props');
   const [route, setRoute] = useState<Route>(routeOf(location.hash));
+  // Анимация смены экрана: направление зависит от того, куда по списку разделов ушли.
+  const routeRef = useRef<Route>(route);
+  routeRef.current = route;
+  const [routeAnim, setRouteAnim] = useState<{ dir: 'fwd' | 'back'; n: number }>({ dir: 'fwd', n: 0 });
+  const noteRoute = (next: Route) => {
+    const from = routeRef.current;
+    if (from === next) return;
+    const a = ROUTE_SEQ.indexOf(from);
+    const b = ROUTE_SEQ.indexOf(next);
+    setRouteAnim((s) => ({ dir: a >= 0 && b >= 0 && b < a ? 'back' : 'fwd', n: s.n + 1 }));
+    routeRef.current = next;
+  };
+  const appCls = 'app route-' + routeAnim.dir;
+  const appKey = route + ':' + routeAnim.n;
   const [sheet, setSheet] = useState<'none' | 'layers' | 'side'>('none');
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -346,7 +366,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    const onHash = () => setRoute(routeOf(location.hash));
+    const onHash = () => {
+      const next = routeOf(location.hash);
+      noteRoute(next);
+      setRoute(next);
+    };
     window.addEventListener('hashchange', onHash);
     return () => window.removeEventListener('hashchange', onHash);
   }, []);
@@ -514,6 +538,7 @@ export default function App() {
   const updateBanner = <UpdateBanner onOpenSettings={() => go('settings')} />;
 
   const go = (r: Route) => {
+    noteRoute(r);
     const hashes: Partial<Record<Route, string>> = {
       landing: '#/',
       projects: '#/app/projects',
@@ -535,7 +560,7 @@ export default function App() {
 
   if (route === 'landing') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <Landing
           onOpen={() => go('projects')}
           onOpenSettings={() => go('settings')}
@@ -559,7 +584,7 @@ export default function App() {
 
   if (route === 'projects') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <ProjectsScreen
           onOpenEditor={() => go('editor')}
           onOpenSettings={() => go('settings')}
@@ -577,7 +602,7 @@ export default function App() {
 
   if (route === 'brand') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <BrandScreen onBack={() => go('landing')} onOpenEditor={() => go('editor')} />
       </div>
     );
@@ -585,7 +610,7 @@ export default function App() {
 
   if (route === 'icons') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <IconsScreen onBack={() => go('landing')} onOpenEditor={() => go('editor')} />
       </div>
     );
@@ -593,7 +618,7 @@ export default function App() {
 
   if (route === 'dev') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <DevScreen onBack={() => go('landing')} onOpenEditor={() => go('editor')} />
       </div>
     );
@@ -601,7 +626,7 @@ export default function App() {
 
   if (route === 'notes') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <NotesScreen onBack={() => go('editor')} onOpenEditor={() => go('editor')} />
       </div>
     );
@@ -609,7 +634,7 @@ export default function App() {
 
   if (route === 'forum') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <ForumScreen
           onBack={() => go('landing')}
           onOpenProjects={() => go('projects')}
@@ -625,7 +650,7 @@ export default function App() {
 
   if (route === 'integrations') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <IntegrationsScreen
           onBack={() => go('landing')}
           onOpenProjects={() => go('projects')}
@@ -642,7 +667,7 @@ export default function App() {
 
   if (route === 'settings') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <SettingsScreen
           onBack={() => go('landing')}
           onOpenProjects={() => go('projects')}
@@ -659,7 +684,7 @@ export default function App() {
 
   if (route === 'library') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <LibraryScreen
           onBack={() => go('landing')}
           onOpenProjects={() => go('projects')}
@@ -686,7 +711,7 @@ export default function App() {
 
   if (route === 'storage') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <StorageScreen
           onOpenEditor={() => go('editor')}
           onOpenProjects={() => go('projects')}
@@ -703,7 +728,7 @@ export default function App() {
 
   if (route === 'map') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <ProjectMapScreen
           onHome={() => go('landing')}
           onProjects={() => go('projects')}
@@ -722,7 +747,7 @@ export default function App() {
 
   if (route === 'vmemory') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <VMemoryScreen
           onBack={() => go('landing')}
           onOpenEditor={() => go('editor')}
@@ -740,7 +765,7 @@ export default function App() {
 
   if (route === 'preview') {
     return (
-      <div className="app">
+      <div key={appKey} className={appCls}>
         <PreviewOverlay
           fromRoute
           ready={hydrated}
@@ -752,8 +777,9 @@ export default function App() {
 
   return (
     <div
+      key={appKey}
       className={
-        'app' +
+        appCls +
         (agentMode === 'full' ? ' chat-expanded' : '') +
         (sheet !== 'none' ? ' panel-open' : '')
       }

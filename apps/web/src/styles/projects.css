@@ -531,10 +531,14 @@
 }
 /* Телефон: одна плавающая капсула (Главная, Проекты, Интеграции, Настройки) */
 .pm-nav-pill {
+  position: relative;
   display: flex;
   align-items: stretch;
   gap: 4px;
   padding: 6px;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
   border-radius: 30px;
   /* Стекло: полупрозрачная заливка + сильное размытие и блик, чтобы содержимое
      за навбаром не просвечивало, но оставалось мягким фоном */
@@ -549,11 +553,37 @@
   border-color: rgba(255, 255, 255, 0.12);
   box-shadow: 0 20px 40px -14px rgba(0, 0, 0, 0.7), 0 4px 12px rgba(0, 0, 0, 0.2), inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
+/* Стеклянная плашка активной вкладки: скользит между вкладками и за пальцем */
+.pm-nav-ind {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 0;
+  z-index: 0;
+  border-radius: 24px;
+  background: rgba(255, 255, 255, 0.5);
+  -webkit-backdrop-filter: blur(14px) saturate(1.5);
+  backdrop-filter: blur(14px) saturate(1.5);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6), 0 6px 14px -8px rgba(18, 22, 28, 0.28);
+  pointer-events: none;
+  will-change: left, width;
+}
+:root[data-theme="dark"] .pm-nav-ind {
+  background: rgba(255, 255, 255, 0.09);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 14px -8px rgba(0, 0, 0, 0.5);
+}
+.pm-nav-ind.is-anim {
+  transition: left 0.36s cubic-bezier(0.3, 1.12, 0.36, 1), width 0.36s cubic-bezier(0.3, 1.12, 0.36, 1), opacity 0.18s ease;
+}
+.pm-nav-pill.is-dragging .pm-nav-ind { transition: none; }
 .pm-nav-desktop { display: none; }
 .pm-nav-sep { display: none; }
 .pm-nav-group { display: contents; }
 .pm-nav-thumb { display: none; }
 .pm-nav-btn {
+  position: relative;
+  z-index: 1;
   flex: 1 1 0;
   min-width: 0;
   width: auto;
@@ -584,6 +614,7 @@
   height: 24px;
   font-style: normal;
   color: inherit;
+  transition: color 0.22s ease, transform 0.22s ease;
 }
 .pm-nav-btn span {
   display: block;
@@ -595,26 +626,20 @@
   line-height: 1.15;
   font-weight: 600;
   letter-spacing: -0.01em;
+  transition: color 0.22s ease;
 }
 .pm-nav-btn:hover { color: var(--ink); }
 .pm-nav-btn:active { transform: scale(0.96); opacity: 0.85; }
 /* Активный раздел: своя стеклянная капсула (без цветной подсветки), иконка оранжевая, текст ink */
-.pm-nav-btn.is-current {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.5);
-  -webkit-backdrop-filter: blur(14px) saturate(1.5);
-  backdrop-filter: blur(14px) saturate(1.5);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6), 0 6px 14px -8px rgba(18, 22, 28, 0.28);
-}
-.pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff4d2e); }
+/* Фон активной вкладки теперь у скользящей плашки .pm-nav-ind */
+.pm-nav-btn.is-current { color: var(--ink); }
+.pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff4d2e); transform: scale(1.06); }
 .pm-nav-btn.is-current span { font-weight: 700; color: var(--ink); }
+.pm-nav-btn.is-drag-target .pm-nav-ic { color: var(--accent, #ff4d2e); transform: scale(1.12); }
+.pm-nav-btn.is-drag-target span { color: var(--ink); }
 :root[data-theme="dark"] .pm-nav-btn { color: var(--ink); }
 :root[data-theme="dark"] .pm-nav-btn:hover { color: var(--ink); }
-:root[data-theme="dark"] .pm-nav-btn.is-current {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.09);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12), 0 6px 14px -8px rgba(0, 0, 0, 0.5);
-}
+:root[data-theme="dark"] .pm-nav-btn.is-current { color: var(--ink); }
 :root[data-theme="dark"] .pm-nav-btn.is-current .pm-nav-ic { color: var(--accent, #ff5c3f); }
 .pm-nav-btn.is-accent { color: #ff4d2e; }
 .pm-nav-btn.is-accent:hover { color: #e23a18; }

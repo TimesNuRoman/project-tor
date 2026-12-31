@@ -100,6 +100,36 @@ body {
   overflow: clip;
 }
 .kbd-open .agent-float { transition: none; }
+/* ===== Переход между экранами: содержимое въезжает со стороны выбранной вкладки,
+   нижний навбар остаётся на месте ===== */
+@keyframes route-in-fwd {
+  from { opacity: 0; transform: translate3d(22px, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes route-in-back {
+  from { opacity: 0; transform: translate3d(-22px, 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+.app.route-fwd > .pm > .pm-scroll,
+.app.route-fwd > .hm > .hm-scroll,
+.app.route-fwd > :not(.pm):not(.hm) {
+  animation: route-in-fwd 0.3s cubic-bezier(0.22, 0.9, 0.26, 1) both;
+}
+.app.route-back > .pm > .pm-scroll,
+.app.route-back > .hm > .hm-scroll,
+.app.route-back > :not(.pm):not(.hm) {
+  animation: route-in-back 0.3s cubic-bezier(0.22, 0.9, 0.26, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .app.route-fwd > .pm > .pm-scroll,
+  .app.route-fwd > .hm > .hm-scroll,
+  .app.route-fwd > :not(.pm):not(.hm),
+  .app.route-back > .pm > .pm-scroll,
+  .app.route-back > .hm > .hm-scroll,
+  .app.route-back > :not(.pm):not(.hm) {
+    animation: none;
+  }
+}
 @media (max-width: 760px) {
   .kbd-open .composer,
   .kbd-open .chat.compact .composer { padding-bottom: 8px; }

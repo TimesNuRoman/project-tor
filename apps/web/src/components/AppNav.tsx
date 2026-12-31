@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 
 export type NavKey =
@@ -41,9 +42,17 @@ const MOBILE_KEYS: NavKey[] = ['home', 'projects', 'integrations', 'settings'];
 const MOBILE_ITEMS = ITEMS.filter((it) => MOBILE_KEYS.includes(it.key));
 
 /**
- * Навигация: на телефоне — плавающая тёмная/светлая капсула с четырьмя разделами
- * (Главная, Проекты, Интеграции, Настройки; активный — цветная капсула внутри),
- * на ПК — стеклянный рельс со всеми разделами (стили в desktop.css).
+ * Последняя показанная вкладка мобильной капсулы. Навбар живёт внутри экрана,
+ * поэтому при смене раздела он монтируется заново; эта переменная позволяет
+ * новой капсуле выехать из-под прошлой вкладки, а не просто появиться на новой.
+ */
+let lastMobileKey: NavKey | null = null;
+
+/**
+ * Навигация: на телефоне — плавающая стеклянная капсула с четырьмя разделами
+ * (Главная, Проекты, Интеграции, Настройки), активная вкладка подсвечена
+ * скользящей стеклянной плашкой; плашку можно вести пальцем и отпустить на нужной.
+ * На ПК — стеклянный рельс со всеми разделами (стили в desktop.css).
  */
 export default function AppNav({
   current,
@@ -69,13 +78,169 @@ export default function AppNav({
     settings: onSettings,
     library: onLibrary
   };
-  const renderItem = (it: { key: NavKey; label: string; icon: string }) => {
+
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Partial<Record<NavKey, HTMLButtonElement | null>>>({});
+  const initedRef = useRef(false);
+  const dragRef = useRef<{ id: number; x0: number; moved: boolean; key: NavKey } | null>(null);
+  const suppressClickRef = useRef(false);
+  const curRef = useRef(current);
+  curRef.current = current;
+
+  const [ind, setInd] = useState<{ left: number; width: number } | null>(null);
+  const [ready, setReady] = useState(false);
+  const [dragging, setDragging] = useState(false);
+  const [dragKey, setDragKey] = useState<NavKey | null>(null);
+
+  const measure = useCallback((key: NavKey | null): { left: number; width: number } | null => {
+    if (!key) return null;
+    const b = btnRefs.current[key];
+    if (!b) return null;
+    return { left: b.offsetLeft, width: b.offsetWidth };
+  }, []);
+
+  // Плашка активной вкладки: после смены экрана выезжает из прошлой вкладки.
+  useLayoutEffect(() => {
+    const cur = measure(current);
+    if (!cur) {
+      setInd(null);
+      lastMobileKey = current;
+      return;
+    }
+    const prevKey = lastMobileKey;
+    const fromPrev = !initedRef.current && prevKey && prevKey !== current ? measure(prevKey) : null;
+    lastMobileKey = current;
+    initedRef.current = true;
+    if (fromPrev) {
+      setInd(fromPrev);
+      setReady(false);
+      const raf = requestAnimationFrame(() => {
+        setReady(true);
+        setInd(measure(curRef.current) || cur);
+      });
+      return () => cancelAnimationFrame(raf);
+    }
+    setInd(cur);
+    if (!ready) {
+      const raf = requestAnimationFrame(() => setReady(true));
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [current, measure, ready]);
+
+  // При изменении ширины (поворот экрана, изменение шрифта) плашку ставим заново.
+  useEffect(() => {
+    const pill = pillRef.current;
+    if (!pill || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (dragRef.current) return;
+      const cur = measure(curRef.current);
+      if (cur) setInd(cur);
+    });
+    ro.observe(pill);
+    return () => ro.disconnect();
+  }, [measure]);
+
+  const tabAt = (clientX: number): NavKey | null => {
+    let best: NavKey | null = null;
+    let bestD = Infinity;
+    for (const it of MOBILE_ITEMS) {
+      const b = btnRefs.current[it.key];
+      if (!b) continue;
+      const r = b.getBoundingClientRect();
+      if (clientX >= r.left - 2 && clientX <= r.right + 2) return it.key;
+      const d = Math.abs(clientX - (r.left + r.width / 2));
+      if (d < bestD) {
+        bestD = d;
+        best = it.key;
+      }
+    }
+    return best;
+  };
+
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    suppressClickRef.current = false;
+    dragRef.current = { id: e.pointerId, x0: e.clientX, moved: false, key: curRef.current };
+  };
+
+  const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragRef.current;
+    if (!st || st.id !== e.pointerId) return;
+    const dx = e.clientX - st.x0;
+    if (!st.moved) {
+      if (Math.abs(dx) < 6) return;
+      st.moved = true;
+      setDragging(true);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* захват не критичен */
+      }
+    }
+    const pill = pillRef.current;
+    if (!pill) return;
+    const pr = pill.getBoundingClientRect();
+    const base = measure(curRef.current);
+    if (!base) return;
+    // Центр плашки идёт за пальцем, но не выходит за крайние вкладки.
+    const centers: number[] = [];
+    for (const it of MOBILE_ITEMS) {
+      const b = btnRefs.current[it.key];
+      if (b) centers.push(b.offsetLeft + b.offsetWidth / 2);
+    }
+    const minC = centers.length ? Math.min(...centers) : base.left + base.width / 2;
+    const maxC = centers.length ? Math.max(...centers) : base.left + base.width / 2;
+    const center = Math.min(maxC, Math.max(minC, e.clientX - pr.left));
+    setInd({ left: center - base.width / 2, width: base.width });
+    const k = tabAt(e.clientX);
+    if (k && k !== st.key) {
+      st.key = k;
+      setDragKey(k);
+    }
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) => {
+    const st = dragRef.current;
+    if (!st || st.id !== e.pointerId) return;
+    dragRef.current = null;
+    if (!st.moved) {
+      setDragKey(null);
+      return;
+    }
+    suppressClickRef.current = true;
+    setDragging(false);
+    setDragKey(null);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* уже отпущен */
+    }
+    const target = cancelled ? curRef.current : st.key;
+    if (target !== curRef.current && !cancelled) {
+      setInd(measure(curRef.current));
+      go[target]();
+    } else {
+      setInd(measure(curRef.current));
+    }
+  };
+
+  const onClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  const renderItem = (it: { key: NavKey; label: string; icon: string }, mobile = false) => {
     const cur = it.key === current;
+    const target = mobile && dragKey === it.key;
     return (
       <button
         key={it.key}
         type="button"
-        className={'pm-nav-btn' + (cur ? ' is-current' : '')}
+        ref={mobile ? (el) => { btnRefs.current[it.key] = el; } : undefined}
+        className={'pm-nav-btn' + (cur ? ' is-current' : '') + (target && !cur ? ' is-drag-target' : '')}
         aria-current={cur ? 'page' : undefined}
         aria-label={it.label}
         title={it.label}
@@ -88,20 +253,34 @@ export default function AppNav({
       </button>
     );
   };
+
   return (
     <nav className="pm-nav" aria-label="Разделы">
       {/* Телефон: плавающая капсула из четырёх главных разделов */}
-      <div className="pm-nav-pill">
-        {MOBILE_ITEMS.map(renderItem)}
+      <div
+        ref={pillRef}
+        className={'pm-nav-pill' + (dragging ? ' is-dragging' : '')}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(e) => finishDrag(e, false)}
+        onPointerCancel={(e) => finishDrag(e, true)}
+        onClickCapture={onClickCapture}
+      >
+        <span
+          className={'pm-nav-ind' + (ready ? ' is-anim' : '')}
+          aria-hidden="true"
+          style={ind ? { left: ind.left + 'px', width: ind.width + 'px', opacity: 1 } : { opacity: 0 }}
+        />
+        {MOBILE_ITEMS.map((it) => renderItem(it, true))}
       </div>
       {/* ПК: левый рельс со всеми разделами (стили в desktop.css) */}
       <div className="pm-nav-desktop">
         <div className="pm-nav-group">
-          {ITEMS.slice(0, 5).map(renderItem)}
+          {ITEMS.slice(0, 5).map((it) => renderItem(it))}
         </div>
         <div className="pm-nav-sep" aria-hidden="true" />
         <div className="pm-nav-group">
-          {ITEMS.slice(5).map(renderItem)}
+          {ITEMS.slice(5).map((it) => renderItem(it))}
         </div>
       </div>
     </nav>
