@@ -566,7 +566,7 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
               />
             </picture>
             <p className="pm-hero-text">
-              <b>Давид</b> — ваш личный мраморный агент, который поможет справиться с любой задачей.
+              <b>Довуд</b> — ваш личный мраморный агент, который поможет справиться с любой задачей.
             </p>
             <button type="button" className="pm-hero-go" onClick={() => (onStartWork ? onStartWork() : onOpenEditor())}>
               Начать работу
