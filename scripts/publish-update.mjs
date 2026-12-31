@@ -126,7 +126,17 @@ if (token && !skip) {
   const up = await upRes.json().catch(() => ({}));
   if (!upRes.ok || !up.id) throw new Error('GitHub не принял установщик: ' + (up.message || upRes.status));
   release = { tag, draft, releaseId: rel.id, releaseUrl: rel.html_url, assetUrl: up.browser_download_url, assetId: up.id };
-} else {
+}
+// Опубликованный релиз: установщик берётся из ассетов GitHub, а не из архива сайта
+// (у загрузки сайта лимит 200 МиБ, а установщик уже больше 110 МБ).
+if (release && !release.draft) {
+  manifest.installer.url = release.assetUrl;
+  writeFileSync(join(dist, 'update.json'), JSON.stringify(manifest, null, 2) + '\n');
+  for (const f of readdirSync(dir)) {
+    if (/\.exe$/i.test(f)) rmSync(join(dir, f), { force: true });
+  }
+}
+if (!release) {
   console.log('GitHub: релиз не создавался (' + (skip ? 'режим ' + (mode || 'skip') : 'нет GITHUB_TOKEN/GH_TOKEN') + ')');
 }
 
