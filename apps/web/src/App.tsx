@@ -921,15 +921,15 @@ export default function App() {
               aria-label="Смотреть макет в браузере"
               onClick={() => openCurrentPreview()}
             >
-              <Icon name="monitor" size={19} />
+              <Icon name="monitor" size={22} />
             </button>
           </div>
           <div className="canvas-actions">
             <button className="icon-btn" title="Отменить (Ctrl+Z)" onClick={undo}>
-              <Icon name="undo" size={19} />
+              <Icon name="undo" size={22} />
             </button>
             <button className="icon-btn" title="Повторить (Ctrl+Shift+Z)" onClick={redo}>
-              <Icon name="redo" size={19} />
+              <Icon name="redo" size={22} />
             </button>
           </div>
         </div>
