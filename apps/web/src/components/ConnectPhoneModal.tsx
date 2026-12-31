@@ -32,7 +32,7 @@ function parsePairLink(raw: string): { base: string; code: string; peer?: string
     const c = (sp.get('c') ?? '').trim();
     const p = (sp.get('p') ?? '').trim();
     if (c && (p || sp.get('p2p') === '1')) return { base: u.origin, code: c, peer: p, p2p: true };
-    if (c && /(^|\.)(mcode\.io|mcode\.cn)$/i.test(u.hostname)) return { base: u.origin, code: c, p2p: true };
+    if (c && /(^|\.)(mcode\.io|mcode\.cn|sparkfly\.org)$/i.test(u.hostname)) return { base: u.origin, code: c, p2p: true };
     if (c) return { base: u.origin, code: c };
   } catch {
     /* попробуем строкой ниже */
@@ -621,7 +621,7 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
                 <input
                   data-cp="input"
                   value={input}
-                  placeholder="https://panel-editor.space.mcode.io/#/join?p=…&c=… или код"
+                  placeholder="https://projecttor.sparkfly.org/app/#/join?p=…&c=… или код"
                   autoCapitalize="characters"
                   autoComplete="off"
                   spellCheck={false}

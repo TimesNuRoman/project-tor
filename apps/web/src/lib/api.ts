@@ -27,7 +27,7 @@ function defaultServerUrl(): string {
     const { protocol, hostname, port, origin } = location;
     if (protocol === 'http:' || protocol === 'https:') {
       const devPort = port === '5173' || port === '4173' || port === '9154';
-      const hosted = /(^|\.)(mcode\.io|mcode\.cn)$/i.test(hostname);
+      const hosted = /(^|\.)(mcode\.io|mcode\.cn|sparkfly\.org)$/i.test(hostname);
       const shell = hostname === 'tauri.localhost';
       if (!devPort && !hosted && !shell) return origin;
     }

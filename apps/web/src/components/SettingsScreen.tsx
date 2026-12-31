@@ -1131,7 +1131,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
       const c = (sp.get('c') ?? '').trim();
       const p = (sp.get('p') ?? '').trim();
       if (c && (p || sp.get('p2p') === '1')) return { base: u.origin, code: c, peer: p, p2p: true };
-      if (c && /(^|\.)(mcode\.io|mcode\.cn)$/i.test(u.hostname)) return { base: u.origin, code: c, p2p: true };
+      if (c && /(^|\.)(mcode\.io|mcode\.cn|sparkfly\.org)$/i.test(u.hostname)) return { base: u.origin, code: c, p2p: true };
       if (c) return { base: u.origin, code: c };
     } catch {
       /* попробуем строкой ниже */

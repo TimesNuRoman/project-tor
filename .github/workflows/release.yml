@@ -101,6 +101,20 @@ jobs:
             project-tor-setup-*.exe
           retention-days: 30
 
+      - name: Веб-приложение для P2P в лендинг (/app)
+        if: ${{ inputs.mode != 'build' }}
+        run: |
+          cd apps/web
+          PANEL_BASE=/app/ npx vite build --outDir dist-app
+          cd ../..
+          rm -rf landing/app landing/brand landing/fonts landing/photos
+          mkdir -p landing/app
+          cp -R apps/web/dist-app/. landing/app/
+          cp -R apps/web/dist/brand landing/brand
+          cp -R apps/web/dist/fonts landing/fonts
+          cp -R apps/web/dist/photos landing/photos
+          cp apps/web/dist/favicon.ico apps/web/dist/favicon.svg apps/web/dist/favicon-32x32.png apps/web/dist/favicon-16x16.png apps/web/dist/apple-touch-icon.png apps/web/dist/manifest.json landing/
+
       - name: Лендинг на Cloudflare Pages
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && inputs.mode != 'build' }}
         run: npx --yes wrangler pages deploy landing --project-name=projecttor --branch=main

@@ -10,8 +10,8 @@ import { getServerUrl, setServerUrl, setToken } from './api';
 
 /** Виртуальный адрес сервера-компьютера: запросы к нему уходят в P2P-канал. */
 export const P2P_BASE = 'https://p2p.panel.invalid';
-/** Публичный сайт, откуда телефон открывает веб-версию. */
-export const P2P_SITE = 'https://panel-editor.space.mcode.io';
+/** Публичный сайт, откуда телефон открывает веб-версию (сайт на Cloudflare Pages, приложение в /app/). */
+export const P2P_SITE = 'https://projecttor.sparkfly.org/app';
 const P2P_WS = P2P_BASE.replace(/^https/, 'wss');
 
 const KEY_CFG = 'panel.p2p.v1';
@@ -125,7 +125,7 @@ export function isP2PServer(): boolean {
 /** Страница открыта с публичного сайта (не с сервера компьютера). */
 export function isPublicSite(): boolean {
   try {
-    return /(^|\.)(mcode\.io|mcode\.cn)$/i.test(location.hostname);
+    return /(^|\.)(mcode\.io|mcode\.cn|sparkfly\.org)$/i.test(location.hostname);
   } catch {
     return false;
   }

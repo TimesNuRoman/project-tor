@@ -3,6 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script>
+  // P2P-ссылка для телефона (/#/join?…) — открываем приложение, которое лежит в /app/
+  if (location.hash.indexOf('#/join') === 0) location.replace('/app/' + location.hash);
+</script>
 <title>Project Tor — агент, который живёт на вашем компьютере</title>
 <meta name="description" content="Project Tor — ИИ-агент на вашем компьютере: окна, браузер, файлы, терминал, Telegram, хостинг. Скачать для Windows.">
 <meta name="theme-color" content="#f2f2ef">
