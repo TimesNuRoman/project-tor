@@ -685,6 +685,13 @@ export default function App() {
       <div key={appKey} className={appCls}>
         <ProjectsScreen
           onOpenEditor={() => go('editor')}
+          onStartWork={() => {
+            // На телефоне (браузере) — тот же чат, но на весь экран; на ПК — компактный мини-чат.
+            const narrow = typeof window !== 'undefined' && window.innerWidth <= 760;
+            setAgentOpen(true);
+            setAgentMode(narrow ? 'full' : 'compact');
+            go('editor');
+          }}
           onOpenSettings={() => go('settings')}
           onOpenLibrary={() => go('library')}
           onOpenForum={() => go('forum')}
