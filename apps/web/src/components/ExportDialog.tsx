@@ -22,6 +22,7 @@ const FORMATS: { id: ExportFormat; label: string; hint: string; icon: IconName }
 ];
 
 const DESTS: { id: ExportDest; label: string; hint: string; icon: IconName }[] = [
+  { id: 'share', label: 'Поделиться', hint: 'Отправить файл через меню «Поделиться»', icon: 'link' },
   { id: 'download', label: 'Скачать файл', hint: 'На устройство, в загрузки', icon: 'download' },
   { id: 'storage', label: 'В Хранилище', hint: 'Останется в приложении, раздел «Хранилище»', icon: 'folder' },
   { id: 'drive', label: 'На облачный диск', hint: 'Яндекс.Диск, Google Drive, Dropbox…', icon: 'drive' }
@@ -40,7 +41,7 @@ function ExportModal({ target }: { target: ExportTarget }) {
   const [format, setFormat] = useState<ExportFormat>('pdf');
   const [sheetIds, setSheetIds] = useState<string[]>(() => sheets.map((s) => s.id));
   const [sheetId, setSheetId] = useState<string>(activeSheet);
-  const [dest, setDest] = useState<ExportDest>('download');
+  const [dest, setDest] = useState<ExportDest>('share');
   const [drive, setDrive] = useState<{ loading: boolean; st: DriveStatus | null; error: string }>({
     loading: true,
     st: null,
@@ -91,7 +92,33 @@ function ExportModal({ target }: { target: ExportTarget }) {
       if (format === 'pdf' && !chosenSheets.length) throw new Error('Выбери хотя бы один лист для PDF.');
       if (format !== 'design' && format !== 'pdf' && !chosenSheets[0]) throw new Error('В проекте нет листа для экспорта.');
       const out = await makeExportFile(target.doc, format, { title: target.title, sheetIds: chosenSheets });
-      if (dest === 'download') {
+      if (dest === 'share') {
+        const file = new File([out.blob], out.name, { type: out.mime || EXPORT_MIME[format] });
+        const nav = navigator as Navigator & {
+          canShare?: (data?: { files?: File[] }) => boolean;
+          share?: (data: { files?: File[]; title?: string; text?: string }) => Promise<void>;
+        };
+        if (typeof nav.share === 'function' && nav.canShare?.({ files: [file] })) {
+          try {
+            await nav.share({
+              files: [file],
+              title: target.title || 'Проект Project Tor',
+              text: 'Проект Project Tor: ' + (target.title || 'Проект')
+            });
+            setResult('Файл «' + out.name + '» открыт в меню «Поделиться».');
+          } catch (e) {
+            if ((e as Error)?.name === 'AbortError') {
+              setResult('Поделиться отменено.');
+            } else {
+              throw e;
+            }
+          }
+        } else {
+          // Браузер не умеет отдавать файлы в меню «Поделиться» — скачиваем файл и подсказываем, что дальше.
+          downloadExportFile(out.name, out.blob);
+          setResult('Браузер не поддерживает «Поделиться» файлом — файл «' + out.name + '» скачан, отправь его вручную.');
+        }
+      } else if (dest === 'download') {
         downloadExportFile(out.name, out.blob);
         setResult('Файл «' + out.name + '» скачан на устройство.');
       } else if (dest === 'storage') {

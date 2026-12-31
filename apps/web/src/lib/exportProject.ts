@@ -14,7 +14,7 @@ import {
 } from '@panel/core';
 
 export type ExportFormat = 'pdf' | 'png' | 'svg' | 'html' | 'design';
-export type ExportDest = 'download' | 'storage' | 'drive';
+export type ExportDest = 'share' | 'download' | 'storage' | 'drive';
 
 export interface ExportSheetInfo {
   id: string;
