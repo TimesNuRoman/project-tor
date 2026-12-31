@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
 import { useCloud } from '../lib/cloud';
@@ -82,6 +82,71 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
   const [createName, setCreateName] = useState('');
   const [renameFor, setRenameFor] = useState<LocalProject | null>(null);
   const [renameValue, setRenameValue] = useState('');
+
+  // Анимация открытия проекта: карточка раскрывается из миниатюры на весь экран.
+  const [fly, setFly] = useState<{
+    x: number;
+    y: number;
+    w: number;
+    h: number;
+    r: number;
+    thumb?: string;
+    icon: string;
+    tone: string;
+    title: string;
+  } | null>(null);
+  const [flyOpen, setFlyOpen] = useState(false);
+  const flyRef = useRef(false);
+
+  const startFly = (
+    src: Element | null | undefined,
+    info: { thumb?: string; icon: string; tone: string; title: string }
+  ): Promise<void> => {
+    if (typeof window === 'undefined') return Promise.resolve();
+    if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return Promise.resolve();
+    if (flyRef.current) return Promise.resolve();
+    const el = (src ? (src as HTMLElement) : null) || null;
+    if (!el) return Promise.resolve();
+    const b = el.getBoundingClientRect();
+    if (!b.width || !b.height) return Promise.resolve();
+    const radius = parseFloat(getComputedStyle(el).borderRadius || '') || 6;
+    flyRef.current = true;
+    setFlyOpen(false);
+    setFly({
+      x: Math.round(b.left),
+      y: Math.round(b.top),
+      w: Math.round(b.width),
+      h: Math.round(b.height),
+      r: Math.round(radius),
+      thumb: info.thumb,
+      icon: info.icon,
+      tone: info.tone,
+      title: info.title
+    });
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        flyRef.current = false;
+        resolve();
+      };
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          setFlyOpen(true);
+          window.setTimeout(finish, 420);
+        });
+      });
+      // Страховка: даже если кадры не сработали, не блокируем открытие.
+      window.setTimeout(finish, 1000);
+    });
+  };
+
+  const cancelFly = () => {
+    flyRef.current = false;
+    setFlyOpen(false);
+    setFly(null);
+  };
 
   const reloadLocals = () => setLocals(localProjects());
 
@@ -259,12 +324,16 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
     return items.sort((a, b) => b.ts - a.ts).slice(0, 8);
   }, [sortedLocals, cloud.projects, cloudTh, active, doc.nodes.length, draftThumb]);
 
-  const openLocal = async (id: string) => {
+  type FlyInfo = { thumb?: string; icon: string; tone: string; title: string };
+
+  const openLocal = async (id: string, src?: Element | null, info?: FlyInfo) => {
+    const flyDone = startFly(src, info ?? { icon: 'frame', tone: 'pm-t4', title: '' });
     // Текущую работу не теряем: активный проект дописываем, черновик
     // сохраняем отдельным проектом, чтобы он остался в списке.
     if (localActiveId() !== id) await preserveCurrentWork(doc);
     const d = await loadLocalProjectDoc(id);
     if (!d) {
+      cancelFly();
       setNote('Не удалось открыть локальный проект');
       return;
     }
@@ -274,10 +343,12 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
     reloadLocals();
     loadDoc(d, 'открыт проект');
     syncChatScope();
+    await flyDone;
     onOpenEditor();
   };
 
-  const openCloud = async (id: string) => {
+  const openCloud = async (id: string, src?: Element | null, info?: FlyInfo) => {
+    const flyDone = startFly(src, info ?? { icon: 'cloud', tone: 'pm-t5', title: '' });
     if (useCloud.getState().projectId !== id) await preserveCurrentWork(doc);
     const loaded = await cloud.open(id);
     if (loaded) {
@@ -286,20 +357,23 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
       reloadLocals();
       loadDoc(loaded as Document, 'открыт проект');
       syncChatScope();
+      await flyDone;
       onOpenEditor();
     } else {
+      cancelFly();
       setNote('Не удалось открыть проект');
     }
   };
 
-  const openById = async (id: string) => {
+  const openById = async (id: string, src?: Element | null, info?: FlyInfo) => {
     if (id === 'local' || id === 'draft') {
+      await startFly(src, info ?? { icon: 'frame', tone: 'pm-t4', title: '' });
       onOpenEditor();
       return;
     }
-    if (id.startsWith('lp:')) return openLocal(id.slice(3));
-    if (id.startsWith('cl:')) return openCloud(id.slice(3));
-    return openCloud(id);
+    if (id.startsWith('lp:')) return openLocal(id.slice(3), src, info);
+    if (id.startsWith('cl:')) return openCloud(id.slice(3), src, info);
+    return openCloud(id, src, info);
   };
 
   const openFile = async () => {
@@ -325,9 +399,10 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
     setMenuFor(null);
   };
 
-  const doCreate = async (copyCurrent: boolean) => {
+  const doCreate = async (copyCurrent: boolean, src?: Element | null) => {
     const title = createName.trim() || 'Новый проект';
     const base = copyCurrent ? (JSON.parse(JSON.stringify(doc)) as Document) : emptyDoc();
+    const flyDone = startFly(src, { icon: copyCurrent ? 'copy' : 'file', tone: 'pm-t4', title });
     setCreateOpen(false);
     // Прежде чем открыть новый пустой проект, сохраняем то, что уже есть:
     // правки активного проекта и черновик «Текущий макет».
@@ -344,9 +419,11 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
         reloadLocals();
         loadDoc((loaded ?? base) as Document, 'создан проект');
         syncChatScope();
+        await flyDone;
         onOpenEditor();
         return;
       } catch (e) {
+        cancelFly();
         setNote('Не удалось создать проект в облаке: ' + ((e as Error).message || 'ошибка'));
         return;
       }
@@ -359,8 +436,10 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
       reloadLocals();
       loadDoc(base, 'создан проект');
       syncChatScope();
+      await flyDone;
       onOpenEditor();
     } catch (e) {
+      cancelFly();
       setNote('Не удалось создать проект: ' + ((e as Error).message || 'ошибка'));
     }
   };
@@ -472,7 +551,16 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
     const menu = kind === 'draft' ? [] : menuItems(kind, { id, title, pinned });
     return (
       <div className={'pm-row' + (pinned ? ' is-pinned' : '') + (kind === 'local' && active === id ? ' is-open' : '')} key={key}>
-        <button className="pm-row-main" onClick={() => void openById(kind === 'draft' ? 'draft' : kind === 'local' ? 'lp:' + id : 'cl:' + id)}>
+        <button
+          className="pm-row-main"
+          onClick={(e) =>
+            void openById(
+              kind === 'draft' ? 'draft' : kind === 'local' ? 'lp:' + id : 'cl:' + id,
+              e.currentTarget.querySelector('.pm-thumb'),
+              { thumb, icon, tone, title }
+            )
+          }
+        >
           <span className={'pm-thumb ' + tone}>
             {thumb ? <img src={thumb} alt="" /> : <Icon name={icon} size={24} />}
           </span>
@@ -619,7 +707,18 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
             <h2 className="pm-h">Недавние проекты</h2>
             <div className="pm-carousel">
               {recent.map((r) => (
-                <button key={r.id} className="pm-cover" onClick={() => void openById(r.id)}>
+                <button
+                  key={r.id}
+                  className="pm-cover"
+                  onClick={(e) =>
+                    void openById(r.id, e.currentTarget.querySelector('.pm-art'), {
+                      thumb: r.thumb,
+                      icon: 'frame',
+                      tone: r.tone,
+                      title: r.title
+                    })
+                  }
+                >
                   <span className={'pm-art ' + r.tone}>
                     {r.thumb ? <img className="pm-art-img" src={r.thumb} alt="" /> : <Icon name="frame" size={34} />}
                     <span className="pm-art-label">{r.title}</span>
@@ -651,6 +750,27 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
         onLibrary={onOpenLibrary}
       />
 
+      {fly ? (
+        <div
+          className={'pm-fly ' + fly.tone + (flyOpen ? ' is-open' : '')}
+          style={
+            {
+              '--fly-x': fly.x + 'px',
+              '--fly-y': fly.y + 'px',
+              '--fly-w': fly.w + 'px',
+              '--fly-h': fly.h + 'px',
+              '--fly-r': fly.r + 'px'
+            } as CSSProperties
+          }
+          aria-hidden="true"
+        >
+          <span className="pm-fly-art">
+            {fly.thumb ? <img src={fly.thumb} alt="" /> : <Icon name={fly.icon} size={44} />}
+          </span>
+          <span className="pm-fly-title">{fly.title}</span>
+        </div>
+      ) : null}
+
       {createOpen ? (
         <div className="pm-modal-backdrop" onClick={() => setCreateOpen(false)}>
           <div className="pm-modal" onClick={(e) => e.stopPropagation()} role="dialog" aria-label="Новый проект">
@@ -667,11 +787,11 @@ export default function ProjectsScreen({ onOpenEditor, onOpenSettings, onOpenLib
               }}
             />
             <div className="pm-modal-actions">
-              <button className="pm-modal-btn" onClick={() => void doCreate(false)}>
+              <button className="pm-modal-btn" onClick={(e) => void doCreate(false, e.currentTarget)}>
                 <Icon name="file" size={16} />
                 Пустой
               </button>
-              <button className="pm-modal-btn" onClick={() => void doCreate(true)}>
+              <button className="pm-modal-btn" onClick={(e) => void doCreate(true, e.currentTarget)}>
                 <Icon name="copy" size={16} />
                 Копия текущего
               </button>
