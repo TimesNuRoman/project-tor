@@ -1326,7 +1326,8 @@ app.post('/api/cf/oauth/start', { preHandler: requireAuth }, async (req: any, re
   try {
     const store = getAiKeys();
     const fromBody = String(req.body?.clientId ?? '').trim();
-    const clientId = fromBody || String(store.cloudflare?.oauthClientId ?? '');
+    const clientId =
+      fromBody || String(store.cloudflare?.oauthClientId ?? '').trim() || String(process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '').trim();
     if (!clientId) {
       return reply.code(400).send({ error: 'Нужен OAuth Client ID из Cloudflare: Manage Account → OAuth clients → Create client' });
     }

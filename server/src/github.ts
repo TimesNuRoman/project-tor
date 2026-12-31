@@ -436,11 +436,15 @@ function ghOAuthCallback(): string {
   return process.env.PANEL_GH_OAUTH_REDIRECT || 'http://localhost:8977/oauth/github/callback';
 }
 
+function ghOAuthSecret(cfg: GhConfig): string {
+  return String(cfg.oauthClientSecret ?? '').trim() || String(process.env.GITHUB_CLIENT_SECRET ?? '').trim();
+}
+
 function oauthFields(cfg: GhConfig): Pick<GhStatus, 'oauthClientId' | 'oauthSecretSet' | 'oauthCallback'> {
-  const cid = String(cfg.oauthClientId ?? '').trim();
+  const cid = String(cfg.oauthClientId ?? '').trim() || String(process.env.GITHUB_CLIENT_ID ?? '').trim();
   return {
     ...(cid ? { oauthClientId: cid } : {}),
-    oauthSecretSet: !!String(cfg.oauthClientSecret ?? '').trim(),
+    oauthSecretSet: !!ghOAuthSecret(cfg),
     oauthCallback: ghOAuthCallback()
   };
 }
@@ -620,8 +624,9 @@ function startGhOAuthListener(redirectUri: string): Promise<void> {
 
 async function ghOAuthStart(body: any): Promise<{ ok: boolean; error?: string; url?: string; redirectUri?: string }> {
   const cfg = loadConfig();
-  const clientId = String(body?.clientId ?? '').trim() || String(cfg.oauthClientId ?? '').trim();
-  const clientSecret = String(body?.clientSecret ?? '').trim() || String(cfg.oauthClientSecret ?? '').trim();
+  const clientId =
+    String(body?.clientId ?? '').trim() || String(cfg.oauthClientId ?? '').trim() || String(process.env.GITHUB_CLIENT_ID ?? '').trim();
+  const clientSecret = String(body?.clientSecret ?? '').trim() || ghOAuthSecret(cfg);
   if (!clientId) {
     return { ok: false, error: 'Нужен Client ID OAuth-приложения GitHub (Settings → Developer settings → OAuth Apps)' };
   }

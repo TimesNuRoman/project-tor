@@ -104,7 +104,7 @@ export function getAiKeys(): AiKeysResponse {
       accountId: /^[a-f0-9]{32}$/i.test(String(s.cloudflare?.accountId ?? '').trim())
         ? String(s.cloudflare?.accountId).trim()
         : '',
-      oauthClientId: String(s.cloudflare?.oauthClientId ?? '').trim(),
+      oauthClientId: String(s.cloudflare?.oauthClientId ?? '').trim() || String(process.env.PANEL_CF_OAUTH_CLIENT_ID ?? '').trim(),
       oauth: Boolean(String(s.cloudflare?.oauth?.refreshToken ?? '').trim())
     }
   };
