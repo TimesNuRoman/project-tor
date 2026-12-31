@@ -305,6 +305,130 @@ export function trimToolResults<M extends FitMessageLike>(
   return { messages: out, savedChars };
 }
 
+/** Доля окна, при которой старые результаты инструментов поджимаются без вызова модели. */
+export const MICROCOMPACT_TRIGGER = 0.55;
+
+export interface MicroCompactOptions {
+  /** Сколько последних сообщений не трогаем. */
+  keepRecent?: number;
+  /** Максимум символов в старом результате инструмента. */
+  maxToolChars?: number;
+  /** Максимум символов в старом обычном сообщении. */
+  maxTextChars?: number;
+  /** Минимум символов в старой части, чтобы вообще что-то поджимать. */
+  minChars?: number;
+}
+
+export interface MicroCompactResult<M extends FitMessageLike> {
+  messages: M[];
+  changed: boolean;
+  trimmed: number;
+  savedChars: number;
+}
+
+function trimOldText(text: string, limit: number): { text: string; saved: number } | null {
+  if (text.length <= limit || text.includes('… (сжато: было')) return null;
+  const cut = truncateMiddle(text, limit) + '\n… (сжато: было ' + text.length + ' символов)';
+  return { text: cut, saved: text.length - cut.length };
+}
+
+function trimAnthropicBlock(block: unknown, maxTool: number, maxText: number): { block: unknown; saved: number } | null {
+  if (!block || typeof block !== 'object') return null;
+  const obj = block as { type?: string; content?: unknown; text?: string };
+  if (obj.type === 'tool_result') {
+    if (typeof obj.content === 'string') {
+      const t = trimOldText(obj.content, maxTool);
+      if (!t) return null;
+      return { block: { ...obj, content: t.text }, saved: t.saved };
+    }
+    if (Array.isArray(obj.content)) {
+      let saved = 0;
+      let changed = false;
+      const next = obj.content.map((inner) => {
+        if (inner && typeof inner === 'object' && (inner as { type?: string }).type === 'text') {
+          const tx = (inner as { text?: string }).text;
+          if (typeof tx === 'string') {
+            const t = trimOldText(tx, maxTool);
+            if (t) {
+              saved += t.saved;
+              changed = true;
+              return { ...(inner as Record<string, unknown>), text: t.text };
+            }
+          }
+        }
+        return inner;
+      });
+      return changed ? { block: { ...obj, content: next }, saved } : null;
+    }
+    return null;
+  }
+  if (obj.type === 'text' || typeof obj.text === 'string') {
+    if (typeof obj.text !== 'string') return null;
+    const t = trimOldText(obj.text, maxText);
+    return t ? { block: { ...obj, text: t.text }, saved: t.saved } : null;
+  }
+  return null;
+}
+
+/**
+ * Ступень 1 сжатия контекста (без вызова модели): старые результаты инструментов и
+ * длинные старые сообщения подрезаются по середине, последние keepRecent сообщений
+ * остаются как были. Работает и для OpenAI-формата, и для Anthropic-блоков.
+ */
+export function microCompact<M extends FitMessageLike>(
+  messages: M[],
+  opts: MicroCompactOptions = {}
+): MicroCompactResult<M> {
+  const keepRecent = Math.max(0, opts.keepRecent ?? 8);
+  const maxTool = Math.max(200, opts.maxToolChars ?? 700);
+  const maxText = Math.max(400, opts.maxTextChars ?? 2600);
+  const minChars = Math.max(0, opts.minChars ?? 12000);
+  const cut = Math.max(0, messages.length - keepRecent);
+  if (cut <= 0) return { messages, changed: false, trimmed: 0, savedChars: 0 };
+  let oldChars = 0;
+  for (let i = 0; i < cut; i++) {
+    const m = messages[i];
+    if (!m || isSummaryMessage(m)) continue;
+    oldChars += contentText(m.content).length + (m.tool_calls ? JSON.stringify(m.tool_calls).length : 0);
+  }
+  if (oldChars < minChars) return { messages, changed: false, trimmed: 0, savedChars: 0 };
+  let changed = false;
+  let trimmed = 0;
+  let savedChars = 0;
+  const out = messages.map((m, i): M => {
+    if (i >= cut || !m || isSummaryMessage(m)) return m;
+    if (typeof m.content === 'string') {
+      const limit = m.role === 'tool' ? maxTool : maxText;
+      const t = trimOldText(m.content, limit);
+      if (!t) return m;
+      changed = true;
+      trimmed++;
+      savedChars += t.saved;
+      return { ...m, content: t.text };
+    }
+    if (Array.isArray(m.content)) {
+      let saved = 0;
+      let any = false;
+      const blocks = m.content.map((b) => {
+        const r = trimAnthropicBlock(b, maxTool, maxText);
+        if (r) {
+          saved += r.saved;
+          any = true;
+          return r.block;
+        }
+        return b;
+      });
+      if (!any) return m;
+      changed = true;
+      trimmed++;
+      savedChars += saved;
+      return { ...m, content: blocks };
+    }
+    return m;
+  });
+  return changed ? { messages: out, changed: true, trimmed, savedChars } : { messages, changed: false, trimmed: 0, savedChars: 0 };
+}
+
 /** Сворачивает длинный текст в середине: начало + конец. */
 export function truncateMiddle(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;

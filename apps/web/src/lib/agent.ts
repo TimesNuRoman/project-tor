@@ -88,7 +88,18 @@ import { runPhotoAction } from './photoTool';
 import { useDevStudio } from './devStudio';
 import { toDataUrl } from './imageLoad';
 import { PERSONAS } from './agents';
-import { buildCheckpoint, ctxNodesCap, isContextOverflowError, localContextWindow, packContext } from './contextFit';
+import {
+  buildCheckpoint,
+  contextRatio,
+  ctxNodesCap,
+  isContextOverflowError,
+  localContextWindow,
+  microCompact,
+  packContext
+} from './contextFit';
+
+/** Каждые столько шагов агента старая часть работы сжимается в контрольную точку (даже если окно не полно). */
+const STEP_CHECKPOINT_EVERY = 8;
 import { peekTurnUsage } from './aiUsage';
 import {
   FORK_CONTEXT_TOKENS,
@@ -220,6 +231,8 @@ export interface AgentRunOptions {
   onIssue?: (text: string) => void;
   /** Тихая пометка агента в ленте (например, история сжата под контекст). */
   onNotice?: (agent: string, text: string) => void;
+  /** Обновлена контрольная точка (сжатый контекст): можно сохранить как «память диалога». */
+  onCheckpoint?: (checkpoint: string) => void;
   /** Актуальная доска — чтобы параллельные агенты не затирали друг друга. */
   getDoc?: () => Document;
   /** Снимок доски для агента (PNG data URL). */
@@ -2712,6 +2725,7 @@ async function runOneNative(
   const runWorker = opts.runWorker ?? makeWorkerRunner(persona, opts, () => (board ? board.read() : doc), board);
   const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch, runWorker };
   const checkpointSummarize = checkpointSummarizer(opts);
+  let cpStep = 0;
 
   let finished = false;
   for (let step = 0; step < maxSteps; step++) {
@@ -2734,22 +2748,49 @@ async function runOneNative(
         messages.push({ role: 'user', content: [block] });
       }
     }
-    // Контекст занят на 75% окна — старая часть сжимается в контрольную точку (резюме),
-    // чтобы не терять её простым отбрасыванием и не тащить весь лог до предела.
+    // Умный контекст: старую часть не просто отбрасываем, а сжимаем в контрольную точку.
+    // Срабатывает по объёму окна или постепенно по шагам (каждые STEP_CHECKPOINT_EVERY
+    // шагов) — задача остаётся «в голове» агента, а контекст не раздувается.
     if (!opts.isSubagent) {
+      const ratioNow = contextRatio(messages, { system: systemText, tools: runSchemas, windowTokens });
       const cp = await buildCheckpoint(messages, {
         windowTokens,
         system: systemText,
         tools: runSchemas,
         summarize: checkpointSummarize,
-        signal: opts.signal
+        signal: opts.signal,
+        force: step - cpStep >= STEP_CHECKPOINT_EVERY,
+        keepRecent: 8,
+        minCompressTokens: 2500
       });
       if (cp.changed) {
         messages.splice(0, messages.length, ...(cp.messages as unknown as typeof messages));
+        cpStep = step;
+        opts.onCheckpoint?.(cp.checkpoint);
         opts.onNotice?.(
           persona.name,
-          'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: ' + cp.plan.compressCount + ' сообщ. старой части сжаты в контрольную точку (занято было ' + Math.round(cp.plan.ratio * 100) + '%).'
+          (cp.plan.stepBased
+            ? 'Постепенный саммарайз (шаг ' + step + '): '
+            : 'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: ') +
+            cp.plan.compressCount +
+            ' сообщ. вырезано из контекста и сжато в контрольную точку' +
+            (cp.plan.stepBased ? ', задача сохранена' : ' (занято было ' + Math.round(cp.plan.ratio * 100) + '%)') +
+            '.'
         );
+      } else if (cp.plan.needed || ratioNow >= 0.85) {
+        // Суммаризатор не ответил — аварийно поджимаем старые результаты, чтобы не упасть по окну.
+        const mc = microCompact(messages, { keepRecent: 8, maxToolChars: 700, maxTextChars: 2600 });
+        if (mc.changed) {
+          messages.splice(0, messages.length, ...(mc.messages as unknown as typeof messages));
+          opts.onNotice?.(
+            persona.name,
+            'Сводка не получилась — старые результаты поджаты без выжимки (' +
+              mc.trimmed +
+              ' сообщ., ~' +
+              Math.round(mc.savedChars / 3.2) +
+              ' ток. сэкономлено).'
+          );
+        }
       }
     }
     // История только дописывается в конец — прошлые шаги не переписываем, иначе
@@ -3041,6 +3082,7 @@ async function runOneNativeOpenAI(
   const runWorker = opts.runWorker ?? makeWorkerRunner(persona, opts, () => (board ? board.read() : doc), board);
   const loopOpts: AgentRunOptions = { ...opts, runSubagent, runBranch, runWorker };
   const checkpointSummarize = checkpointSummarizer(opts);
+  let cpStep = 0;
 
   for (let step = 0; step < maxSteps; step++) {
     if (opts.shouldStop?.()) break;
@@ -3049,24 +3091,58 @@ async function runOneNativeOpenAI(
     if (board) doc = board.read();
     // Пользователь написал, пока агент работал: реплика встаёт в переписку до следующего шага.
     for (const t of opts.takeUserMessages?.() ?? []) messages.push({ role: 'user', content: t });
-    // Контекст занят на 75% окна (не локальная модель) — старая часть сжимается в контрольную точку.
+    // Умный контекст (не локальная модель): старую часть не отбрасываем, а сжимаем
+    // в контрольную точку — по объёму окна или постепенно по шагам.
     if (!win && !opts.isSubagent) {
+      const histFit = messages.slice(1) as unknown as FitMessageLike[];
+      const ratioNow = contextRatio(histFit, {
+        system: systemText,
+        tools: runTools as unknown as FitToolLike[],
+        windowTokens
+      });
       const cp = await buildCheckpoint(messages.slice(1) as unknown as FitMessageLike[], {
         windowTokens,
         system: systemText,
         tools: runTools as unknown as FitToolLike[],
         summarize: checkpointSummarize,
-        signal: opts.signal
+        signal: opts.signal,
+        force: step - cpStep >= STEP_CHECKPOINT_EVERY,
+        keepRecent: 8,
+        minCompressTokens: 2500
       });
       if (cp.changed) {
         const head = messages[0];
         messages.splice(0, messages.length, head, ...(cp.messages as unknown as typeof messages));
         baseLen = messages.length;
         keeper = makeStepKeeper(messages, baseLen);
+        cpStep = step;
+        opts.onCheckpoint?.(cp.checkpoint);
         opts.onNotice?.(
           persona.name,
-          'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: ' + cp.plan.compressCount + ' сообщ. старой части сжаты в контрольную точку (занято было ' + Math.round(cp.plan.ratio * 100) + '%).'
+          (cp.plan.stepBased
+            ? 'Постепенный саммарайз (шаг ' + step + '): '
+            : 'Окно контекста ' + Math.round(windowTokens / 1000) + 'k: ') +
+            cp.plan.compressCount +
+            ' сообщ. вырезано из контекста и сжато в контрольную точку' +
+            (cp.plan.stepBased ? ', задача сохранена' : ' (занято было ' + Math.round(cp.plan.ratio * 100) + '%)') +
+            '.'
         );
+      } else if (cp.plan.needed || ratioNow >= 0.85) {
+        // Суммаризатор не ответил — аварийно поджимаем старые результаты, чтобы не упасть по окну.
+        const mc = microCompact(histFit, { keepRecent: 8, maxToolChars: 700, maxTextChars: 2600 });
+        if (mc.changed) {
+          messages.splice(1, messages.length - 1, ...(mc.messages as unknown as typeof messages));
+          baseLen = messages.length;
+          keeper = makeStepKeeper(messages, baseLen);
+          opts.onNotice?.(
+            persona.name,
+            'Сводка не получилась — старые результаты поджаты без выжимки (' +
+              mc.trimmed +
+              ' сообщ., ~' +
+              Math.round(mc.savedChars / 3.2) +
+              ' ток. сэкономлено).'
+          );
+        }
       }
     }
     // Ужимаем старые шаги только локальной модели (у неё маленькое окно). Облачной

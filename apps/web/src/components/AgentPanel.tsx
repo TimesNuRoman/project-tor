@@ -826,6 +826,26 @@ export default function AgentPanel({
             })
           );
         },
+        onCheckpoint: (checkpoint) => {
+          if (abortedBySwitchRef.current[chatId]) return;
+          const text = 'Контрольная точка контекста:\n' + checkpoint;
+          inRun((list) =>
+            list.map((c) => {
+              if (c.id !== chatId) return c;
+              const targetId = turnMsgIds.current[chatId + ':' + (activePersonas[activePersonas.length - 1]?.name ?? 'Дизайнер')];
+              const idx = c.messages.findIndex(
+                (m) => m.role === 'agent' && m.error === undefined && !m.ops && (targetId ? m.id === targetId : true)
+              );
+              if (idx < 0) return c;
+              const copy = c.messages.slice();
+              copy[idx] = {
+                ...copy[idx],
+                events: [...(copy[idx].events ?? []), { kind: 'note' as const, text, status: 'done' as const }]
+              };
+              return { ...c, messages: copy };
+            })
+          );
+        },
         onBranch: (ev) => {
           if (abortedBySwitchRef.current[chatId]) return;
           if (ev.phase === 'start') {
