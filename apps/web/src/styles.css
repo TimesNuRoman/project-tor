@@ -1309,10 +1309,12 @@ body {
   padding: 6px 4px;
   max-height: 160px;
 }
-.pill-actions { display: flex; align-items: center; gap: 6px; }
-.pill-actions .ico-btn { width: 30px; height: 30px; }
+.pill-actions { display: flex; align-items: center; gap: 8px; }
+.pill-actions .ico-btn { width: 40px; height: 40px; border-radius: 13px; }
+.pill-actions svg { width: 24px; height: 24px; }
 .model-pick { white-space: nowrap; }
-.send-btn { width: 30px; height: 30px; }
+.send-btn { width: 40px; height: 40px; }
+.pill-actions .send-btn { width: 40px; height: 40px; border-radius: 50%; }
 .chat.compact .composer-pill { border-radius: 20px; }
 
 
@@ -1578,9 +1580,9 @@ body {
 .chat.compact .composer { padding-top: 2px; }
 /* Свёрнутый чат: слева только увеличенный плюс, справа только звонок и отправить/стоп */
 .chat.compact .pill-left .ico-btn[data-pick="context"] {
-  width: 38px;
-  height: 38px;
-  border-radius: 12px;
+  width: 40px;
+  height: 40px;
+  border-radius: 13px;
 }
 /* Композер в обоих видах: слева только плюс, справа только звонок и отправить/стоп */
 .chat .composer-pill [data-attach="photo"],
@@ -1703,12 +1705,13 @@ body {
 .chat-tabs .agent-pick-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   width: auto;
-  height: 30px;
-  padding: 0 9px;
+  height: 38px;
+  padding: 0 10px;
   border-radius: 999px;
 }
+.chat-tabs .agent-pick-btn svg { flex: none; }
 .agent-pick-name {
   font-size: calc(12.5px * var(--ui-fs, 1));
   font-weight: 600;
@@ -1767,7 +1770,7 @@ body {
 }
 .pick-menu button:hover { background: var(--panel-2); }
 .pick-menu button.active { color: var(--accent); font-weight: 600; }
-.pill-actions { gap: 4px; }
+.pill-actions { gap: 8px; }
 
 
 .sb-label {
@@ -2016,7 +2019,7 @@ body {
   .chat.compact .compact-live-text,
   .chat.compact .chat-hint { display: none; }
   .chat.compact .chat-tabs { padding: 6px 8px 2px; }
-  .chat-tabs .agent-pick-btn { padding: 0 7px; }
+  .chat-tabs .agent-pick-btn { padding: 0 8px; }
   .agent-pick-name { display: none; }
   .chat.compact .composer { padding: 8px 10px; }
   .composer.compact .float-handle .grip { display: none; }
@@ -2161,7 +2164,7 @@ body {
 
 .pill-actions { width: 100%; justify-content: flex-end; }
 .pill-left { display: flex; align-items: center; gap: 2px; margin-right: auto; }
-.pill-left .ico-btn { width: 30px; height: 30px; }
+.pill-left .ico-btn { width: 40px; height: 40px; }
 .composer-pill textarea { width: 100%; }
 .ico-btn.mic { color: var(--muted); }
 .ico-btn.mic.listening { color: #e5484d; background: rgba(229, 72, 77, 0.12); }

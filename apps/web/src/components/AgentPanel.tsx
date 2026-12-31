@@ -1745,7 +1745,7 @@ export default function AgentPanel({
               aria-label="Добавить в контекст"
               onClick={(e) => setCtxAnchor(ctxAnchor ? null : e.currentTarget.getBoundingClientRect())}
             >
-              <Icon name="plus" size={mode === 'compact' ? 26 : 20} />
+              <Icon name="plus" size={24} />
             </button>
             <button
               className="ico-btn"
@@ -1805,7 +1805,7 @@ export default function AgentPanel({
             disabled={!active}
             onClick={beginCall}
           >
-            <Icon name="phone" size={20} />
+            <Icon name="phone" size={24} />
           </button>
           <button
             className="ico-btn mic"
@@ -1838,7 +1838,7 @@ export default function AgentPanel({
                 setNote('Останавливаю…');
               }}
             >
-              <Icon name="stop" size={18} />
+              <Icon name="stop" size={24} />
             </button>
           ) : (
             <button
@@ -1849,7 +1849,7 @@ export default function AgentPanel({
               aria-label="Отправить"
               onClick={() => (busy ? sendNow(input) : void send(input))}
             >
-              <Icon name="arrowUp" size={20} />
+              <Icon name="arrowUp" size={24} />
             </button>
           )}
         </div>
@@ -2107,9 +2107,9 @@ export default function AgentPanel({
             setMenu(menu ? null : { rect: r });
           }}
         >
-          <BrandMark brand={brandOf(chatModel)} size={16} />
+          <BrandMark brand={brandOf(chatModel)} size={22} />
           <span className="agent-pick-name">{shortModel(chatModel)}</span>
-          <Icon name="chevronDown" size={13} />
+          <Icon name="chevronDown" size={20} />
         </button>
       </div>
     </div>
