@@ -23,6 +23,9 @@ export interface GhStatus {
   scopes?: string[];
   savedToken?: boolean;
   deviceFlow?: boolean;
+  oauthClientId?: string;
+  oauthSecretSet?: boolean;
+  oauthCallback?: string;
   invalid?: boolean;
   error?: string;
   publicRepos?: number;
@@ -301,6 +304,38 @@ export async function ghDisconnect(): Promise<GhStatus> {
   }
   localSet(null);
   return ghStatus(true);
+}
+
+
+export async function ghOauthStart(
+  clientId: string,
+  clientSecret: string
+): Promise<{ ok: boolean; url?: string; redirectUri?: string; error?: string }> {
+  let r: Record<string, unknown> | null = null;
+  try {
+    r = await srv('/api/github/oauth/start', { method: 'POST', body: JSON.stringify({ clientId, clientSecret }) }, 30000);
+  } catch (e) {
+    return { ok: false, error: String((e as Error)?.message || e) };
+  }
+  if (!r) return { ok: false, error: 'Вход через GitHub доступен только с личным сервером Project Tor' };
+  return r as unknown as { ok: boolean; url?: string; redirectUri?: string; error?: string };
+}
+
+export async function ghOauthStatus(): Promise<{
+  status: 'idle' | 'pending' | 'done' | 'error';
+  error?: string;
+  login?: string;
+  at?: number;
+}> {
+  try {
+    const r = await srv('/api/github/oauth/status');
+    if (r && typeof r.status === 'string') {
+      return r as unknown as { status: 'idle' | 'pending' | 'done' | 'error'; error?: string; login?: string; at?: number };
+    }
+  } catch {
+    /* сервер недоступен */
+  }
+  return { status: 'idle' };
 }
 
 export async function ghDeviceStart(): Promise<{ ok: boolean; error?: string; id?: string; userCode?: string; verificationUri?: string; interval?: number; expiresIn?: number }> {

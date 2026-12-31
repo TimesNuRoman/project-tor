@@ -13,6 +13,7 @@
  */
 import { execFile } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
@@ -29,6 +30,10 @@ export interface GhStatus {
   scopes?: string[];
   savedToken?: boolean;
   deviceFlow: boolean;
+  /** OAuth-приложение GitHub (вход через браузер). */
+  oauthClientId?: string;
+  oauthSecretSet?: boolean;
+  oauthCallback?: string;
   invalid?: boolean;
   error?: string;
   publicRepos?: number;
@@ -51,6 +56,8 @@ interface GhConfig {
   htmlUrl?: string;
   scopes?: string[];
   publicRepos?: number;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
   savedAt?: number;
 }
 
@@ -89,7 +96,7 @@ function oauthBase(): string {
 }
 
 function clientId(): string {
-  return String(process.env.GITHUB_CLIENT_ID ?? '').trim();
+  return String(process.env.GITHUB_CLIENT_ID ?? '').trim() || String(loadConfig().oauthClientId ?? '').trim();
 }
 
 /* ---------------- токен: сохранённый, окружение, GitHub CLI ---------------- */
@@ -243,9 +250,10 @@ let statusCache: { key: string; at: number; data: GhStatus } | null = null;
 export async function githubStatus(refresh = false): Promise<GhStatus> {
   const deviceFlow = !!clientId();
   const cfg = loadConfig();
+  const oauth = oauthFields(cfg);
   const rt = await resolveToken();
   if (!rt) {
-    return { ok: true, configured: false, deviceFlow, savedToken: false };
+    return { ok: true, configured: false, deviceFlow, savedToken: false, ...oauth };
   }
   const key = createHash('sha1').update(rt.source + ':' + rt.token).digest('hex');
   if (!refresh && statusCache && statusCache.key === key && Date.now() - statusCache.at < 3 * 60 * 1000) {
@@ -266,6 +274,7 @@ export async function githubStatus(refresh = false): Promise<GhStatus> {
       scopes: cfg.scopes ?? [],
       savedToken: true,
       deviceFlow,
+      ...oauth,
       ...(cfg.publicRepos !== undefined ? { publicRepos: cfg.publicRepos } : {})
     };
   } else {
@@ -281,7 +290,7 @@ export async function githubStatus(refresh = false): Promise<GhStatus> {
         publicRepos: Number(d.public_repos) || 0
       };
       if (saved && cfg.token) saveConfig({ ...cfg, token: cfg.token, ...profile });
-      data = { ok: true, configured: true, source: rt.source, ...profile, savedToken: saved, deviceFlow };
+      data = { ok: true, configured: true, source: rt.source, ...profile, savedToken: saved, deviceFlow, ...oauth };
     } else {
       const invalid = u.status === 401 || u.status === 403;
       data = {
@@ -291,6 +300,7 @@ export async function githubStatus(refresh = false): Promise<GhStatus> {
         source: rt.source,
         savedToken: saved,
         deviceFlow,
+        ...oauth,
         ...(cfg.login ? { login: cfg.login, name: cfg.name, avatarUrl: cfg.avatarUrl, htmlUrl: cfg.htmlUrl } : {}),
         error: u.error ?? 'Не удалось проверить токен'
       };
@@ -418,6 +428,242 @@ async function devicePoll(keyRaw: string): Promise<Record<string, unknown>> {
   }
 }
 
+/* ---------------- вход через GitHub OAuth (Authorization Code + PKCE) ---------------- */
+
+const GH_OAUTH_SCOPES = 'repo read:user notifications read:org gist';
+
+function ghOAuthCallback(): string {
+  return process.env.PANEL_GH_OAUTH_REDIRECT || 'http://localhost:8977/oauth/github/callback';
+}
+
+function oauthFields(cfg: GhConfig): Pick<GhStatus, 'oauthClientId' | 'oauthSecretSet' | 'oauthCallback'> {
+  const cid = String(cfg.oauthClientId ?? '').trim();
+  return {
+    ...(cid ? { oauthClientId: cid } : {}),
+    oauthSecretSet: !!String(cfg.oauthClientSecret ?? '').trim(),
+    oauthCallback: ghOAuthCallback()
+  };
+}
+
+interface GhOAuthPending {
+  state: string;
+  verifier: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUri: string;
+  createdAt: number;
+}
+
+let ghOAuthPending: GhOAuthPending | null = null;
+let ghOAuthResult: { status: 'idle' | 'pending' | 'done' | 'error'; error?: string; login?: string; at: number } = {
+  status: 'idle',
+  at: 0
+};
+let ghOAuthServer: ReturnType<typeof createServer> | null = null;
+
+function ghOAuthHtml(title: string, body: string): string {
+  const esc = (s: string) => String(s ?? '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] || c));
+  return (
+    '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+    '<title>' +
+    esc(title) +
+    '</title><style>body{margin:0;background:#f4f2ee;color:#12161c;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}' +
+    '.card{max-width:520px;margin:12vh auto;padding:28px 30px;background:#fff;border:1px solid #e6e9ed;border-radius:20px}' +
+    'h2{margin:0 0 10px;font-size:22px}p{margin:0 0 10px;color:#374151}b{color:#12161c}</style></head><body><div class="card">' +
+    body +
+    '</div></body></html>'
+  );
+}
+
+async function handleGhOAuthCallback(url: URL): Promise<{ status: number; html: string }> {
+  const esc = (s: string) => String(s ?? '').replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c] || c));
+  const state = url.searchParams.get('state') || '';
+  const code = url.searchParams.get('code') || '';
+  const err = url.searchParams.get('error');
+  const pending = ghOAuthPending;
+  if (err) {
+    const msg = url.searchParams.get('error_description') || err;
+    ghOAuthResult = { status: 'error', error: msg, at: Date.now() };
+    if (pending && state === pending.state) ghOAuthPending = null;
+    return {
+      status: 200,
+      html: ghOAuthHtml(
+        'Вход не выполнен',
+        '<h2>Вход не выполнен</h2><p><b>' + esc(msg) + '</b></p><p>Закрой вкладку и попробуй снова в Project Tor.</p>'
+      )
+    };
+  }
+  if (!pending || !state || state !== pending.state || !code) {
+    ghOAuthResult = { status: 'error', error: 'Ответ GitHub не совпал с начатым входом', at: Date.now() };
+    return {
+      status: 400,
+      html: ghOAuthHtml(
+        'Ошибка входа',
+        '<h2>Ошибка входа</h2><p>Ответ не совпал с начатым входом. Вернись в Project Tor и попробуй снова.</p>'
+      )
+    };
+  }
+  ghOAuthPending = null;
+  try {
+    const res = await fetch(oauthBase() + '/login/oauth/access_token', {
+      method: 'POST',
+      headers: { accept: 'application/json', 'content-type': 'application/json', 'user-agent': 'Project-Tor' },
+      body: JSON.stringify({
+        client_id: pending.clientId,
+        client_secret: pending.clientSecret,
+        code,
+        redirect_uri: pending.redirectUri,
+        code_verifier: pending.verifier
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+    const text = await res.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      data = Object.fromEntries(new URLSearchParams(text));
+    }
+    if (!data.access_token) {
+      throw new Error(String(data.error_description || data.error || 'GitHub не выдал токен'));
+    }
+    const token = String(data.access_token);
+    const u = await ghFetch(token, '/user');
+    const d = u.ok && u.data && typeof u.data === 'object' ? (u.data as Record<string, unknown>) : null;
+    if (!d || !d.login) throw new Error(u.error || 'GitHub не подтвердил аккаунт');
+    saveConfig({
+      ...loadConfig(),
+      token,
+      login: String(d.login),
+      name: String(d.name ?? ''),
+      avatarUrl: String(d.avatar_url ?? ''),
+      htmlUrl: String(d.html_url ?? ''),
+      scopes: u.scopes ?? [],
+      publicRepos: Number(d.public_repos) || 0,
+      savedAt: Date.now()
+    });
+    statusCache = null;
+    ghCache = null;
+    ghOAuthResult = { status: 'done', login: String(d.login), at: Date.now() };
+    return {
+      status: 200,
+      html: ghOAuthHtml(
+        'GitHub подключён',
+        '<h2>GitHub подключён ✓</h2><p>Аккаунт <b>@' + esc(String(d.login)) + '</b> подключён к Project Tor.</p><p>Можно закрыть вкладку и вернуться в приложение.</p>'
+      )
+    };
+  } catch (e) {
+    const msg = String((e as Error)?.message || e);
+    ghOAuthResult = { status: 'error', error: msg, at: Date.now() };
+    return {
+      status: 200,
+      html: ghOAuthHtml('Ошибка GitHub', '<h2>Не удалось войти</h2><p><b>' + esc(msg) + '</b></p><p>Закрой вкладку и попробуй снова.</p>')
+    };
+  }
+}
+
+function startGhOAuthListener(redirectUri: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    try {
+      ghOAuthServer?.close();
+    } catch {
+      /* не слушал */
+    }
+    ghOAuthServer = null;
+    let u: URL;
+    try {
+      u = new URL(redirectUri);
+    } catch {
+      reject(new Error('Некорректный redirect URI: ' + redirectUri));
+      return;
+    }
+    const port = Number(u.port) || (u.protocol === 'https:' ? 443 : 80);
+    const srv = createServer(async (req, res) => {
+      try {
+        const url = new URL(req.url || '/', redirectUri);
+        if (url.pathname !== u.pathname) {
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+          res.end('not found');
+          return;
+        }
+        const out = await handleGhOAuthCallback(url);
+        res.writeHead(out.status, { 'content-type': 'text/html; charset=utf-8' });
+        res.end(out.html);
+      } catch (e) {
+        res.writeHead(500, { 'content-type': 'text/plain; charset=utf-8' });
+        res.end(String(e));
+      } finally {
+        try {
+          srv.close();
+        } catch {
+          /* уже закрыт */
+        }
+        if (ghOAuthServer === srv) ghOAuthServer = null;
+      }
+    });
+    srv.on('error', (e: any) => {
+      ghOAuthServer = null;
+      reject(
+        new Error(
+          e?.code === 'EADDRINUSE'
+            ? 'Порт ' + port + ' занят другой программой — закрой её и попробуй снова'
+            : String(e?.message || e)
+        )
+      );
+    });
+    srv.listen(port, () => {
+      ghOAuthServer = srv;
+      resolve();
+    });
+  });
+}
+
+async function ghOAuthStart(body: any): Promise<{ ok: boolean; error?: string; url?: string; redirectUri?: string }> {
+  const cfg = loadConfig();
+  const clientId = String(body?.clientId ?? '').trim() || String(cfg.oauthClientId ?? '').trim();
+  const clientSecret = String(body?.clientSecret ?? '').trim() || String(cfg.oauthClientSecret ?? '').trim();
+  if (!clientId) {
+    return { ok: false, error: 'Нужен Client ID OAuth-приложения GitHub (Settings → Developer settings → OAuth Apps)' };
+  }
+  if (!/^[A-Za-z0-9._-]{6,100}$/.test(clientId)) return { ok: false, error: 'GitHub Client ID выглядит некорректно' };
+  if (!clientSecret) return { ok: false, error: 'Нужен Client Secret OAuth-приложения GitHub' };
+  if (clientSecret.length > 500) return { ok: false, error: 'Слишком длинный Client Secret' };
+  saveConfig({ ...cfg, oauthClientId: clientId, oauthClientSecret: clientSecret });
+  const redirectUri = ghOAuthCallback();
+  try {
+    await startGhOAuthListener(redirectUri);
+  } catch (e) {
+    return { ok: false, error: (e as Error)?.message || 'Не удалось открыть локальный порт для входа' };
+  }
+  const verifier = randomBytes(48).toString('base64url');
+  const challenge = createHash('sha256').update(verifier).digest('base64url');
+  const state = randomBytes(16).toString('hex');
+  ghOAuthPending = { state, verifier, clientId, clientSecret, redirectUri, createdAt: Date.now() };
+  ghOAuthResult = { status: 'pending', at: Date.now() };
+  const timer = setTimeout(() => {
+    if (ghOAuthPending && Date.now() - ghOAuthPending.createdAt >= 10 * 60 * 1000) {
+      ghOAuthPending = null;
+      try {
+        ghOAuthServer?.close();
+      } catch {
+        /* уже закрыт */
+      }
+      ghOAuthServer = null;
+      ghOAuthResult = { status: 'error', error: 'Время на вход истекло — попробуй снова', at: Date.now() };
+    }
+  }, 10 * 60 * 1000 + 500);
+  timer.unref?.();
+  const auth = new URL(oauthBase() + '/login/oauth/authorize');
+  auth.searchParams.set('client_id', clientId);
+  auth.searchParams.set('redirect_uri', redirectUri);
+  auth.searchParams.set('scope', GH_OAUTH_SCOPES);
+  auth.searchParams.set('state', state);
+  auth.searchParams.set('code_challenge', challenge);
+  auth.searchParams.set('code_challenge_method', 'S256');
+  auth.searchParams.set('allow_signup', 'false');
+  return { ok: true, url: auth.toString(), redirectUri };
+}
+
 /* ---------------- маршруты ---------------- */
 
 type Guard = (req: any, reply: any) => Promise<void>;
@@ -501,4 +747,8 @@ export function registerGitHub(app: any, guard: Guard): void {
   app.post('/api/github/device/start', { preHandler: guard }, async () => deviceStart());
 
   app.post('/api/github/device/poll', { preHandler: guard }, async (req: any) => devicePoll(String(req.body?.id ?? '')));
+
+  app.post('/api/github/oauth/start', { preHandler: guard }, async (req: any) => await ghOAuthStart(req.body ?? {}));
+
+  app.get('/api/github/oauth/status', { preHandler: guard }, async () => ghOAuthResult);
 }

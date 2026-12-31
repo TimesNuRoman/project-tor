@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import AppNav from './AppNav';
 import QrCode from './QrCode';
-import { ghConnect, ghDevicePoll, ghDeviceStart, ghDisconnect, ghStatus, type GhStatus } from '../lib/github';
+import { ghConnect, ghDevicePoll, ghDeviceStart, ghDisconnect, ghOauthStart, ghOauthStatus, ghStatus, type GhStatus } from '../lib/github';
+import { openExternal } from '../lib/externalLinks';
 import {
   HOSTING_PLATFORMS,
   hostingKeygen,
@@ -109,6 +110,11 @@ export default function IntegrationsScreen({
   const [ghBusy, setGhBusy] = useState(false);
   const [ghNote, setGhNote] = useState<{ ok: boolean; text: string } | null>(null);
   const [ghDevice, setGhDevice] = useState<{ id: string; userCode: string; verificationUri: string; interval: number; expiresAt: number } | null>(null);
+  const [ghClientId, setGhClientId] = useState('');
+  const [ghClientSecret, setGhClientSecret] = useState('');
+  const [ghOauthBusy, setGhOauthBusy] = useState(false);
+  const [ghOauthNote, setGhOauthNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const ghOauthTimer = useRef<number | null>(null);
   // Хостинг: платформа, доступы (пароли и ключи хранит сервер), SSH-ключ.
   const [hs, setHs] = useState<{ state: 'loading' | 'ready' | 'off'; st?: HostingStatus; error?: string }>({ state: 'loading' });
   const [hsEdit, setHsEdit] = useState(false);
@@ -238,6 +244,72 @@ export default function IntegrationsScreen({
       setGhBusy(false);
     }
   };
+
+  const startGithubOauth = async () => {
+    if (ghOauthBusy) return;
+    const cid = ghClientId.trim();
+    const secret = ghClientSecret.trim();
+    if (!cid) {
+      setGhOauthNote({ ok: false, text: 'Вставь Client ID OAuth-приложения GitHub' });
+      return;
+    }
+    if (!secret && !gh.st?.oauthSecretSet) {
+      setGhOauthNote({ ok: false, text: 'Вставь Client Secret OAuth-приложения GitHub' });
+      return;
+    }
+    setGhOauthBusy(true);
+    setGhOauthNote(null);
+    try {
+      const r = await ghOauthStart(cid, secret);
+      if (!r.ok || !r.url) throw new Error(r.error || 'Сервер не выдал ссылку GitHub');
+      openExternal(r.url);
+      setGhOauthNote({ ok: true, text: 'Открыли GitHub в браузере — нажми Authorize. Ждём подтверждение…' });
+      const started = Date.now();
+      const poll = async () => {
+        try {
+          const st = await ghOauthStatus();
+          if (st.status === 'done') {
+            const fresh = await ghStatus(true);
+            setGh({ state: 'ready', st: fresh });
+            setGhOauthBusy(false);
+            setGhClientSecret('');
+            const doneText = 'GitHub подключён через OAuth' + (st.login ? ': @' + st.login : '');
+            setGhOauthNote({ ok: true, text: doneText });
+            setGhNote({ ok: true, text: doneText });
+            return;
+          }
+          if (st.status === 'error') {
+            setGhOauthBusy(false);
+            setGhOauthNote({ ok: false, text: st.error || 'Вход через GitHub не выполнен' });
+            return;
+          }
+        } catch {
+          /* сервер ещё думает — продолжим опрос */
+        }
+        if (Date.now() - started > 5 * 60 * 1000) {
+          setGhOauthBusy(false);
+          setGhOauthNote({ ok: false, text: 'Время на вход истекло — попробуй снова' });
+          return;
+        }
+        ghOauthTimer.current = window.setTimeout(() => void poll(), 2000);
+      };
+      ghOauthTimer.current = window.setTimeout(() => void poll(), 1500);
+    } catch (err) {
+      setGhOauthBusy(false);
+      setGhOauthNote({ ok: false, text: (err as Error)?.message ?? 'Не удалось начать вход через GitHub' });
+    }
+  };
+
+  useEffect(() => {
+    if (gh.st?.oauthClientId && !ghClientId) setGhClientId(gh.st.oauthClientId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gh.st?.oauthClientId]);
+
+  useEffect(() => {
+    return () => {
+      if (ghOauthTimer.current) window.clearTimeout(ghOauthTimer.current);
+    };
+  }, []);
 
   const startDevice = async () => {
     if (ghBusy) return;
@@ -2277,6 +2349,61 @@ export default function IntegrationsScreen({
                   <button className="st-btn ghost" data-github="refresh" disabled={ghBusy} onClick={() => void refreshGithub()}>
                     Проверить снова
                   </button>
+                </div>
+                <div className="st-cf-oauth" data-github="oauth" style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--line)' }}>
+                  <div className="st-row-between">
+                    <span className="st-label">Или войти через GitHub (OAuth)</span>
+                    <span className={'st-badge' + (gh.st?.oauthClientId ? ' is-on' : '')} data-github="oauth-badge">
+                      {gh.st?.oauthClientId ? 'OAuth настроен' : 'не настроен'}
+                    </span>
+                  </div>
+                  <p className="st-note">
+                    Один раз создай OAuth App: GitHub → Settings → Developer settings → OAuth Apps → New OAuth App.
+                    Authorization callback URL — <code>{gh.st?.oauthCallback || 'http://localhost:8977/oauth/github/callback'}</code>.
+                    Вставь Client ID и Client Secret — дальше вход одной кнопкой, токен сохранится на сервере.
+                  </p>
+                  <div className="st-row">
+                    <input
+                      className="st-input"
+                      data-github="oauth-client"
+                      placeholder="Client ID OAuth-приложения"
+                      value={ghClientId}
+                      spellCheck={false}
+                      autoCapitalize="none"
+                      onChange={(e) => {
+                        setGhClientId(e.target.value);
+                        setGhOauthNote(null);
+                      }}
+                    />
+                    <input
+                      className="st-input"
+                      data-github="oauth-secret"
+                      type="password"
+                      autoComplete="off"
+                      placeholder={gh.st?.oauthSecretSet ? 'Client Secret (сохранён)' : 'Client Secret'}
+                      value={ghClientSecret}
+                      onChange={(e) => {
+                        setGhClientSecret(e.target.value);
+                        setGhOauthNote(null);
+                      }}
+                    />
+                  </div>
+                  <div className="st-row" style={{ marginTop: 8 }}>
+                    <button
+                      className="st-btn"
+                      data-github="oauth-start"
+                      disabled={ghOauthBusy || !ghClientId.trim()}
+                      onClick={() => void startGithubOauth()}
+                    >
+                      <Icon name={ghOauthBusy ? 'clock' : 'link'} size={16} />
+                      {ghOauthBusy ? 'Ждём подтверждение…' : 'Войти через GitHub'}
+                    </button>
+                  </div>
+                  {ghOauthNote ? (
+                    <p className={'st-note ' + (ghOauthNote.ok ? 'gh-ok' : 'gh-err')} data-github="oauth-note">
+                      {ghOauthNote.text}
+                    </p>
+                  ) : null}
                 </div>
                 {ghDevice ? (
                   <div data-github="device-info" style={{ marginTop: 12 }}>
