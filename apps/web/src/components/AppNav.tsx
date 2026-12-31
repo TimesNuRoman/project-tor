@@ -82,7 +82,16 @@ export default function AppNav({
   const pillRef = useRef<HTMLDivElement | null>(null);
   const btnRefs = useRef<Partial<Record<NavKey, HTMLButtonElement | null>>>({});
   const initedRef = useRef(false);
-  const dragRef = useRef<{ id: number; x0: number; moved: boolean; key: NavKey } | null>(null);
+  const dragRef = useRef<{
+    id: number;
+    x0: number;
+    moved: boolean;
+    key: NavKey;
+    lastX: number;
+    lastT: number;
+    vx: number;
+  } | null>(null);
+  const skewTimerRef = useRef<number | null>(null);
   const suppressClickRef = useRef(false);
   const curRef = useRef(current);
   curRef.current = current;
@@ -92,6 +101,8 @@ export default function AppNav({
   const [dragging, setDragging] = useState(false);
   const [moving, setMoving] = useState(false);
   const [dragKey, setDragKey] = useState<NavKey | null>(null);
+  // Наклон линзы по инерции пальца (градусы).
+  const [skew, setSkew] = useState(0);
   const moveTimerRef = useRef<number | null>(null);
 
   // Пока плашка едет, она чуть крупнее капсулы — «продавливает» её границы.
@@ -176,7 +187,15 @@ export default function AppNav({
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     suppressClickRef.current = false;
-    dragRef.current = { id: e.pointerId, x0: e.clientX, moved: false, key: curRef.current };
+    dragRef.current = {
+      id: e.pointerId,
+      x0: e.clientX,
+      moved: false,
+      key: curRef.current,
+      lastX: e.clientX,
+      lastT: performance.now(),
+      vx: 0
+    };
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -193,6 +212,19 @@ export default function AppNav({
         /* захват не критичен */
       }
     }
+    // Инерция: линза слегка наклоняется в сторону движения пальца и выравнивается, когда он замер.
+    const now = performance.now();
+    const dt = Math.max(8, now - st.lastT);
+    const v = (e.clientX - st.lastX) / dt; // px/мс
+    st.vx = st.vx * 0.5 + v * 0.5;
+    st.lastX = e.clientX;
+    st.lastT = now;
+    setSkew(Math.max(-9, Math.min(9, st.vx * 8)));
+    if (skewTimerRef.current) window.clearTimeout(skewTimerRef.current);
+    skewTimerRef.current = window.setTimeout(() => {
+      skewTimerRef.current = null;
+      setSkew(0);
+    }, 110);
     const pill = pillRef.current;
     if (!pill) return;
     const pr = pill.getBoundingClientRect();
@@ -226,6 +258,11 @@ export default function AppNav({
     suppressClickRef.current = true;
     setDragging(false);
     setDragKey(null);
+    setSkew(0);
+    if (skewTimerRef.current) {
+      window.clearTimeout(skewTimerRef.current);
+      skewTimerRef.current = null;
+    }
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {
@@ -285,7 +322,16 @@ export default function AppNav({
         <span
           className={'pm-nav-ind' + (ready ? ' is-anim' : '')}
           aria-hidden="true"
-          style={ind ? { left: ind.left + 'px', width: ind.width + 'px', opacity: 1 } : { opacity: 0 }}
+          style={
+            ind
+              ? ({
+                  left: ind.left + 'px',
+                  width: ind.width + 'px',
+                  opacity: 1,
+                  '--lg-skew': skew.toFixed(2) + 'deg'
+                } as React.CSSProperties)
+              : { opacity: 0 }
+          }
         />
         {MOBILE_ITEMS.map((it) => renderItem(it, true))}
       </div>
