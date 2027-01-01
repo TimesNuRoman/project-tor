@@ -5,6 +5,7 @@ import {
   autoDesc,
   mapLoad,
   mapRemove,
+  mapRetag,
   mapSearch,
   mapSetDesc,
   mapSync,
@@ -178,6 +179,22 @@ export default function ProjectMapScreen({
     await reload();
   };
 
+  const retagAll = async () => {
+    setBusy(true);
+    try {
+      const d = await mapRetag();
+      setData(d);
+      const withTags = d.entries.filter((e) => (e.tags?.length ?? 0) > 0).length;
+      setNote({
+        text: 'Разметка обновлена: файлов с тегами ' + withTags + ' из ' + d.total
+      });
+    } catch (e) {
+      setNote({ text: 'Переразметить не удалось: ' + ((e as Error)?.message || 'ошибка'), err: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const entries = data?.entries ?? [];
   const outside = data?.outside ?? [];
   const list = useMemo(() => mapSearch(entries, query), [entries, query]);
@@ -261,6 +278,21 @@ export default function ProjectMapScreen({
               {e.desc || 'без описания — нажмите, чтобы описать'}
             </button>
           )}
+          {!isOut && !editing && (e.tags?.length ?? 0) > 0 ? (
+            <div className="map-meta map-tags" aria-label={'Теги ' + e.path}>
+              {e.tags!.slice(0, 8).map((t) => (
+                <button
+                  key={t}
+                  className="map-tag map-tagbtn"
+                  type="button"
+                  title={'Искать по тегу «' + t + '»'}
+                  onClick={() => setQuery(t)}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
         <button
           className="map-mini map-edit-btn"
@@ -323,6 +355,16 @@ export default function ProjectMapScreen({
             <button className="map-act" onClick={() => void sync()} disabled={busy} data-map="sync">
               <Icon name="redo" size={15} />
               {busy ? 'Обновляю…' : 'Обновить из файлов'}
+            </button>
+            <button
+              className="map-act"
+              onClick={() => void retagAll()}
+              disabled={busy}
+              data-map="retag"
+              title="Заново разметить все файлы: свежие авто-описания и теги (ручные описания сохраняются)"
+            >
+              <Icon name="layers" size={15} />
+              Переразметить
             </button>
             <button
               className="map-act"
