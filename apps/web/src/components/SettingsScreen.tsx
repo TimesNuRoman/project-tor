@@ -1582,35 +1582,58 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
         ) : null}
 
         {page === 'account' ? (
-          <>
-            <section className="st-card" data-account="cloud">
-              <div className="st-row-between">
-                <span className="st-label">Аккаунт Project Tor</span>
-                <span className={'st-badge' + (acc.user ? ' is-on' : '')}>{acc.user ? 'вы вошли' : 'не выполнен вход'}</span>
-              </div>
-              {acc.user ? (
-                <>
-                  <div className="st-row" style={{ gap: 12, marginTop: 10 }}>
-                    {acc.user.avatar ? (
-                      <img className="gh-avatar" data-account="avatar" src={acc.user.avatar} alt="" />
-                    ) : (
-                      <span className="gh-avatar gh-avatar-ini" data-account="avatar" aria-hidden="true">
+          <div className="acc" data-account="cloud">
+            {acc.user ? (
+              <>
+                <section className="st-card acc-hero">
+                  <div className="acc-hero-main">
+                    <div className="acc-ava-wrap">
+                      <span className="acc-ava acc-ava-ini" aria-hidden="true">
                         {(acc.user.name || acc.user.email || 'P').trim().charAt(0).toUpperCase()}
                       </span>
-                    )}
-                    <div style={{ minWidth: 0, flex: 1 }}>
-                      <div className="gh-login" data-account="name">{acc.user.name || 'Пользователь'}</div>
-                      <div className="st-note">{acc.user.email || acc.user.id}</div>
+                      {acc.user.avatar ? (
+                        <img
+                          className="acc-ava acc-ava-img"
+                          data-account="avatar"
+                          src={acc.user.avatar}
+                          alt=""
+                          onError={(e) => {
+                            e.currentTarget.style.display = 'none';
+                          }}
+                        />
+                      ) : null}
+                      <label className="acc-cam" data-account="avatar-pick" title="Сменить фото">
+                        <Icon name="image" size={14} />
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,image/*"
+                          data-account="avatar-input"
+                          disabled={acc.busy}
+                          onChange={(e) => {
+                            const f = e.target.files && e.target.files[0];
+                            e.currentTarget.value = '';
+                            if (f) void acc.saveAvatar(f);
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <div className="acc-hero-text">
+                      <div className="acc-name" data-account="name">{acc.user.name || 'Пользователь'}</div>
+                      <div className="acc-mail">{acc.user.email || acc.user.id}</div>
+                      <div className="acc-chips">
+                        <span className="acc-chip is-on"><Icon name="check" size={12} />Аккаунт Project Tor</span>
+                        <span className="acc-chip">Устройства синхронизируются</span>
+                      </div>
                     </div>
                   </div>
-                  <div className="st-row" style={{ marginTop: 8 }}>
-                    <label className="st-btn ghost acc-photo-btn" data-account="avatar-pick">
-                      <Icon name="image" size={16} />
+                  <div className="acc-hero-actions">
+                    <label className="acc-action acc-photo-btn" data-account="avatar-pick2">
+                      <Icon name="image" size={15} />
                       Сменить фото
                       <input
                         type="file"
                         accept="image/jpeg,image/png,image/webp,image/*"
-                        data-account="avatar-input"
+                        data-account="avatar-input2"
                         disabled={acc.busy}
                         onChange={(e) => {
                           const f = e.target.files && e.target.files[0];
@@ -1621,7 +1644,8 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                     </label>
                     {acc.user.avatarCustom ? (
                       <button
-                        className="st-btn ghost"
+                        type="button"
+                        className="acc-action"
                         data-account="avatar-remove"
                         disabled={acc.busy}
                         onClick={() => void acc.removeAvatar()}
@@ -1630,62 +1654,233 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                       </button>
                     ) : null}
                   </div>
-                  <div className="st-row" style={{ marginTop: 10 }}>
-                    <input
-                      className="st-input"
-                      data-account="name-input"
-                      placeholder="Имя профиля"
-                      value={accName}
-                      maxLength={80}
-                      onChange={(e) => setAccName(e.target.value)}
-                    />
-                    <button
-                      className="st-btn"
-                      data-account="save-name"
-                      disabled={acc.busy || !accName.trim()}
-                      onClick={() => void acc.saveName(accName)}
-                    >
-                      Сохранить имя
-                    </button>
+                </section>
+
+                <section className="st-card acc-card">
+                  <div className="acc-sec-head">
+                    <span className="acc-sec-title">Профиль</span>
                   </div>
-                  <div className="st-note" style={{ marginTop: 12 }}>Способы входа</div>
-                  {(['github', 'google'] as const).map((p) => {
-                    const linked = !!acc.user?.providers?.[p];
-                    return (
-                      <div key={p} className="st-row" style={{ marginTop: 6 }}>
-                        <span className="st-note">
-                          {p === 'github' ? 'GitHub' : 'Google'} — {linked ? acc.user!.providers[p].label || 'привязан' : 'не привязан'}
-                        </span>
-                        {linked ? (
-                          <button
-                            className="st-btn ghost"
-                            data-account={'unlink-' + p}
-                            disabled={acc.busy}
-                            onClick={() => void acc.unlink(p)}
-                          >
-                            Отвязать
+                  <div className="acc-field">
+                    <span className="acc-field-label">Имя</span>
+                    <div className="acc-field-row">
+                      <input
+                        className="st-input acc-input"
+                        data-account="name-input"
+                        placeholder="Как вас называть"
+                        value={accName}
+                        maxLength={80}
+                        onChange={(e) => setAccName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && accName.trim() && !acc.busy) void acc.saveName(accName);
+                        }}
+                      />
+                      <button
+                        className="st-btn acc-save"
+                        data-account="save-name"
+                        disabled={acc.busy || !accName.trim() || accName.trim() === (acc.user.name || '')}
+                        onClick={() => void acc.saveName(accName)}
+                      >
+                        Сохранить
+                      </button>
+                    </div>
+                    <p className="st-note">Имя и фото видны в приложении и на сайте — вход через GitHub или Google их не перезаписывает.</p>
+                  </div>
+                </section>
+
+                <section className="st-card acc-card">
+                  <div className="acc-sec-head">
+                    <span className="acc-sec-title">Способы входа</span>
+                  </div>
+                  <div className="acc-prov">
+                    {(['github', 'google'] as const).map((p) => {
+                      const linked = !!acc.user?.providers?.[p];
+                      const prov = linked ? acc.user!.providers[p] : null;
+                      return (
+                        <div key={p} className="acc-prov-row">
+                          <span className={'acc-prov-ico' + (linked ? ' is-on' : '')} aria-hidden="true">
+                            {p === 'github' ? <Icon name="github" size={16} /> : <span className="acc-g">G</span>}
+                          </span>
+                          <span className="acc-prov-text">
+                            <span className="acc-prov-name">{p === 'github' ? 'GitHub' : 'Google'}</span>
+                            <span className="acc-prov-sub">{linked ? prov?.label || 'привязан' : 'не привязан'}</span>
+                          </span>
+                          {linked ? (
+                            <button
+                              className="st-btn ghost acc-small"
+                              data-account={'unlink-' + p}
+                              disabled={acc.busy}
+                              onClick={() => void acc.unlink(p)}
+                            >
+                              Отвязать
+                            </button>
+                          ) : (
+                            <button
+                              className="st-btn acc-small"
+                              data-account={'link-' + p}
+                              disabled={acc.busy}
+                              onClick={() => void acc.link(p)}
+                            >
+                              Привязать
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <p className="st-note">Один из способов входа должен оставаться привязанным — иначе в аккаунт нельзя будет войти.</p>
+                </section>
+
+                <section className="st-card acc-card">
+                  <div className="acc-sec-head">
+                    <span className="acc-sec-title">Устройства аккаунта</span>
+                  </div>
+                  <AccountDevices compact />
+                </section>
+
+                <details className="st-card acc-more">
+                  <summary className="acc-more-sum">
+                    <span className="acc-sec-title">Синхронизация и локальный сервер</span>
+                    <span className={'st-badge' + (cloudOn ? ' is-on' : '')}>{cloudOn ? 'облако подключено' : 'локально'}</span>
+                  </summary>
+                  <div className="acc-more-body">
+                    {!cloud.serverEnabled && !serverOpen ? (
+                      <div className="acc-more-row">
+                        <p className="st-note">
+                          Аккаунт синхронизирует проекты между устройствами. Пока сервер не подключён, всё работает
+                          локально и ничего настраивать не нужно.
+                        </p>
+                        <div className="st-row">
+                          <button className="st-btn ghost acc-small" onClick={() => setServerOpen(true)}>
+                            <Icon name="monitor" size={15} />
+                            Подключить сервер
                           </button>
-                        ) : (
-                          <button
-                            className="st-btn"
-                            data-account={'link-' + p}
-                            disabled={acc.busy}
-                            onClick={() => void acc.link(p)}
-                          >
-                            Привязать
-                          </button>
-                        )}
+                        </div>
                       </div>
-                    );
-                  })}
-                  <div className="st-row" style={{ marginTop: 10 }}>
-                    <button className="st-btn ghost" data-account="logout" disabled={acc.busy} onClick={() => void acc.logout()}>
-                      Выйти
+                    ) : null}
+
+                    {cloud.serverEnabled && cloud.user ? (
+                      <div className="acc-more-row">
+                        <p className="st-note">Облако подключено — проекты, подходы агента и заготовки синхронизируются между устройствами.</p>
+                        <div className="st-row">
+                          <button className="st-btn ghost acc-small" onClick={() => void cloud.refresh()}>
+                            <Icon name="undo" size={15} />
+                            Обновить проекты
+                          </button>
+                          <button className="st-btn ghost acc-small" onClick={() => cloud.logout()}>
+                            <Icon name="logout" size={15} />
+                            Выйти из облака
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {cloud.serverEnabled && !cloud.user ? (
+                      <div className="acc-more-row">
+                        <div className="st-row">
+                          <input
+                            className="st-input"
+                            type="email"
+                            placeholder="Почта"
+                            value={email}
+                            onChange={(e) => setEmail(e.target.value)}
+                          />
+                          <input
+                            className="st-input"
+                            type="password"
+                            placeholder="Пароль"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                          />
+                        </div>
+                        <div className="st-row">
+                          <button
+                            className="st-btn acc-small"
+                            disabled={cloud.busy || !email || !password}
+                            onClick={() => {
+                              void cloud.login(email, password);
+                              setEmail('');
+                              setPassword('');
+                              setNote('Вход выполнен');
+                            }}
+                          >
+                            Войти
+                          </button>
+                          <button
+                            className="st-btn ghost acc-small"
+                            disabled={cloud.busy || !email || !password}
+                            onClick={() => {
+                              void cloud.register(email, password);
+                              setEmail('');
+                              setPassword('');
+                              setNote('Аккаунт создан');
+                            }}
+                          >
+                            Регистрация
+                          </button>
+                          <button className="st-btn ghost acc-small" disabled={cloud.busy} onClick={() => void cloud.enterGuest()}>
+                            <Icon name="monitor" size={15} />
+                            Войти как гость
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {!cloud.serverEnabled ? (
+                      <div className="acc-more-row">
+                        <div className="st-row">
+                          <button className="st-btn ghost acc-small" onClick={() => setServerOpen((v) => !v)}>
+                            <Icon name="chevronDown" size={15} />
+                            {serverOpen ? 'Скрыть адрес сервера' : 'Свой сервер'}
+                          </button>
+                        </div>
+                        {serverOpen ? (
+                          <div className="st-row">
+                            <input
+                              className="st-input"
+                              type="text"
+                              placeholder="https://panel.example.com"
+                              value={serverUrl}
+                              onChange={(e) => setServerUrl(e.target.value)}
+                            />
+                            <button
+                              className="st-btn acc-small"
+                              disabled={!serverUrl.trim()}
+                              onClick={() => {
+                                cloud.setServer(serverUrl.trim());
+                                setNote('Сервер подключён');
+                              }}
+                            >
+                              <Icon name="check" size={15} />
+                              Сохранить
+                            </button>
+                          </div>
+                        ) : null}
+                        <p className="st-note">Нужно только если вы подняли собственный сервер Project Tor.</p>
+                      </div>
+                    ) : null}
+
+                    {cloud.serverEnabled ? (
+                      <div className="acc-more-row">
+                        <div className="st-row">
+                          <button className="st-btn ghost acc-small" onClick={() => cloud.setServer('')}>
+                            <Icon name="logout" size={15} />
+                            Отключить сервер и работать локально
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                  </div>
+                </details>
+
+                <section className="st-card acc-danger-card">
+                  <div className="acc-danger-row">
+                    <button className="st-btn ghost acc-small" data-account="logout" disabled={acc.busy} onClick={() => void acc.logout()}>
+                      Выйти из аккаунта
                     </button>
                     {accDelAsk ? (
-                      <>
+                      <span className="acc-del-confirm">
                         <button
-                          className="st-btn ghost st-btn-danger"
+                          className="st-btn ghost st-btn-danger acc-small"
                           data-account="delete-confirm"
                           disabled={acc.busy}
                           onClick={() => {
@@ -1695,13 +1890,13 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                         >
                           Удалить навсегда
                         </button>
-                        <button className="st-btn ghost" onClick={() => setAccDelAsk(false)}>
+                        <button className="st-btn ghost acc-small" onClick={() => setAccDelAsk(false)}>
                           Отмена
                         </button>
-                      </>
+                      </span>
                     ) : (
                       <button
-                        className="st-btn ghost st-btn-danger"
+                        className="st-btn ghost st-btn-danger acc-small"
                         data-account="delete"
                         disabled={acc.busy}
                         onClick={() => setAccDelAsk(true)}
@@ -1710,236 +1905,54 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                       </button>
                     )}
                   </div>
-                </>
-              ) : (
-                <>
-                  <p className="st-note" style={{ marginTop: 8 }}>
-                    Один аккаунт для сайта и приложений: быстрый вход через GitHub или Google.
-                  </p>
-                  <div className="st-row" style={{ marginTop: 10 }}>
-                    <button
-                      className="st-btn"
-                      data-account="login-github"
-                      disabled={acc.busy}
-                      onClick={() => void acc.login('github')}
-                    >
-                      Войти через GitHub
-                    </button>
-                    <button
-                      className="st-btn"
-                      data-account="login-google"
-                      disabled={acc.busy}
-                      onClick={() => void acc.login('google')}
-                    >
-                      Войти через Google
-                    </button>
-                  </div>
-                </>
-              )}
-              {acc.user ? <AccountDevices /> : null}
-              {acc.note ? (
-                <p className={'st-note ' + (acc.note.ok ? 'st-note-ok' : 'st-note-err')} data-account="note">
-                  {acc.note.text}
-                </p>
-              ) : null}
-            </section>
-
-            <section className="st-card st-profile">
-              <span className="st-ava">{(cloud.user?.email ? cloud.user.email[0] : 'T').toUpperCase()}</span>
-              <div className="st-profile-text">
-                <span className="st-profile-name">{cloud.user ? cloud.user.email : 'Локальный режим'}</span>
-                <span className="st-profile-sub">
-                  {cloudOn
-                    ? 'Облако подключено — проекты видны на всех устройствах'
-                    : 'Проекты и ключи хранятся только в этом браузере'}
-                </span>
-              </div>
-              <span className={'st-badge' + (cloudOn ? ' is-on' : '')}>{cloudOn ? 'онлайн' : 'локально'}</span>
-            </section>
-
-            <section className="st-card" data-pc="card" data-pc-view={isDesktopShell() ? 'host' : 'client'}>
-              <div className="st-row-between">
-                <span className="st-label">Устройства аккаунта</span>
-                <span
-                  className={
-                    'st-badge' + ((isDesktopShell() ? remoteOn : cloudOn) ? ' is-on' : '')
-                  }
-                >
-                  {isDesktopShell()
-                    ? remoteAvailable
-                      ? remoteOn
-                        ? 'доступ включён'
-                        : 'выключен'
-                      : '…'
-                    : cloudOn
-                      ? 'сервер подключён'
-                      : 'не подключён'}
-                </span>
-              </div>
-              {isDesktopShell() ? (
-                <>
-                  <p className="st-note">
-                    Это компьютер: он виден в списке «Устройства аккаунта» на всех ваших устройствах. Включи доступ с
-                    других устройств — и с телефона или из браузера можно подключиться к нему в один клик и открыть
-                    проекты и локальные модели этого ПК, без QR и одноразовых кодов.
-                  </p>
-                  {remoteAvailable ? (
-                    <div className="st-row">
-                      <button
-                        className="st-btn"
-                        type="button"
-                        data-pc="toggle"
-                        data-remote="toggle"
-                        disabled={remoteBusy}
-                        onClick={() => void toggleRemoteAccess()}
-                      >
-                        <Icon name={remoteOn ? 'close' : 'check'} size={16} />
-                        {remoteOn ? 'Выключить доступ' : 'Включить доступ'}
-                      </button>
-                    </div>
-                  ) : (
-                    <p className="st-note">
-                      Личный сервер пока не ответил — доступ настраивается в «Приложение → Доступ с телефона».
-                    </p>
-                  )}
-                </>
-              ) : (
-                <>
-                  <p className="st-note">
-                    Открой проекты и локальные модели с компьютера на этом устройстве. Войди в тот же аккаунт Project
-                    Tor, что и на компьютере, — он появится в списке «Устройства аккаунта» на всех устройствах. Чтобы
-                    компьютер принимал подключения, включи на нём «Доступ с других устройств» в Настройках.
-                  </p>
-                </>
-              )}
-            </section>
-
-            {!cloud.serverEnabled && !serverOpen ? (
-              <section className="st-card">
+                  <p className="st-note">Удаление необратимо: профиль, фото, привязки и устройства будут удалены.</p>
+                </section>
+              </>
+            ) : (
+              <section className="st-card acc-signin">
+                <div className="acc-signin-mark" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true">
+                    <circle cx="12" cy="12" r="8.6" fill="none" stroke="currentColor" strokeWidth="1.7" />
+                    <path d="M12 5.9 L18.1 12 L12 18.1 L5.9 12 Z" fill="#FF4D2E" />
+                    <circle cx="12" cy="12" r="2.1" fill="#12161C" />
+                    <circle cx="12" cy="12" r="0.95" fill="#FFFFFF" />
+                  </svg>
+                </div>
+                <div className="acc-signin-title">Войдите в аккаунт Project Tor</div>
                 <p className="st-note">
-                  Аккаунт нужен, чтобы синхронизировать проекты между устройствами. Пока сервер не подключён,
-                  всё работает локально и ничего настраивать не нужно.
+                  Один аккаунт для приложения и сайта: проекты, устройства и профиль синхронизируются между вашими
+                  устройствами. Вход через браузер — пароль остаётся у провайдера.
                 </p>
-                <button className="st-btn" onClick={() => setServerOpen(true)}>
-                  <Icon name="monitor" size={16} />
-                  Подключить сервер
-                </button>
-              </section>
-            ) : null}
-
-            {cloud.serverEnabled && cloud.user ? (
-              <section className="st-card">
-                <div className="st-row">
-                  <button className="st-btn ghost block" onClick={() => void cloud.refresh()}>
-                    <Icon name="undo" size={16} />
-                    Обновить проекты
-                  </button>
-                  <button className="st-btn ghost block" onClick={() => cloud.logout()}>
-                    <Icon name="logout" size={16} />
-                    Выйти
-                  </button>
-                </div>
-                <p className="st-note">Вход включает синхронизацию проектов, подходов агента и заготовок.</p>
-              </section>
-            ) : null}
-
-            {cloud.serverEnabled && !cloud.user ? (
-              <section className="st-card">
-                <div className="st-row">
-                  <input
-                    className="st-input"
-                    type="email"
-                    placeholder="Почта"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                  />
-                  <input
-                    className="st-input"
-                    type="password"
-                    placeholder="Пароль"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                  />
-                </div>
-                <div className="st-row">
+                <div className="acc-signin-btns">
                   <button
-                    className="st-btn block"
-                    disabled={cloud.busy || !email || !password}
-                    onClick={() => {
-                      void cloud.login(email, password);
-                      setEmail('');
-                      setPassword('');
-                      setNote('Вход выполнен');
-                    }}
+                    className="st-btn acc-signin-btn"
+                    data-account="login-google"
+                    disabled={acc.busy}
+                    onClick={() => void acc.login('google')}
                   >
-                    Войти
+                    <span className="acc-g">G</span>
+                    Продолжить с Google
                   </button>
                   <button
-                    className="st-btn ghost block"
-                    disabled={cloud.busy || !email || !password}
-                    onClick={() => {
-                      void cloud.register(email, password);
-                      setEmail('');
-                      setPassword('');
-                      setNote('Аккаунт создан');
-                    }}
+                    className="st-btn ghost acc-signin-btn"
+                    data-account="login-github"
+                    disabled={acc.busy}
+                    onClick={() => void acc.login('github')}
                   >
-                    Регистрация
+                    <Icon name="github" size={16} />
+                    Продолжить с GitHub
                   </button>
                 </div>
-                <button className="st-btn ghost" disabled={cloud.busy} onClick={() => void cloud.enterGuest()}>
-                  <Icon name="monitor" size={16} />
-                  Войти как гость
-                </button>
               </section>
+            )}
+            {acc.note ? (
+              <p className={'acc-note ' + (acc.note.ok ? 'is-ok' : 'is-err')} data-account="note">
+                {acc.note.text}
+              </p>
             ) : null}
-
-            {!cloud.serverEnabled ? (
-              <section className="st-card">
-                <button className="st-btn ghost" onClick={() => setServerOpen((v) => !v)}>
-                  <Icon name="chevronDown" size={16} />
-                  {serverOpen ? 'Скрыть адрес сервера' : 'Дополнительно: свой сервер'}
-                </button>
-                {serverOpen ? (
-                  <>
-                    <div className="st-row">
-                      <input
-                        className="st-input"
-                        type="text"
-                        placeholder="Адрес сервера, например https://panel.example.com"
-                        value={serverUrl}
-                        onChange={(e) => setServerUrl(e.target.value)}
-                      />
-                      <button
-                        className="st-btn"
-                        disabled={!serverUrl.trim()}
-                        onClick={() => {
-                          cloud.setServer(serverUrl.trim());
-                          setNote('Сервер подключён');
-                        }}
-                      >
-                        <Icon name="check" size={16} />
-                        Сохранить
-                      </button>
-                    </div>
-                    <p className="st-note">Нужно только если ты поднял собственный сервер Project Tor.</p>
-                  </>
-                ) : null}
-              </section>
-            ) : null}
-
-            {cloud.serverEnabled ? (
-              <section className="st-card">
-                <button className="st-btn ghost" onClick={() => cloud.setServer('')}>
-                  <Icon name="logout" size={16} />
-                  Отключить сервер и работать локально
-                </button>
-              </section>
-            ) : null}
-
-            {note ? <div className="st-note st-note-ok">{note}</div> : null}
-            {cloud.error ? <div className="st-note st-note-err">{cloud.error}</div> : null}
-          </>
+            {note ? <div className="acc-note is-ok">{note}</div> : null}
+            {cloud.error ? <div className="acc-note is-err">{cloud.error}</div> : null}
+          </div>
         ) : null}
 
         {page === 'ai' ? (
