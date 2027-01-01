@@ -756,6 +756,121 @@ export async function resolveChatTarget(file: string): Promise<{ url: string; mo
   throw new Error('Локальная модель не запущена — запусти её в разделе «Локальные модели»');
 }
 
+/* ---------------- Hugging Face: поиск и установка GGUF ---------------- */
+
+const HF_API = 'https://huggingface.co/api';
+const HF_UA = { 'user-agent': 'Project-Tor/0.1 (+https://projecttor.sparkfly.org)' };
+
+export interface HfModelHit {
+  id: string;
+  downloads: number;
+  likes: number;
+  pipelineTag?: string;
+  gated: boolean;
+  params: string;
+  updatedAt?: string;
+}
+
+function hfParamsFromId(id: string): string {
+  const m = id.match(/(?:^|[/_-])(\d+(?:\.\d+)?[bm])(?:$|[/_.-])/i);
+  return m ? m[1].toUpperCase() : '';
+}
+
+/** Поиск GGUF-моделей на Hugging Face (сортировка по скачиваниям). */
+export async function searchHfModels(query: string, limit = 24): Promise<HfModelHit[]> {
+  const q = String(query || '').trim().slice(0, 80);
+  const url =
+    HF_API +
+    '/models?search=' +
+    encodeURIComponent(q) +
+    '&filter=gguf&sort=downloads&direction=-1&limit=' +
+    Math.max(1, Math.min(50, limit));
+  const res = await fetch(url, { headers: HF_UA, signal: AbortSignal.timeout(15000) });
+  if (!res.ok) throw new Error('Hugging Face API ' + res.status);
+  const list = (await res.json()) as any[];
+  return (Array.isArray(list) ? list : [])
+    .filter((m) => m && typeof m.id === 'string')
+    .map((m) => ({
+      id: String(m.id),
+      downloads: Number(m.downloads) || 0,
+      likes: Number(m.likes) || 0,
+      ...(m.pipeline_tag ? { pipelineTag: String(m.pipeline_tag) } : {}),
+      gated: m.gated === true || m.gated === 'auto' || m.gated === 'manual' || !!m.private,
+      params: hfParamsFromId(String(m.id)),
+      ...(m.lastModified ? { updatedAt: String(m.lastModified) } : {})
+    }));
+}
+
+export interface HfFile {
+  file: string;
+  name: string;
+  sizeBytes: number;
+  quant: string;
+}
+
+function quantFromName(name: string): string {
+  const m = name.match(/(IQ\d[_A-Z0-9]*|Q\d(?:_K(?:_[SML])?|_\d)?|BF16|F16|F32|FP16|FP8)/i);
+  return m ? m[1].toUpperCase() : '';
+}
+
+/** Список GGUF-файлов репозитория Hugging Face с размерами и квантизацией. */
+export async function hfModelFiles(
+  repo: string
+): Promise<{ repo: string; downloads: number; likes: number; gated: boolean; files: HfFile[] }> {
+  const clean = String(repo || '').trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(clean)) throw new Error('некорректный репозиторий Hugging Face');
+  const res = await fetch(HF_API + '/models/' + clean + '?blobs=true', {
+    headers: HF_UA,
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!res.ok) throw new Error('Hugging Face API ' + res.status);
+  const m = (await res.json()) as any;
+  const files = ((m?.siblings || []) as any[])
+    .filter((s) => typeof s?.rfilename === 'string' && /\.gguf$/i.test(s.rfilename))
+    .map((s) => {
+      const file = String(s.rfilename);
+      const sizeBytes = Number(s.size ?? s.lfs?.size ?? 0) || 0;
+      return { file, name: file.split('/').pop() || file, sizeBytes, quant: quantFromName(file) };
+    })
+    .sort((a, b) => (a.sizeBytes || Number.MAX_SAFE_INTEGER) - (b.sizeBytes || Number.MAX_SAFE_INTEGER));
+  const gated = m?.gated === true || m?.gated === 'auto' || m?.gated === 'manual' || !!m?.private;
+  return { repo: clean, downloads: Number(m?.downloads) || 0, likes: Number(m?.likes) || 0, gated, files };
+}
+
+/** Установка конкретного GGUF-файла с Hugging Face в фоне. */
+export function installHfModelJob(repo: string, file: string): Job {
+  const cleanRepo = String(repo || '').trim();
+  if (!/^[\w.-]+\/[\w.-]+$/.test(cleanRepo)) throw new Error('некорректный репозиторий Hugging Face');
+  const cleanFile = String(file || '').trim().replace(/^\/+/, '');
+  if (!cleanFile || !/\.gguf$/i.test(cleanFile) || cleanFile.includes('..')) {
+    throw new Error('нужен файл .gguf из репозитория');
+  }
+  const baseName = cleanFile.split('/').pop() || cleanFile;
+  const label = 'HF: ' + baseName;
+  return startJob('model', label, async (onProgress) => {
+    ensureDir(modelsDir());
+    const target = join(modelsDir(), baseName);
+    if (existsSync(target)) return { file: baseName };
+    const url =
+      'https://huggingface.co/' +
+      cleanRepo +
+      '/resolve/main/' +
+      cleanFile.split('/').map(encodeURIComponent).join('/') +
+      '?download=true';
+    try {
+      await download(url, target, onProgress);
+    } catch (e) {
+      const msg = String((e as Error)?.message || e);
+      if (/HTTP (401|403)/.test(msg)) {
+        throw new Error('Модель закрыта на Hugging Face (нужен вход или согласие автора) — выберите открытую модель');
+      }
+      if (/HTTP 404/.test(msg)) throw new Error('Файл не найден в репозитории — обновите список файлов');
+      throw e;
+    }
+    return { file: baseName };
+  });
+}
+
 /** Ставит модель из каталога в фоне. */
 export function installModelJob(modelId: string): Job {
   const spec = findModel(modelId);

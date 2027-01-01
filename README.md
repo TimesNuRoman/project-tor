@@ -23,8 +23,10 @@ result stays vector, editable, and undoable.
   and saved projects (`show` / `live`), question cards (`ask`), batched calls (`batch`),
   browser and web search, screen/computer control, terminal, installed-app search.
 - **Models** — bring your own keys for cloud providers (OpenAI, Anthropic, Google, DeepSeek,
-  Cloudflare, MiniMax) and run local models via Ollama, LM Studio, or llama.cpp. Streaming is
-  cached with Cloudflare session affinity.
+  Cloudflare, MiniMax) and run local models via Ollama, LM Studio, or llama.cpp. The local
+  model screen includes a curated GGUF catalog plus a Hugging Face browser (search, GGUF file
+  list with sizes and quantization, one-click install). Streaming is cached with Cloudflare
+  session affinity.
 - **Account and devices** — sign in with GitHub or Google; profile name and photo can be edited
   and are stored with the account. Every signed-in device (computer, phone, browser) appears in
   one synchronized device list; a computer with remote access enabled can be connected in one

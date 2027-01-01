@@ -38,6 +38,9 @@ import {
   getJob,
   installModelJob,
   installRuntimeJob,
+  searchHfModels,
+  hfModelFiles,
+  installHfModelJob,
   removeModel,
   resolveChatTarget,
   serveModel,
@@ -1816,6 +1819,33 @@ app.get('/api/local/jobs/:id', { preHandler: requireLocal }, async (req: any, re
 app.post('/api/local/model/:id/install', { preHandler: requireLocal }, async (req: any, reply: any) => {
   try {
     return installModelJob(String(req.params?.id ?? ''));
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error).message });
+  }
+});
+
+
+app.get('/api/local/hf/search', { preHandler: requireLocal }, async (req: any, reply: any) => {
+  try {
+    const q = String(req.query?.q ?? '');
+    const limit = Math.max(1, Math.min(50, Number(req.query?.limit) || 24));
+    return { models: await searchHfModels(q, limit) };
+  } catch (err) {
+    return reply.code(502).send({ error: 'Hugging Face не ответил: ' + (err as Error).message });
+  }
+});
+
+app.get('/api/local/hf/files', { preHandler: requireLocal }, async (req: any, reply: any) => {
+  try {
+    return await hfModelFiles(String(req.query?.repo ?? ''));
+  } catch (err) {
+    return reply.code(400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/local/hf/install', { preHandler: requireLocal }, async (req: any, reply: any) => {
+  try {
+    return installHfModelJob(String(req.body?.repo ?? ''), String(req.body?.file ?? ''));
   } catch (err) {
     return reply.code(400).send({ error: (err as Error).message });
   }

@@ -7,6 +7,8 @@ import {
   localApi,
   setLocalCtxPref,
   setRuntimePref,
+  type HfFile,
+  type HfModelHit,
   type LocalCtxPref,
   type LocalJob,
   type RuntimePref
@@ -59,6 +61,17 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
   const [kind, setKind] = useState<LocalModelKind | 'all'>('all');
   const [toolsOnly, setToolsOnly] = useState(false);
   const [fitOnly, setFitOnly] = useState(false);
+  // Hugging Face: поиск и GGUF-файлы
+  const [hfQuery, setHfQuery] = useState('');
+  const [hfResults, setHfResults] = useState<HfModelHit[]>([]);
+  const [hfLoading, setHfLoading] = useState(false);
+  const [hfError, setHfError] = useState('');
+  const [hfLoaded, setHfLoaded] = useState(false);
+  const [hfOpenRepo, setHfOpenRepo] = useState('');
+  const [hfFiles, setHfFiles] = useState<
+    Record<string, { loading: boolean; error: string; files: HfFile[]; gated: boolean }>
+  >({});
+  const hfInit = useRef(false);
 
   const refresh = async () => {
     try {
@@ -109,6 +122,63 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
       if (timer.current) window.clearInterval(timer.current);
     };
   }, [jobs]);
+
+  const searchHf = async (q: string) => {
+    setHfLoading(true);
+    setHfError('');
+    try {
+      const d = await localApi.searchHf(q, 40);
+      setHfResults(d.models || []);
+      setHfLoaded(true);
+    } catch (err) {
+      setHfError((err as Error)?.message ?? 'Hugging Face не ответил');
+    } finally {
+      setHfLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (status && !hfInit.current) {
+      hfInit.current = true;
+      void searchHf('');
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [status]);
+
+  const toggleHfRepo = async (repo: string) => {
+    if (hfOpenRepo === repo) {
+      setHfOpenRepo('');
+      return;
+    }
+    setHfOpenRepo(repo);
+    if (hfFiles[repo] && !hfFiles[repo].error) return;
+    setHfFiles((prev) => ({ ...prev, [repo]: { loading: true, error: '', files: [], gated: false } }));
+    try {
+      const d = await localApi.hfFiles(repo);
+      setHfFiles((prev) => ({
+        ...prev,
+        [repo]: { loading: false, error: '', files: d.files || [], gated: !!d.gated }
+      }));
+    } catch (err) {
+      setHfFiles((prev) => ({
+        ...prev,
+        [repo]: { loading: false, error: (err as Error)?.message ?? 'Не удалось получить файлы', files: [], gated: false }
+      }));
+    }
+  };
+
+  const installHf = async (repo: string, file: string) => {
+    const name = file.split('/').pop() || file;
+    setBusy('hf:' + name);
+    setError('');
+    try {
+      const job = await localApi.installHf(repo, file);
+      setJobs((prev) => ({ ...prev, [job.id]: job }));
+    } catch (err) {
+      setError((err as Error).message);
+      setBusy('');
+    }
+  };
 
   const installed = (file: string) => status?.models.some((m) => m.file === file) ?? false;
   const installedModel = (file: string) => status?.models.find((m) => m.file === file);
@@ -627,6 +697,160 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
                 ) : null}
               </div>
             )}
+          </section>
+
+          <section className="lm-block" data-lm="hf">
+            <div className="lm-block-head">
+              <div className="lm-head-left">
+                <h3>Hugging Face</h3>
+                <span className="lm-catalog-count" data-lm="hf-count">
+                  {hfLoading ? 'ищем…' : hfResults.length ? 'моделей: ' + hfResults.length : 'огромный выбор GGUF'}
+                </span>
+              </div>
+            </div>
+            <div className="lm-catalog-tools">
+              <div className="lm-search">
+                <Icon name="search" size={15} />
+                <input
+                  className="lm-search-input"
+                  data-lm="hf-search"
+                  type="search"
+                  value={hfQuery}
+                  onChange={(ev) => setHfQuery(ev.target.value)}
+                  onKeyDown={(ev) => {
+                    if (ev.key === 'Enter') void searchHf(hfQuery);
+                  }}
+                  placeholder="Поиск по Hugging Face: llama, gemma, qwen, mistral, код, русский…"
+                  aria-label="Поиск моделей на Hugging Face"
+                />
+                {hfQuery ? (
+                  <button
+                    className="lm-search-clear"
+                    data-lm="hf-clear"
+                    onClick={() => setHfQuery('')}
+                    aria-label="Очистить поиск"
+                  >
+                    <Icon name="close" size={13} />
+                  </button>
+                ) : null}
+              </div>
+              <div className="lm-filters">
+                <button
+                  className="lm-btn is-primary"
+                  data-lm="hf-find"
+                  disabled={hfLoading}
+                  onClick={() => void searchHf(hfQuery)}
+                >
+                  {hfLoading ? 'Ищем…' : 'Найти на Hugging Face'}
+                </button>
+                <button
+                  className="lm-btn is-quiet"
+                  data-lm="hf-top"
+                  disabled={hfLoading}
+                  onClick={() => {
+                    setHfQuery('');
+                    void searchHf('');
+                  }}
+                >
+                  Популярные
+                </button>
+              </div>
+            </div>
+            {hfError ? (
+              <div className="lm-error" data-lm="hf-error">
+                {hfError}
+              </div>
+            ) : null}
+            {hfLoading && !hfResults.length ? <div className="lm-loading">Ищем модели на Hugging Face…</div> : null}
+            {hfResults.length ? (
+              <div className="lm-list" data-lm="hf-list">
+                {hfResults.map((m) => {
+                  const opened = hfOpenRepo === m.id;
+                  const filesState = hfFiles[m.id];
+                  return (
+                    <div
+                      key={m.id}
+                      className={'lm-item lm-hf-item' + (opened ? ' is-open' : '')}
+                      data-hf-repo={m.id}
+                    >
+                      <div className="lm-item-main">
+                        <div className="lm-item-name">
+                          {m.id}
+                          {m.params ? <span className="lm-tag">{m.params}</span> : null}
+                          {m.gated ? <span className="lm-tag is-warn">нужен вход HF</span> : null}
+                        </div>
+                        <div className="lm-item-meta">
+                          скачиваний: {m.downloads.toLocaleString('ru-RU')} · лайков: {m.likes}
+                          {m.pipelineTag ? ' · ' + m.pipelineTag : ''}
+                        </div>
+                      </div>
+                      <div className="lm-item-actions">
+                        <button
+                          className="lm-btn"
+                          data-lm="hf-open"
+                          onClick={() => void toggleHfRepo(m.id)}
+                        >
+                          {opened ? 'Скрыть файлы' : 'Файлы GGUF'}
+                        </button>
+                      </div>
+                      {opened ? (
+                        <div className="lm-hf-files" data-lm="hf-files">
+                          {filesState?.loading ? (
+                            <div className="lm-loading">Смотрим файлы репозитория…</div>
+                          ) : null}
+                          {filesState?.error ? <div className="lm-error">{filesState.error}</div> : null}
+                          {filesState && !filesState.loading && !filesState.error && !filesState.files.length ? (
+                            <div className="lm-item-note">В репозитории нет GGUF-файлов.</div>
+                          ) : null}
+                          {filesState?.files.map((f) => {
+                            const has = installed(f.name);
+                            const running = jobOf('HF: ' + f.name);
+                            return (
+                              <div key={f.file} className="lm-hf-file" data-hf-file={f.file}>
+                                <div className="lm-hf-file-main">
+                                  <div className="lm-hf-file-name">
+                                    {f.name}
+                                    {f.quant ? <span className="lm-tag">{f.quant}</span> : null}
+                                  </div>
+                                  <div className="lm-item-meta">
+                                    {f.sizeBytes ? formatBytes(f.sizeBytes) : 'размер неизвестен'}
+                                  </div>
+                                  {progress(running)}
+                                </div>
+                                <div className="lm-item-actions">
+                                  {has ? (
+                                    <span className="lm-chip is-ok">установлена</span>
+                                  ) : (
+                                    <button
+                                      className="lm-btn is-primary"
+                                      data-lm="hf-install"
+                                      disabled={!!busy || m.gated}
+                                      title={
+                                        m.gated
+                                          ? 'Модель закрыта на Hugging Face — нужен вход и согласие автора'
+                                          : 'Скачать и установить'
+                                      }
+                                      onClick={() => void installHf(m.id, f.file)}
+                                    >
+                                      {running ? 'Качаем…' : 'Установить'}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : null}
+            {!hfLoading && !hfResults.length && !hfError ? (
+              <div className="lm-item-note">
+                Нажми «Популярные» или введи запрос — покажем GGUF-модели с Hugging Face.
+              </div>
+            ) : null}
           </section>
 
           {status.models.length ? (

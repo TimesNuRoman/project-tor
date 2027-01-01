@@ -20,7 +20,9 @@ Health check: `curl http://127.0.0.1:8787/api/health` → `{"ok":true,"ai":true}
 - **Auth and projects** — email/password accounts, project documents with revision conflict
   detection (`409` + server document), cloud files (`cloud_files`, BLOB, per-user isolation).
 - **AI models** — proxy for MiniMax, free Pollinations fallback, provider key storage, and local
-  models through Ollama, LM Studio, or llama.cpp (`localModel.ts`, catalog and GGUF downloads).
+  models through Ollama, LM Studio, or llama.cpp (`localModel.ts`, curated catalog, GGUF install).
+  Hugging Face browsing is proxied by `/api/local/hf/search`, `/api/local/hf/files`, and
+  `/api/local/hf/install`, so any public GGUF repository can be searched and installed.
 - **Agent tooling** — workspace tools (`dev`), GitHub, browser/web search, computer control,
   sandbox, planner and scheduler, action replays (`replays.ts`), and the MCP bridge WebSocket.
 - **Integrations** — Telegram (real GramJS client `telegramGram.ts`, calls via the shared

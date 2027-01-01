@@ -125,6 +125,25 @@ export async function localRequest<T>(path: string, init: RequestInit = {}): Pro
   return data as T;
 }
 
+/** Модель в результатах поиска Hugging Face. */
+export interface HfModelHit {
+  id: string;
+  downloads: number;
+  likes: number;
+  pipelineTag?: string;
+  gated: boolean;
+  params: string;
+  updatedAt?: string;
+}
+
+/** GGUF-файл репозитория Hugging Face. */
+export interface HfFile {
+  file: string;
+  name: string;
+  sizeBytes: number;
+  quant: string;
+}
+
 /** Клиент локальной ИИ. */
 export const localApi = {
   /** Состояние: движки, модели, что запущено. */
@@ -153,6 +172,22 @@ export const localApi = {
 
   /** Останавливает модель. */
   stop: () => localRequest<{ ok: boolean }>('/api/local/stop', { method: 'POST' }),
+
+  /** Поиск GGUF-моделей на Hugging Face (по популярности). */
+  searchHf: (query: string, limit?: number) =>
+    localRequest<{ models: HfModelHit[] }>(
+      '/api/local/hf/search?q=' + encodeURIComponent(query) + (limit ? '&limit=' + limit : '')
+    ),
+
+  /** GGUF-файлы репозитория Hugging Face с размерами. */
+  hfFiles: (repo: string) =>
+    localRequest<{ repo: string; downloads: number; likes: number; gated: boolean; files: HfFile[] }>(
+      '/api/local/hf/files?repo=' + encodeURIComponent(repo)
+    ),
+
+  /** Установка GGUF-файла с Hugging Face в фоне. */
+  installHf: (repo: string, file: string) =>
+    localRequest<LocalJob>('/api/local/hf/install', { method: 'POST', body: JSON.stringify({ repo, file }) }),
 
   /** Удаляет модель. */
   remove: (file: string) =>
