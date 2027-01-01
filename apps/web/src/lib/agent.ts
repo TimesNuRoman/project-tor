@@ -1866,39 +1866,7 @@ async function runOne(
 
   // Цикл упёрся в лимит шагов без итоговой реплики — покажем последний ответ модели.
   if (!text && lastRaw) text = stripToolBlocks(lastRaw);
-  // Ветка или исполнитель упёрлись в лимит шагов: просим модель подвести итог по шагам,
-  // а если не вышло — отдаём структурную выжимку шагов (факты, пути, ссылки уже в ней).
-  if (!text && opts.finalSummary && steps.length) {
-    const digest = stepsDigest(steps, 5000);
-    try {
-      const sumConvo = [
-        {
-          role: 'system',
-          content:
-            'Ты — исполнитель задачи. Ниже ход работы и результаты шагов. Напиши краткий связный итог для вызывающего агента: ' +
-            'что сделано, ключевые факты, пути файлов и ссылки, что осталось или не вышло. Только текст, без вызова инструментов.'
-        },
-        {
-          role: 'user',
-          content: 'Задача: ' + String(taskQuery ?? '').slice(0, 1500) + '\n\nХод работы:\n' + digest
-        }
-      ];
-      const sumRaw = await callModel(
-        sumConvo,
-        opts.model,
-        () => {},
-        () => {},
-        opts.reasoning,
-        opts.signal,
-        persona.name
-      );
-      const sumText = stripToolBlocks(sumRaw).trim();
-      if (sumText) text = sumText;
-    } catch {
-      /* ниже — выжимка шагов */
-    }
-    if (!text) text = 'Итог не получен, выжимка шагов:\n' + digest;
-  }
+  text = await finalStepSummary(persona, opts, taskQuery, steps, text);
   return { name: persona.name, text, steps, doc };
 }
 
@@ -3046,6 +3014,7 @@ async function runOneNative(
     messages.push({ role: 'user', content: results });
   }
 
+  text = await finalStepSummary(persona, opts, taskQuery, steps, text);
   // Слепок переписки для следующей реплики: инструменты и результаты шагов остаются
   // в истории как были отправлены — тогда префикс запроса совпадает и кэш попадает.
   const trace =
@@ -3432,6 +3401,7 @@ async function runOneNativeOpenAI(
   }
   // Цикл упёрся в лимит шагов без итоговой реплики — покажем последний ответ модели.
   if (!text && lastAnswer) text = stripToolBlocks(lastAnswer);
+  text = await finalStepSummary(persona, opts, taskQuery, steps, text);
   return { name: persona.name, text, steps, doc };
 }
 type AgentRun = {
@@ -3442,6 +3412,39 @@ type AgentRun = {
   fallback?: string | null;
   trace?: { role: string; content: string | AnthropicBlock[] }[];
 };
+
+/** Финальный итог ветки/исполнителя: просим модель свести шаги, иначе — структурная выжимка шагов. */
+async function finalStepSummary(
+  persona: Persona,
+  opts: AgentRunOptions,
+  taskQuery: string,
+  steps: AgentStep[],
+  current: string
+): Promise<string> {
+  if (current) return current;
+  if (!opts.finalSummary || !steps.length) return current || '';
+  const digest = stepsDigest(steps, 5000);
+  try {
+    const sumConvo = [
+      {
+        role: 'system',
+        content:
+          'Ты — исполнитель задачи. Ниже ход работы и результаты шагов. Напиши краткий связный итог для вызывающего агента: ' +
+          'что сделано, ключевые факты, пути файлов и ссылки, что осталось или не вышло. Только текст, без вызова инструментов.'
+      },
+      {
+        role: 'user',
+        content: 'Задача: ' + String(taskQuery ?? '').slice(0, 1500) + '\n\nХод работы:\n' + digest
+      }
+    ];
+    const sumRaw = await callModel(sumConvo, opts.model, () => {}, () => {}, opts.reasoning, opts.signal, persona.name);
+    const sumText = stripToolBlocks(sumRaw).trim();
+    if (sumText) return sumText;
+  } catch {
+    /* ниже — структурная выжимка шагов */
+  }
+  return 'Итог не получен, выжимка шагов:\n' + digest;
+}
 
 /** Короткая выжимка шагов агента: что делал и что получил — запасной итог ветки и исполнителя. */
 function stepsDigest(steps: AgentStep[], limit = 4000): string {
