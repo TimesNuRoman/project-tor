@@ -1017,7 +1017,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'show',
     description:
-      'Показать пользователю: screenshot — снимок, image — узел (id), file — файл, export — выгрузка, page — html-отчёт или страница; window:true — в отдельном окне. ' +
+      'Показать пользователю: screenshot — снимок листа, image — узел (id), file — файл, export — выгрузка, page — html-отчёт или страница; window:true — в отдельном окне. ' +
       'page/file/export сохраняются в проект (pages/…html, files/…, exports/…) и возвращают путь на диске и id живой страницы — переоткрыть и поправить можно без поиска по диску. list — последние сохранённые страницы и файлы с путями.',
     args: [
       { name: 'action', type: 'string', desc: 'screenshot|image|file|export|page|list', required: true },
