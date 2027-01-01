@@ -50,6 +50,9 @@ export interface YandexStatus {
   connectedAt?: number;
 }
 
+// Базовый набор прав. Без `webmaster:hostinfo`: если право не включено у приложения
+// на oauth.yandex.ru, Яндекс отвечает invalid_scope и не пускает вообще.
+// Кому hostinfo нужно — включите право в кабинете и задайте YANDEX_SCOPES через пробел.
 const YANDEX_SCOPES = [
   'login:email',
   'login:info',
@@ -58,7 +61,6 @@ const YANDEX_SCOPES = [
   'cloud_api:disk.read',
   'cloud_api:disk.write',
   'webmaster:verify',
-  'webmaster:hostinfo',
   'metrika:read'
 ];
 
@@ -107,6 +109,10 @@ function oauthTokenUrl(): string {
 }
 function oauthRedirect(): string {
   return process.env.PANEL_YANDEX_OAUTH_REDIRECT || 'http://localhost:8979/oauth/yandex/callback';
+}
+function yandexScopes(): string[] {
+  const env = String(process.env.YANDEX_SCOPES ?? '').trim();
+  return env ? env.split(/\s+/).filter(Boolean) : YANDEX_SCOPES;
 }
 function userinfoUrl(): string {
   return process.env.YANDEX_USERINFO_URL || 'https://login.yandex.ru/info?format=json';
@@ -311,7 +317,7 @@ async function oauthStart(body: Record<string, unknown>): Promise<{ ok: boolean;
   u.searchParams.set('response_type', 'code');
   u.searchParams.set('client_id', clientId);
   u.searchParams.set('redirect_uri', redirectUri);
-  u.searchParams.set('scope', YANDEX_SCOPES.join(' '));
+  u.searchParams.set('scope', yandexScopes().join(' '));
   u.searchParams.set('state', state);
   u.searchParams.set('force_confirm', 'yes');
   return { ok: true, url: u.toString(), redirectUri };
