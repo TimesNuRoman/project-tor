@@ -1451,6 +1451,9 @@ app.post('/api/cf/chat', { preHandler: requireAuth }, async (req: any, reply: an
   if (!token) return reply.code(400).send({ error: 'Сначала сохрани API-токен Cloudflare в настройках' });
   if (!accountId) return reply.code(400).send({ error: 'Не указан Account ID Cloudflare' });
   let up: Response;
+  // Привязка к инстансу модели для кэша префикса Workers AI (x-session-affinity).
+  const aff = String(req.headers?.['x-session-affinity'] ?? '').trim();
+  const affinity = /^[A-Za-z0-9_.:-]{1,120}$/.test(aff) ? aff : '';
   try {
     up = await fetch(
       CF_API_BASE + '/accounts/' + encodeURIComponent(accountId) + '/ai/v1/chat/completions',
@@ -1459,7 +1462,8 @@ app.post('/api/cf/chat', { preHandler: requireAuth }, async (req: any, reply: an
         headers: {
           authorization: 'Bearer ' + token,
           'content-type': 'application/json',
-          accept: 'text/event-stream, application/json'
+          accept: 'text/event-stream, application/json',
+          ...(affinity ? { 'x-session-affinity': affinity } : {})
         },
         body: JSON.stringify(req.body ?? {})
       }

@@ -799,6 +799,7 @@ export default function AgentPanel({
         reasoning,
         signal: controller.signal,
         shouldStop: () => !!stopRef.current[chatId],
+        sessionId: 'chat-' + chatId,
         // Фоновый мини-агент (quick_search / quick_console) закончил уже после хода —
         // показываем его ответ отдельным сообщением в чате.
         onQuickResult: (job) => {

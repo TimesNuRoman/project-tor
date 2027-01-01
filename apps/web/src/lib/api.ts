@@ -78,6 +78,30 @@ export function setToken(token: string): void {
   else localStorage.removeItem(KEY_TOKEN);
 }
 
+/**
+ * Cloudflare Workers AI кэширует префикс промпта автоматически, но только если запросы
+ * одной сессии попадают на один инстанс модели. Для этого Workers AI понимает
+ * заголовок x-session-affinity со стабильным id сессии (чат/агент); без него кэш
+ * почти не срабатывает, а usage.prompt_tokens_details.cached_tokens приходит нулевым.
+ */
+const CF_SESSION_KEY = 'panel.cf.session.v1';
+function cfSessionAffinity(sessionId?: string): string {
+  const explicit = String(sessionId ?? '')
+    .trim()
+    .replace(/[^A-Za-z0-9_.:-]/g, '');
+  if (explicit) return explicit.slice(0, 120);
+  try {
+    let id = localStorage.getItem(CF_SESSION_KEY) || '';
+    if (!id || !/^[A-Za-z0-9_.:-]{8,120}$/.test(id)) {
+      id = 'pt-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+      localStorage.setItem(CF_SESSION_KEY, id);
+    }
+    return id;
+  } catch {
+    return 'pt-session';
+  }
+}
+
 export interface User {
   id: string;
   email: string;
@@ -476,7 +500,7 @@ export const api = {
     tools: { type?: string; name?: string; description?: string; parameters?: unknown; function?: { name: string; description: string; parameters: unknown } }[],
     onDelta?: (text: string) => void,
     onReasoning?: (text: string) => void,
-    opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
+    opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string; sessionId?: string }
   ): Promise<{ text: string; thinking: string; toolCalls: AnthropicToolCall[] }> {
     if (!isProviderId(provider)) throw new Error('Эта модель не работает через OpenAI-совместимый API');
     const paid: ProviderId = provider;
@@ -496,6 +520,7 @@ export const api = {
       headers['HTTP-Referer'] = typeof location !== 'undefined' ? location.origin : 'https://panel-editor.space.mcode.io';
       headers['X-Title'] = 'Project Tor';
     }
+    if (paid === 'cloudflare') headers['x-session-affinity'] = cfSessionAffinity(opts?.sessionId);
     const tokenParam = def.tokenParam ?? 'max_tokens';
     const bodyObj: Record<string, unknown> = { model, messages, tools, stream: true };
     bodyObj[tokenParam] = paid === 'cloudflare' ? 4096 : 32000;
@@ -671,7 +696,7 @@ export const api = {
     key: string,
     onDelta?: (text: string) => void,
     onReasoning?: (text: string) => void,
-    opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string }
+    opts?: { reasoning?: ReasoningLevel; signal?: AbortSignal; agent?: string; sessionId?: string }
   ): Promise<string> {
     if (!isProviderId(provider)) throw new Error('Эта модель не работает через OpenAI-совместимый API');
     const paid: ProviderId = provider;
@@ -690,6 +715,7 @@ export const api = {
       headers['HTTP-Referer'] = typeof location !== 'undefined' ? location.origin : 'https://panel-editor.space.mcode.io';
       headers['X-Title'] = 'Project Tor';
     }
+    if (paid === 'cloudflare') headers['x-session-affinity'] = cfSessionAffinity(opts?.sessionId);
     let res: Response;
     try {
       res = await fetch(proxy ? proxy.url : base + '/chat/completions', {

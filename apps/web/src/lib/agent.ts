@@ -359,6 +359,8 @@ export interface AgentRunOptions {
   branching?: BranchingMode;
   /** События веток для карточки в чате: старт (с остановкой) и финиш (итог, токены, лог). */
   onBranch?: (ev: BranchEvent) => void;
+  /** Id сессии для кэша провайдера (Cloudflare Workers AI: x-session-affinity; один чат — один id). */
+  sessionId?: string;
   /** Фоновые задачи быстрого поиска (создаётся на запуск, общий для шагов). */
   quickHub?: QuickHub;
   /** Результат фонового мини-агента пришёл уже после конца хода — показать отдельным сообщением. */
@@ -540,7 +542,7 @@ async function runChitChat(opts: AgentRunOptions): Promise<AgentRunResult> {
         providerKey,
         (d) => opts.onDelta?.(who, d),
         (r) => opts.onReasoning?.(who, r),
-        { signal: opts.signal, agent: who }
+        { signal: opts.signal, agent: who, sessionId: opts.sessionId }
       );
       return {
         agents: [{ name: who, text: stripToolBlocks(text), steps: [] }],
@@ -602,7 +604,8 @@ async function callModel(
   onReasoning?: (t: string) => void,
   reasoning?: ReasoningLevel,
   signal?: AbortSignal,
-  agent?: string
+  agent?: string,
+  sessionId?: string
 ): Promise<string> {
   if (isLocalModel(model)) {
     const reply = await api.directLocalToolsChat(messages, model, [], onDelta, onReasoning, { signal, agent });
@@ -652,7 +655,7 @@ async function callModel(
     key,
     (d) => onDelta?.(d),
     (r) => onReasoning?.(r),
-    { reasoning, signal, agent }
+    { reasoning, signal, agent, sessionId }
   );
 }
 
@@ -745,6 +748,8 @@ export interface MiniAgentHooks {
   onBranch?: (ev: BranchEvent) => void;
   /** Результат фонового мини-агента, пришедший после конца хода, — отдельным сообщением. */
   onQuickResult?: (text: string) => void;
+  /** Id сессии для кэша провайдера (Cloudflare: x-session-affinity). */
+  sessionId?: string;
 }
 
 export interface MiniAgentResult {
@@ -868,7 +873,8 @@ export async function miniAgentReply(
     onBranch: (ev) => hooks.onBranch?.(ev),
     onIssue: (text) => hooks.onIssue?.(text),
     takeUserMessages: hooks.takeUserMessages,
-    onQuickResult: hooks.onQuickResult ? (job) => hooks.onQuickResult?.(quickJobChatText(job)) : undefined
+    onQuickResult: hooks.onQuickResult ? (job) => hooks.onQuickResult?.(quickJobChatText(job)) : undefined,
+    sessionId: hooks.sessionId
   });
   const text = res.agents
     .map((a) => (a.text || '').trim())
@@ -2189,7 +2195,8 @@ async function runOne(
         },
         opts.reasoning,
         opts.signal,
-        persona.name
+        persona.name,
+        opts.sessionId
       );
     } catch (err) {
       if (opts.shouldStop?.() || opts.signal?.aborted) break;
@@ -2206,7 +2213,8 @@ async function runOne(
             (r) => opts.onReasoning?.(persona.name, r),
             opts.reasoning,
             opts.signal,
-            persona.name
+            persona.name,
+            opts.sessionId
           );
         } catch {
           throw err;
@@ -3261,7 +3269,8 @@ async function toolsChat(
   onReasoning?: (t: string) => void,
   reasoning?: ReasoningLevel,
   signal?: AbortSignal,
-  agent?: string
+  agent?: string,
+  sessionId?: string
 ): Promise<{ text: string; thinking: string; toolCalls: { id: string; name: string; input: Record<string, unknown> }[] }> {
   if (isLocalModel(model)) {
     return api.directLocalToolsChat(messages, model, tools, onDelta, onReasoning, { signal, agent });
@@ -3293,7 +3302,7 @@ async function toolsChat(
     tools,
     onDelta,
     onReasoning,
-    { reasoning, signal, agent }
+    { reasoning, signal, agent, sessionId }
   );
 }
 
@@ -3890,7 +3899,8 @@ async function runOneNativeOpenAI(
         (r) => opts.onReasoning?.(persona.name, r),
         opts.reasoning,
         opts.signal,
-        persona.name
+        persona.name,
+        opts.sessionId
       );
     } catch (err) {
       if (opts.shouldStop?.() || opts.signal?.aborted) break;
@@ -3924,7 +3934,8 @@ async function runOneNativeOpenAI(
           (r) => opts.onReasoning?.(persona.name, r),
           opts.reasoning,
           opts.signal,
-          persona.name
+          persona.name,
+          opts.sessionId
         );
       } else {
         throw err;
@@ -4079,7 +4090,7 @@ async function finalStepSummary(
         content: 'Задача: ' + String(taskQuery ?? '').slice(0, 1500) + '\n\nХод работы:\n' + digest
       }
     ];
-    const sumRaw = await callModel(sumConvo, opts.model, () => {}, () => {}, opts.reasoning, opts.signal, persona.name);
+    const sumRaw = await callModel(sumConvo, opts.model, () => {}, () => {}, opts.reasoning, opts.signal, persona.name, opts.sessionId);
     const sumText = stripToolBlocks(sumRaw).trim();
     if (sumText) return sumText;
   } catch {

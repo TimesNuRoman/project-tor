@@ -533,6 +533,7 @@ export default function MiniChat() {
         branching,
         call: call.activeRef.current.active,
         autoReply: opts?.autoReply ?? false,
+        sessionId: 'mini-' + String(opts?.ctxKey || 'main').replace(/[^A-Za-z0-9_.:-]/g, '-'),
         // Сообщения, которые пользователь написал во время работы, забираем перед следующим шагом.
         takeUserMessages: () => {
           const q = pendingRef.current;
