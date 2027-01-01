@@ -73,6 +73,36 @@ function stripAnsi(s: string): string {
   return s.replace(/\u001b\[[0-9;]*m/g, '');
 }
 
+/** Простой glob (*, **, ?) → регулярное выражение по относительному пути. */
+function globToRe(glob: string): RegExp | null {
+  const g = String(glob ?? '').trim();
+  if (!g) return null;
+  let re = '';
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '*') {
+      if (g[i + 1] === '*') {
+        re += '.*';
+        i++;
+        if (g[i + 1] === '/') i++;
+      } else re += '[^/]*';
+    } else if (c === '?') re += '[^/]';
+    else re += c.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp('^' + re + '$', 'i');
+}
+
+function matchGlob(glob: string, rel: string): boolean {
+  const masks = glob.split(',').map((x) => x.trim()).filter(Boolean);
+  if (!masks.length) return true;
+  const base = rel.split('/').pop() ?? rel;
+  return masks.some((m) => {
+    const re = globToRe(m);
+    if (!re) return true;
+    return re.test(rel) || (!m.includes('/') && re.test(base));
+  });
+}
+
 function parseIssues(text: string): Issue[] {
   const out: Issue[] = [];
   const seen = new Set<string>();
@@ -383,9 +413,9 @@ export function registerWorkspace(app: FastifyInstance): void {
     if (!dir) return reply.code(400).send({ error: 'некорректный id проекта' });
     const b = (req.body ?? {}) as Record<string, unknown>;
     const op = String(b.op ?? '');
-    const isSearch = op === 'search';
-    const rel = isSearch ? (String(b.path ?? '').trim() ? relPath(b.path) : '') : relPath(b.path);
-    if (rel === null || (!isSearch && !rel)) return reply.code(400).send({ error: 'некорректный путь' });
+    const optionalPath = op === 'search' || op === 'find';
+    const rel = optionalPath ? (String(b.path ?? '').trim() ? relPath(b.path) : '') : relPath(b.path);
+    if (rel === null || (!optionalPath && !rel)) return reply.code(400).send({ error: 'некорректный путь' });
     const abs = rel ? inDir(dir, rel) : dir;
     if (!abs) return reply.code(400).send({ error: 'путь вне проекта' });
     try {
@@ -439,18 +469,21 @@ export function registerWorkspace(app: FastifyInstance): void {
       if (op === 'search') {
         const q = String(b.query ?? b.text ?? '').trim();
         if (!q) return reply.code(400).send({ error: 'нужен запрос query' });
+        const cs = b.caseSensitive === true;
         let re: RegExp | null = null;
         if (b.regex) {
           try {
-            re = new RegExp(q, 'i');
+            re = new RegExp(q, cs ? '' : 'i');
           } catch {
             return reply.code(400).send({ error: 'неверное регулярное выражение' });
           }
         }
-        const needle = q.toLowerCase();
+        const needle = cs ? q : q.toLowerCase();
+        const glob = String(b.glob ?? '').trim();
+        const ctxN = Math.max(0, Math.min(5, Math.trunc(Number(b.context) || 0)));
         const maxMatches = Math.min(300, Math.max(1, Number(b.limit) || 80));
         const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', '__pycache__', '.venv']);
-        const matches: { path: string; line: number; text: string }[] = [];
+        const matches: { path: string; line: number; text: string; before?: string[]; after?: string[] }[] = [];
         let scanned = 0;
         let truncated = false;
         const files: string[] = [];
@@ -495,6 +528,8 @@ export function registerWorkspace(app: FastifyInstance): void {
             truncated = true;
             break;
           }
+          const relF = f.slice(dir.length + 1).replace(/\\/g, '/');
+          if (glob && !matchGlob(glob, relF)) continue;
           let buf: Buffer;
           try {
             buf = readFileSync(f);
@@ -506,17 +541,108 @@ export function registerWorkspace(app: FastifyInstance): void {
           const lines = buf.toString('utf8').split(/\r?\n/);
           for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
-            const hit = re ? re.test(line) : line.toLowerCase().includes(needle);
+            const hit = re ? re.test(line) : (cs ? line : line.toLowerCase()).includes(needle);
             if (!hit) continue;
             if (matches.length >= maxMatches) {
               truncated = true;
               break;
             }
-            matches.push({ path: f.slice(dir.length + 1).replace(/\\/g, '/'), line: i + 1, text: line.trim().slice(0, 240) });
+            const m: { path: string; line: number; text: string; before?: string[]; after?: string[] } = {
+              path: relF,
+              line: i + 1,
+              text: line.trim().slice(0, 240)
+            };
+            if (ctxN) {
+              m.before = lines.slice(Math.max(0, i - ctxN), i).map((l) => l.slice(0, 240));
+              m.after = lines.slice(i + 1, i + 1 + ctxN).map((l) => l.slice(0, 240));
+            }
+            matches.push(m);
           }
           if (truncated) break;
         }
-        return { ok: true, query: q, matches, scanned, truncated };
+        return { ok: true, query: q, matches, scanned, truncated, ...(glob ? { glob } : {}), ...(ctxN ? { context: ctxN } : {}) };
+      }
+      if (op === 'find') {
+        // Поиск файлов по маске/подстроке пути (glob: *.tsx, src/**/*.ts; query: часть имени).
+        const pattern = String(b.pattern ?? b.glob ?? b.query ?? '').trim();
+        if (!pattern) return reply.code(400).send({ error: 'нужен pattern — маска или часть пути (например *.tsx или src/**/*.ts)' });
+        const isGlob = /[*?]/.test(pattern);
+        const re = isGlob ? globToRe(pattern) : null;
+        const isRe = b.regex === true;
+        let customRe: RegExp | null = null;
+        if (isRe && !isGlob) {
+          try {
+            customRe = new RegExp(pattern, 'i');
+          } catch {
+            return reply.code(400).send({ error: 'неверное регулярное выражение' });
+          }
+        }
+        const maxFiles = Math.min(500, Math.max(1, Number(b.limit) || 120));
+        const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', '.next', '.cache', '__pycache__', '.venv']);
+        const found: { path: string; size: number; dir?: boolean }[] = [];
+        let truncated = false;
+        const walk = (d: string, depth: number) => {
+          if (found.length >= maxFiles || depth > 12) {
+            if (found.length >= maxFiles) truncated = true;
+            return;
+          }
+          let names: string[] = [];
+          try {
+            names = readdirSync(d).sort((a, b) => a.localeCompare(b, 'ru'));
+          } catch {
+            return;
+          }
+          for (const n of names) {
+            const p = join(d, n);
+            let st: ReturnType<typeof lstatSync>;
+            try {
+              st = lstatSync(p);
+            } catch {
+              continue;
+            }
+            if (st.isSymbolicLink()) continue;
+            const relP = p.slice(dir.length + 1).replace(/\\/g, '/');
+            if (st.isDirectory()) {
+              if (SKIP_DIRS.has(n)) continue;
+              const baseName = relP.split('/').pop() ?? relP;
+              if (!isGlob && !customRe && (relP.toLowerCase().includes(pattern.toLowerCase()) || n.toLowerCase().includes(pattern.toLowerCase()))) {
+                found.push({ path: relP, size: 0, dir: true });
+              } else if (isGlob && re && re.test(relP + '/')) {
+                found.push({ path: relP, size: 0, dir: true });
+              }
+              walk(p, depth + 1);
+            } else if (st.isFile()) {
+              const base = relP.split('/').pop() ?? relP;
+              let hit: boolean;
+              if (isGlob && re) hit = re.test(relP) || (!pattern.includes('/') && re.test(base));
+              else if (customRe) hit = customRe.test(relP);
+              else hit = relP.toLowerCase().includes(pattern.toLowerCase());
+              if (hit) found.push({ path: relP, size: st.size });
+            }
+            if (found.length >= maxFiles) {
+              truncated = true;
+              break;
+            }
+          }
+        };
+        let start = dir;
+        let startRel = '';
+        if (rel) {
+          let st: ReturnType<typeof statSync> | null = null;
+          try {
+            st = statSync(abs);
+          } catch {
+            st = null;
+          }
+          if (!st) return reply.code(404).send({ error: 'папка не найдена: ' + rel });
+          if (st.isFile()) return { ok: true, files: [{ path: rel, size: st.size }], truncated: false };
+          start = abs;
+          startRel = rel;
+        }
+        walk(start, 0);
+        // relP в walk уже считается от корня проекта (включая startRel) — префикс не добавляем.
+        void startRel;
+        return { ok: true, files: found, truncated };
       }
       if (op === 'delete') {
         rmSync(abs, { recursive: true, force: true });
@@ -830,7 +956,13 @@ export function registerWorkspace(app: FastifyInstance): void {
         return { ok: true, text: text.slice(0, 60000), stderr: r.stderr };
       }
       if (action === 'log') {
-        const r = await runGit(dir, ['log', '--pretty=format:%h%x09%an%x09%ar%x09%s', '-n', '30']);
+        const n = Math.max(1, Math.min(60, Math.trunc(Number(b.limit) || 30)));
+        const lp = String(b.path ?? '').trim();
+        const lrel = lp ? relPath(lp) : null;
+        if (lp && !lrel) return reply.code(400).send({ error: 'некорректный путь' });
+        const args = ['log', '--pretty=format:%h%x09%an%x09%ar%x09%s', '-n', String(n)];
+        if (lrel) args.push('--', lrel);
+        const r = await runGit(dir, args);
         const commits = r.stdout
           .split(/\r?\n/)
           .filter(Boolean)
@@ -840,10 +972,18 @@ export function registerWorkspace(app: FastifyInstance): void {
           });
         return { ok: true, commits };
       }
+      if (action === 'add') {
+        const ap = String(b.path ?? '').trim();
+        const arel = ap ? relPath(ap) : null;
+        if (ap && !arel) return reply.code(400).send({ error: 'некорректный путь' });
+        const r = await runGit(dir, arel ? ['add', '--', arel] : ['add', '-A']);
+        if (!r.ok) return reply.code(400).send({ error: (r.stderr || r.stdout || 'git add не удался').slice(0, 600) });
+        return { ok: true, ...(await status()) };
+      }
       if (action === 'commit') {
         const message = String(b.message ?? '').trim().slice(0, 500);
         if (!message) return reply.code(400).send({ error: 'нужно сообщение коммита' });
-        await runGit(dir, ['add', '-A']);
+        if (b.stage !== false) await runGit(dir, ['add', '-A']);
         const r = await runGit(dir, ['commit', '-m', message]);
         if (!r.ok) {
           if (/nothing to commit/i.test(r.stdout + r.stderr)) return reply.code(400).send({ error: 'нечего коммитить: изменений нет' });
@@ -851,6 +991,55 @@ export function registerWorkspace(app: FastifyInstance): void {
         }
         const h = await runGit(dir, ['rev-parse', '--short', 'HEAD']);
         return { ok: true, hash: h.stdout.trim(), ...(await status()) };
+      }
+      if (action === 'push') {
+        if (!EXEC_ENABLED) return reply.code(403).send({ error: 'Выполнение команд отключено на сервере (PANEL_WS_EXEC=0)' });
+        const cur = await runGit(dir, ['rev-parse', '--abbrev-ref', 'HEAD']);
+        const branch = String(b.branch ?? '').trim() || cur.stdout.trim();
+        if (!branch || branch === 'HEAD') return reply.code(400).send({ error: 'Не удалось определить ветку для push — укажи branch.' });
+        if (!/^[A-Za-z0-9_./-]{1,80}$/.test(branch)) return reply.code(400).send({ error: 'некорректное имя ветки' });
+        const r = await runGit(dir, ['push', '-u', 'origin', branch], 120000);
+        if (!r.ok) {
+          const msg = (r.stderr || r.stdout || 'git push не удался').slice(0, 800);
+          return reply.code(400).send({ error: /Authentication|could not read Username|403/i.test(msg) ? msg + ' — проверь, что GitHub подключён (Интеграции → GitHub) или токен в GH_TOKEN; в песочнице токенов нет.' : msg });
+        }
+        const stt = await status();
+        return { ok: true, ...stt, branch: String(stt.branch || branch), text: (r.stderr || r.stdout || '').trim() };
+      }
+      if (action === 'pull') {
+        if (!EXEC_ENABLED) return reply.code(403).send({ error: 'Выполнение команд отключено на сервере (PANEL_WS_EXEC=0)' });
+        const args = b.rebase ? ['pull', '--rebase'] : ['pull', '--ff-only'];
+        const r = await runGit(dir, args, 120000);
+        if (!r.ok) return reply.code(400).send({ error: (r.stderr || r.stdout || 'git pull не удался').slice(0, 800) });
+        return { ok: true, text: (r.stdout || r.stderr || '').trim().slice(0, 4000), ...(await status()) };
+      }
+      if (action === 'fetch') {
+        if (!EXEC_ENABLED) return reply.code(403).send({ error: 'Выполнение команд отключено на сервере (PANEL_WS_EXEC=0)' });
+        const r = await runGit(dir, ['fetch', '--prune'], 120000);
+        if (!r.ok) return reply.code(400).send({ error: (r.stderr || r.stdout || 'git fetch не удался').slice(0, 800) });
+        return { ok: true, text: (r.stderr || r.stdout || '').trim().slice(0, 2000) };
+      }
+      if (action === 'show') {
+        const rev = String(b.rev ?? 'HEAD').trim() || 'HEAD';
+        if (!/^[0-9a-zA-Z._^~:\/-]{1,80}$/.test(rev)) return reply.code(400).send({ error: 'некорректная ревизия' });
+        const r = await runGit(dir, ['show', '--stat', '--patch', '--no-color', rev], 20000);
+        if (!r.ok) return reply.code(400).send({ error: (r.stderr || r.stdout || 'git show не удался').slice(0, 600) });
+        return { ok: true, rev, text: r.stdout.slice(0, 60000) };
+      }
+      if (action === 'stash') {
+        const sub = String(b.sub ?? 'list').trim().toLowerCase();
+        let args: string[];
+        if (sub === 'save' || sub === 'push') {
+          const msg = String(b.message ?? '').trim().slice(0, 200);
+          args = ['stash', 'push', '-u', ...(msg ? ['-m', msg] : [])];
+        } else if (sub === 'pop') args = ['stash', 'pop'];
+        else if (sub === 'apply') args = ['stash', 'apply'];
+        else if (sub === 'drop') args = ['stash', 'drop'];
+        else if (sub === 'list') args = ['stash', 'list'];
+        else return reply.code(400).send({ error: 'stash sub: save | pop | apply | drop | list' });
+        const r = await runGit(dir, args, 30000);
+        if (!r.ok) return reply.code(400).send({ error: (r.stderr || r.stdout || 'git stash не удался').slice(0, 800) });
+        return { ok: true, sub, text: (r.stdout || r.stderr || '').trim().slice(0, 4000), ...(await status()) };
       }
       if (action === 'branches') {
         const r = await runGit(dir, ['branch', '--format=%(refname:short)']);

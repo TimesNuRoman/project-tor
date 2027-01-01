@@ -673,7 +673,7 @@ export const MINI_AGENT_SYSTEM =
   'Правила: каждый вызов помечай label (3–8 слов); проверяй результат — ошибка или пусто не «готово»; ' +
   'независимые вызовы объединяй в batch; тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker; ' +
   'свежие факты ищи (web_search, read_page, weather) и ссылайся на источники; повторяй манеру пользователя; ' +
-  'GitHub — инструментом github (чтение и поиск: repo, tree, files, read, search, issues, pr, commits, runs и т.д.), локальный git/push — консолью (GH_TOKEN); о багах Project Tor — bugreport. ' +
+  'GitHub — инструментом github (чтение и поиск: repo, tree, files, read, search, issues, pr, commits, runs и т.д.), локальный git (включая commit/push/pull) — dev git; о багах Project Tor — bugreport. ' +
   'vmemory — перед большой задачей сделай ОДИН вызов action=brief query=<задача>: он сразу даёт правила, знания, прошлые чаты, задачи, проект, мануалы и шаги; также search/recent/get по областям (scope=manuals — как пользоваться инструментами); remember сохраняет факт. ' +
   'Свой слой памяти в конце системного промта (до ' + VM_LAYER_MAX_TOKENS + ' токенов): vmemory action=layer — читать, layer_set — переписать, layer_add — дописать, layer_clear — очистить. Веди его сам: устойчивые правила и предпочтения пользователя.';
 
@@ -1430,7 +1430,7 @@ const AGENT_ROLE =
   'vmemory — память приложения: прошлые чаты, знания, проекты, журнал шагов (scope=steps), мануалы; search — найти, remember — сохранить факт. ' +
   'У тебя есть свой слой памяти в конце системного промта (до ' + VM_LAYER_MAX_TOKENS + ' токенов): vmemory action=layer, layer_set, layer_add, layer_clear. Веди его сам: устойчивые правила работы и предпочтения пользователя. ' +
   'Каждый вызов помечай label (3–8 слов) — он пишется в журнал шагов. Тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker. ' +
-  'GitHub — инструментом github (Интеграции → GitHub): repo=owner/name или короткое имя; action: repo/repos/tree/files/read/search (kind: code, repos, issues, commits, users)/issues/issue/issue_create/issue_comment/prs/pr/pr_create/pr_merge/commits/commit/branches/branch_create/releases/workflows/runs/run/dispatch/notifications/api. Сначала читай и ищи через github, а не гоняй curl в консоли; локальный git и push — через console (dev/computer, токен в GH_TOKEN). ' +
+  'GitHub — инструментом github (Интеграции → GitHub): repo=owner/name или короткое имя; action: repo/repos/tree/files/read/search (kind: code, repos, issues, commits, users)/issues/issue/issue_create/issue_comment/prs/pr/pr_create/pr_merge/commits/commit/branches/branch_create/releases/workflows/runs/run/dispatch/notifications/api. Сначала читай и ищи через github, а не гоняй curl в консоли; локальный git (status/add/diff/log/show/commit/push/pull/fetch/stash/branches/checkout/reset) — через dev git (токен GH_TOKEN сервер подставляет сам), в песочнице токенов нет. ' +
   'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть и войти): google — Gmail, Google Drive, Google Поиск, Search Console, Analytics 4, PageSpeed; yandex — Почта, Диск, Яндекс Поиск, Вебмастер, Метрика; drive — облачные диски; telegram, instagram, threads; vk — профиль и стена; tiktok — профиль и видео; hosting — SSH/SFTP, ISPmanager, Hoster.by, Cloudflare. ' +
   'Нужно быстро найти или выяснить (интернет, память, файлы, проект, поиск по приложению) — запусти quick_search question=…: мини-агент сам разошлёт запросы батчем и вернёт выжимку с ответом и источниками. ' +
   'Нужна рутина или диагностика в консоли (порты, процессы, диски, версии, поиск файлов, тесты, git) — запусти quick_console task=…: мини-агент выполнит команды батчем и пришлёт выжимку вывода. Оба работают в фоне по умолчанию — продолжай работу, результат придёт отдельным сообщением (нужен сразу — wait:true или action=wait id=…). ' +
@@ -1931,7 +1931,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     ...customSchemas().map((s) => compactSchema(s, 160, 36)),
     compactSchema(LIVE_TOOL_SCHEMA, 160, 36),
     compactSchema(KIT_TOOL_SCHEMA, 200, 26),
-    compactSchema(DEV_TOOL_SCHEMA, 160, 36),
+    compactIntegrationSchema(DEV_TOOL_SCHEMA, 900, 160),
     compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46),
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
     compactIntegrationSchema(HOSTING_TOOL_SCHEMA, 600, 46),
@@ -1991,7 +1991,7 @@ const AGENT_TOOLS_BUDGET = 3400;
 const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/блок|кит|kit|компонент|фрейм|секци|лендинг|подвал|баннер|карточк|галере|отзыв|тариф|меню|навбар|форм|график|таблиц|видео|3d|ar\b|шейдер|прокрутк|hero|navbar|footer|шапк|хедер|кнопк|попап|модал|слайдер|карусел|аккордеон|щит/i, ['kit', 'add_frame', 'add_text', 'add_rect', 'update_node', 'delete_node', 'apply_ops', 'set_layout']],
   [/жив(ая|ую|ый|ое|ые|ой)|страниц|сайт|демо|прототип|мини-?прилож|калькулятор|игр|html/i, ['live']],
-  [/\bdev\b|файл|репозитор|сервер|тест|git|сборк|запуст|деплой|npm|терминал|разработк/i, ['dev']],
+  [/\bdev\b|файл|репозитор|сервер|тест|\bgit\b|сборк|запуст|деплой|npm|терминал|разработк|рефактор|типизац|\btsc\b|\blint\b|форматир|зависимост|package\.json/i, ['dev']],
   [/карт[аеыу]?\s*проект|карта файл|роудмап|roadmap|структур[аы]? проект|однострочн|что за файл|опиши файл|projectmap/i, ['projectmap']],
   [/скриншот|снимок экрана|экран|клик|мышк|мышь|блокнот|калькулятор|проводник|рабочий стол|курсор/i, ['computer']],
   [/открой|открыть|запусти|запустить|включи|приложени|программу|ярлык|exe\b|браузер|ютуб|youtube|телеграм/i, ['computer']],
