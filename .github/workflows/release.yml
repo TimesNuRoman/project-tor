@@ -119,6 +119,7 @@ jobs:
 
       - name: Секреты аккаунтов в Cloudflare Pages
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && inputs.mode != 'build' }}
+        shell: bash
         working-directory: landing
         env:
           ACCOUNT_GITHUB_CLIENT_ID: ${{ secrets.PANEL_SITE_GH_CLIENT_ID }}
