@@ -3294,10 +3294,11 @@ async function toolsChat(
   reasoning?: ReasoningLevel,
   signal?: AbortSignal,
   agent?: string,
-  sessionId?: string
+  sessionId?: string,
+  onNote?: (text: string) => void
 ): Promise<{ text: string; thinking: string; toolCalls: { id: string; name: string; input: Record<string, unknown> }[] }> {
   if (isLocalModel(model)) {
-    return api.directLocalToolsChat(messages, model, tools, onDelta, onReasoning, { signal, agent });
+    return api.directLocalToolsChat(messages, model, tools, onDelta, onReasoning, { signal, agent, onNote });
   }
   if (isBridgeModel(model)) {
     return api.directBridgeToolsChat(messages, model, tools, onDelta, onReasoning, { signal, agent });
@@ -3996,7 +3997,8 @@ async function runOneNativeOpenAI(
         opts.reasoning,
         opts.signal,
         persona.name,
-        opts.sessionId
+        opts.sessionId,
+        (t) => opts.onNotice?.(persona.name, t)
       );
     } catch (err) {
       if (opts.shouldStop?.() || opts.signal?.aborted) break;
@@ -4031,7 +4033,8 @@ async function runOneNativeOpenAI(
           opts.reasoning,
           opts.signal,
           persona.name,
-          opts.sessionId
+          opts.sessionId,
+          (t) => opts.onNotice?.(persona.name, t)
         );
       } else {
         throw err;

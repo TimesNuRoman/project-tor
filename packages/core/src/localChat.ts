@@ -57,6 +57,51 @@ export function normalizeLocalMessages<T extends { role: string; content?: unkno
   return [{ role: 'system', content: system.join('\n\n') } as unknown as T, ...rest];
 }
 
+
+/**
+ * Контракт вызова инструментов в текстовом виде — для моделей, которые не умеют
+ * нативные вызовы (json_schema / шаблон чата). Модель пишет блок:
+ *
+ * ```tool
+ * {"tool":"имя","args":{...}}
+ * ```
+ *
+ * Агент разбирает такие вызовы из текста ответа.
+ */
+export function textToolContract(tools: unknown): string {
+  const list = Array.isArray(tools) ? tools : [];
+  const lines: string[] = [];
+  for (const raw of list) {
+    const tool = raw as {
+      name?: string;
+      description?: string;
+      parameters?: { properties?: Record<string, unknown> };
+      input_schema?: { properties?: Record<string, unknown> };
+      function?: { name?: string; description?: string; parameters?: { properties?: Record<string, unknown> } };
+    };
+    const fn = tool.function ?? tool;
+    const name = String(fn.name ?? tool.name ?? '').trim();
+    if (!name) continue;
+    const params = (fn.parameters ?? tool.input_schema) as { properties?: Record<string, unknown> } | undefined;
+    const args = Object.keys(params?.properties ?? {})
+      .slice(0, 6)
+      .join(',');
+    const desc = String(fn.description ?? tool.description ?? '').replace(/\s+/g, ' ').slice(0, 180);
+    lines.push('- ' + name + (args ? ' ' + args : '') + (desc ? ' — ' + desc : ''));
+  }
+  if (!lines.length) return '';
+  return [
+    'ТЫ РАБОТАЕШЬ С ДОСКОЙ ЧЕРЕЗ ИНСТРУМЕНТЫ.',
+    'Формат вызова (один вызов = один блок):',
+    '```tool',
+    '{"tool":"имя","args":{...}}',
+    '```',
+    'Правила: один вызов — один блок; аргументы клади в args; дождись результата и решай дальше; не вызывай инструмент без нужды; если вызов не нужен — отвечай текстом.',
+    'Инструменты (аргументы после имени):',
+    ...lines
+  ].join('\n');
+}
+
 /** Ошибка движка из-за шаблона/нативных инструментов — повод идти текстовым протоколом. */
 export interface LocalEngineProblem {
   /** Человеческая причина. */

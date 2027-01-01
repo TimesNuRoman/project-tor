@@ -62,6 +62,7 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<LocalModelKind | 'all'>('all');
   const [toolsOnly, setToolsOnly] = useState(false);
+  const [showNoTools, setShowNoTools] = useState(false);
   const [reasoningOnly, setReasoningOnly] = useState(false);
   const [miniOnly, setMiniOnly] = useState(false);
   const [fitOnly, setFitOnly] = useState(false);
@@ -288,10 +289,14 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
     miniOnly,
     maxRamGb: fitOnly ? ramGb : undefined
   };
-  const visible = filterLocalModels(LOCAL_MODEL_CATALOG, { ...baseFilter, kind });
+  // Модели без вызовов инструментов в список не попадают: в мини-чате они всё равно
+  // только болтают. Такие прячем за отдельной кнопкой.
+  const withTools = (list: typeof LOCAL_MODEL_CATALOG) => (showNoTools ? list : list.filter((m) => m.tools));
+  const visible = withTools(filterLocalModels(LOCAL_MODEL_CATALOG, { ...baseFilter, kind }));
   const kindCount = (k: LocalModelKind | 'all') =>
-    filterLocalModels(LOCAL_MODEL_CATALOG, { ...baseFilter, kind: k }).length;
-  const hasFilters = !!query.trim() || kind !== 'all' || toolsOnly || reasoningOnly || miniOnly || fitOnly;
+    withTools(filterLocalModels(LOCAL_MODEL_CATALOG, { ...baseFilter, kind: k })).length;
+  const noToolsCount = filterLocalModels(LOCAL_MODEL_CATALOG, { ...baseFilter, kind }).filter((m) => !m.tools).length;
+  const hasFilters = !!query.trim() || kind !== 'all' || toolsOnly || reasoningOnly || miniOnly || fitOnly || showNoTools;
   const resetFilters = () => {
     setQuery('');
     setKind('all');
@@ -299,6 +304,7 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
     setReasoningOnly(false);
     setMiniOnly(false);
     setFitOnly(false);
+    setShowNoTools(false);
   };
 
   // движок и видеокарта
@@ -616,6 +622,18 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
                   {toolsOnly ? <Icon name="check" size={12} /> : null}
                   Инструменты
                 </button>
+                {noToolsCount ? (
+                  <button
+                    className={'lm-filter is-opt' + (showNoTools ? ' is-on' : '')}
+                    data-lm="no-tools"
+                    aria-pressed={showNoTools}
+                    title="Модели без вызовов инструментов: в мини-чате они только разговаривают"
+                    onClick={() => setShowNoTools((v) => !v)}
+                  >
+                    {showNoTools ? <Icon name="check" size={12} /> : null}
+                    Без инструментов · {noToolsCount}
+                  </button>
+                ) : null}
                 <button
                   className={'lm-filter is-opt' + (reasoningOnly ? ' is-on' : '')}
                   data-lm="reasoning"

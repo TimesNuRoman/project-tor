@@ -833,7 +833,7 @@ export const api = {
     tools: { type?: string; name?: string; description?: string; parameters?: unknown; function?: { name: string; description: string; parameters: unknown } }[],
     onDelta?: (text: string) => void,
     onReasoning?: (text: string) => void,
-    opts?: { signal?: AbortSignal; maxTokens?: number; agent?: string }
+    opts?: { signal?: AbortSignal; maxTokens?: number; agent?: string; onNote?: (text: string) => void }
   ): Promise<{ text: string; thinking: string; toolCalls: AnthropicToolCall[] }> {
     const t0 = Date.now();
     const signal = opts?.signal;
@@ -866,13 +866,18 @@ export const api = {
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
       let msg = 'Локальная модель: HTTP ' + res.status;
+      let code = '';
       try {
-        msg = (JSON.parse(text) as { error?: string })?.error ?? msg;
+        const parsed = JSON.parse(text) as { error?: string; code?: string };
+        msg = parsed?.error ?? msg;
+        code = String(parsed?.code ?? '');
       } catch {
         /* не JSON */
       }
       captureAgentError({ source: 'local', model, message: msg });
-      throw new Error(msg);
+      const err = new Error(msg) as Error & { code?: string };
+      if (code) err.code = code;
+      throw err;
     }
     const body = res.body;
     if (!body) throw new Error('Пустой ответ от сервера');
@@ -897,6 +902,11 @@ export const api = {
           if (!payload || payload === '[DONE]') continue;
           try {
             const json = JSON.parse(payload);
+            // Сервер сообщает, что модель пошла в текстовый протокол вызовов.
+            if ((json as { tor_note?: string })?.tor_note === 'text_protocol') {
+              opts?.onNote?.('Модель не умеет нативные вызовы инструментов — работаем в текстовом режиме: вызовы разбираем из текста ответа.');
+              continue;
+            }
             usage = readOpenAiUsage(json, usage);
             const delta = json?.choices?.[0]?.delta;
             if (typeof delta?.content === 'string' && delta.content) {

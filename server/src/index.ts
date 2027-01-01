@@ -38,6 +38,7 @@ import {
   getJob,
   installModelJob,
   installRuntimeJob,
+  localChatRequest,
   searchHfModels,
   hfModelFiles,
   installHfModelJob,
@@ -1927,40 +1928,36 @@ app.post('/api/local/chat', { preHandler: requireLocal }, async (req: any, reply
   };
   // Пустой список инструментов не шлём: часть шаблонов на него спотыкается.
   if (toolsList.length) payload.tools = toolsList;
-  let upstream: Response;
-  try {
-    upstream = await fetch(target.url, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(payload)
-    });
-  } catch (err) {
-    return reply.code(502).send({ error: 'движок не отвечает: ' + (err as Error).message });
-  }
-  if (!upstream.ok || !upstream.body) {
-    const text = await upstream.text().catch(() => '');
-    const friendly = explainContextError(text);
+  // Запрос к движку. Если шаблон модели не умеет нативные вызовы инструментов
+  // (json_schema / шаблон чата), движок получает тот же запрос без tools —
+  // контракт инструментов уже есть в системном промпте, вызовы приходят текстом.
+  const chat = await localChatRequest(target.url, payload);
+  if (!chat.ok || !chat.res) {
+    const friendly = explainContextError(chat.errorText);
     if (friendly) return reply.code(400).send({ error: friendly, code: 'context_overflow' });
-    // Неподдерживаемый шаблон (tools / json_schema / системное сообщение):
-    // клиент по коду local_need_text перейдёт на текстовый протокол с контрактом
-    // инструментов — так слабая локальная модель всё равно сможет вызывать их.
-    const problem = explainLocalEngineError(text);
-    if (problem) {
+    if (chat.problem) {
       return reply.code(400).send({
-        error: problem.message + ' Переключаюсь на текстовый протокол вызова инструментов.',
-        code: problem.needsText ? 'local_need_text' : 'local_error',
-        engine: text.slice(0, 400)
+        error:
+          chat.problem.message +
+          (chat.problem.needsText ? ' Текстовый протокол не помог — эта модель не вызывает инструменты.' : ''),
+        code: chat.problem.needsText ? 'local_need_text' : 'local_error',
+        engine: chat.errorText.slice(0, 400)
       });
     }
-    return reply.code(502).send({ error: 'движок ответил ' + upstream.status + ' ' + text.slice(0, 200) });
+    return reply.code(502).send({ error: 'движок ответил с ошибкой: ' + chat.errorText.slice(0, 200) });
   }
+  const upstream = chat.res;
   reply.raw.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache',
     connection: 'keep-alive',
     'access-control-allow-origin': '*'
   });
-  const reader = upstream.body.getReader();
+  // Модель без нативных вызовов: предупреждаем клиента, что работаем текстовым протоколом.
+  if (chat.textProtocol) {
+    reply.raw.write('data: ' + JSON.stringify({ tor_note: 'text_protocol' }) + '\n\n');
+  }
+  const reader = upstream.body!.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;

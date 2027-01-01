@@ -16,6 +16,8 @@ import {
   CONTEXT_MAX,
   detectPlatform,
   estimateKvBytesPerToken,
+  explainLocalEngineError,
+  textToolContract,
   findModel,
   kvBytesForCtx,
   kvBytesPerToken,
@@ -40,6 +42,82 @@ import {
 import { detectGpu } from './gpu.js';
 
 /** Куда всё складывается. */
+
+/**
+ * Запрос к локальному движку с запасным текстовым протоколом.
+ *
+ * Часть шаблонов (Gemma, Qwen и другие) не умеют нативные вызовы инструментов:
+ * движок отвечает «automatic parser generation failed» / «json_schema». Тогда мы
+ * повторяем запрос без tools — контракт инструментов уже есть в системном промпте,
+ * поэтому модель вызывает их текстом, а агент разбирает вызовы из текста.
+ */
+export interface LocalChatResult {
+  ok: boolean;
+  res: Response | null;
+  errorText: string;
+  textProtocol: boolean;
+  problem: ReturnType<typeof explainLocalEngineError>;
+}
+
+export async function localChatRequest(url: string, payload: Record<string, unknown>): Promise<LocalChatResult> {
+  const headers = { 'content-type': 'application/json' };
+  const ask = async (body: Record<string, unknown>): Promise<Response> =>
+    fetch(url, { method: 'POST', headers, body: JSON.stringify(body) });
+
+  let res: Response;
+  try {
+    res = await ask(payload);
+  } catch (err) {
+    return {
+      ok: false,
+      res: null,
+      errorText: 'движок не отвечает: ' + ((err as Error)?.message ?? err),
+      textProtocol: false,
+      problem: null
+    };
+  }
+  if (res.ok && res.body) return { ok: true, res, errorText: '', textProtocol: false, problem: null };
+
+  const text = await res.text().catch(() => '');
+  const problem = explainLocalEngineError(text);
+  const tools = Array.isArray(payload.tools) ? (payload.tools as unknown[]) : [];
+  if (problem?.needsText && tools.length) {
+    const plain = { ...payload };
+    delete plain.tools;
+    // Контракт вызовов в текстовом виде кладём в системное сообщение — модель
+    // вызывает инструменты блоком и без нативного function calling.
+    const contract = textToolContract(payload.tools);
+    if (contract) {
+      const msgs = Array.isArray(payload.messages)
+        ? [...(payload.messages as { role: string; content?: unknown }[])]
+        : [];
+      const idx = msgs.findIndex((m) => m && m.role === 'system');
+      if (idx >= 0) {
+        msgs[idx] = { ...msgs[idx], content: String(msgs[idx].content ?? '') + '\n\n' + contract };
+      } else {
+        msgs.unshift({ role: 'system', content: contract });
+      }
+      plain.messages = msgs;
+    }
+    let retry: Response;
+    try {
+      retry = await ask(plain);
+    } catch (err) {
+      return {
+        ok: false,
+        res: null,
+        errorText: 'движок не отвечает: ' + ((err as Error)?.message ?? err),
+        textProtocol: false,
+        problem
+      };
+    }
+    if (retry.ok && retry.body) return { ok: true, res: retry, errorText: '', textProtocol: true, problem };
+    const retryText = await retry.text().catch(() => '');
+    return { ok: false, res: null, errorText: retryText || text, textProtocol: false, problem };
+  }
+  return { ok: false, res: null, errorText: text, textProtocol: false, problem };
+}
+
 function dataRoot(): string {
   return process.env.PANEL_DATA_DIR ?? resolve(process.cwd(), 'data');
 }
