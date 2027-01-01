@@ -166,13 +166,24 @@
   .req li{display:flex;gap:10px;align-items:flex-start;line-height:1.5}
   .req li::before{content:"";width:6px;height:6px;border-radius:1px;background:var(--accent);flex:none;margin-top:7px}
 
-  /* ---------- Meta / Threads ---------- */
-  .oauth{background:#fff;border:1px solid var(--line);border-radius:12px;padding:clamp(24px,3vw,38px);box-shadow:0 20px 60px -44px rgba(17,21,27,.22);
-    display:grid;grid-template-columns:1fr auto;gap:28px;align-items:center}
-  .oauth h3{font-family:var(--display);font-weight:800;font-size:24px;letter-spacing:-.025em;margin:0 0 8px;color:var(--text)}
-  .oauth p{margin:0;color:var(--body);font-size:14.5px;max-width:62ch}
-  .oauth .row{display:flex;flex-wrap:wrap;gap:10px;justify-content:flex-end}
-  .oauth .btn{padding:11px 16px;font-size:12px}
+  /* ---------- сценарии: как это выглядит для новичка ---------- */
+  .scenarios .secHead{max-width:720px}
+  .scenGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px}
+  .scen{background:#fff;border:1px solid var(--line);border-radius:10px;padding:22px 22px 24px;box-shadow:0 14px 40px -34px rgba(17,21,27,.2)}
+  .scen .ico{width:40px;height:40px;border-radius:8px;background:var(--panel-2);border:1px solid var(--line);display:grid;place-items:center;margin-bottom:16px;color:var(--text)}
+  .scen .ico svg{width:22px;height:22px}
+  .scen h3{font-family:var(--display);font-weight:700;font-size:17px;letter-spacing:-.01em;margin:0 0 7px;color:var(--text)}
+  .scen p{margin:0 0 10px;color:var(--body);font-size:14px;line-height:1.55}
+  .scen .say{display:block;padding:10px 12px;border-radius:8px;background:var(--panel-2);border:1px solid var(--line);
+    font-family:var(--mono);font-size:11.5px;line-height:1.5;color:#2f3641}
+  .scen .say::before{content:"«";color:var(--accent)}
+  .scen .say::after{content:"»";color:var(--accent)}
+  .howto{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:36px}
+  .step{background:#fff;border:1px solid var(--line);border-radius:10px;padding:20px 20px 22px;box-shadow:0 14px 40px -34px rgba(17,21,27,.2)}
+  .step b{display:block;font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:var(--accent);margin-bottom:10px}
+  .step h3{font-family:var(--display);font-weight:700;font-size:17px;letter-spacing:-.01em;margin:0 0 7px;color:var(--text)}
+  .step p{margin:0;color:var(--body);font-size:14px;line-height:1.55}
+  .scenNote{margin:22px 0 0;color:var(--muted);font-size:13.5px;text-align:center}
 
   /* ---------- подвал ---------- */
   footer{background:#efeeea;border-top:1px solid var(--line);color:var(--muted);padding:48px 0 28px;font-size:13.5px}
@@ -197,8 +208,7 @@
     .shots{grid-template-columns:1fr}
     .band{padding:64px 16px}
     .req{grid-template-columns:1fr}
-    .oauth{grid-template-columns:1fr}
-    .oauth .row{justify-content:flex-start}
+    .howto{grid-template-columns:1fr}
     .foot{grid-template-columns:1fr 1fr;gap:28px}
     .foot .fbrand{grid-column:1 / -1}
   }
@@ -371,21 +381,69 @@
     </div>
   </section>
 
-  <section class="section" id="meta">
+  <section class="section scenarios" id="scenarios">
     <div class="wrap">
-      <div class="oauth">
-        <div>
-          <p class="eyebrow" style="margin-bottom:14px">Интеграции</p>
-          <h3>Подключение <em style="font-family:var(--display)">Meta и Threads</em></h3>
-          <p>Интеграции с Instagram, Threads и рекламным кабинетом подключаются по вашему разрешению через OAuth: Project Tor получает доступ только к тем разделам, которые вы подтвердили, и может отключить его в любой момент.</p>
+      <div class="secHead">
+        <p class="eyebrow">Сценарии</p>
+        <h2>Что можно делать, <em>даже если вы не программист</em></h2>
+        <p>Ни строчки кода и ни одной настройки сервера: пишете задачу обычными словами — агент делает и показывает результат. Можно голосом: нажмите кнопку звонка в мини-чате и говорите как с помощником.</p>
+      </div>
+      <div class="scenGrid">
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M3.5 9h17M8 13h8M8 16h5"/></svg></span>
+          <h3>Сайт или лендинг с нуля</h3>
+          <p>Расскажите, чем занимаетесь и что должно быть на странице — агент соберёт сайт, напишет тексты, подберёт фото и выложит его в интернет.</p>
+          <span class="say">Сделай лендинг для маникюра: прайс, фото работ, отзывы и кнопка записи</span>
         </div>
-        <div class="row">
-          <a class="btn btn--primary" href="/api/meta/start">Подключить Facebook / Instagram</a>
-          <a class="btn btn--primary" href="/api/threads/start">Подключить Threads</a>
-          <a class="btn btn--ghost" href="/api/meta/status">Статус подключения</a>
-          <a class="btn btn--ghost" href="/api/threads/status">Статус Threads</a>
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4.5"/><circle cx="12" cy="12" r="3.6"/><circle cx="17" cy="7" r="1" fill="currentColor" stroke="none"/></svg></span>
+          <h3>Посты и контент для соцсетей</h3>
+          <p>План публикаций на месяц, тексты, картинки и обложки. Агент сам выкладывает посты в Instagram и Threads и печатает в Telegram.</p>
+          <span class="say">Составь контент-план на 4 недели для кофейни и сделай первые три поста с картинками</span>
+        </div>
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6.5h16v11H9l-5 3.5z"/><path d="M8 10.5h8M8 13.5h5"/></svg></span>
+          <h3>Письма и переписка</h3>
+          <p>Найдёт нужное письмо в Gmail или Яндекс.Почте, прочитает, напишет ответ и отправит. Ответит клиенту в Telegram или Instagram, расшифрует голосовое.</p>
+          <span class="say">Найди письма от поставщика за январь и ответь, что оплатим до пятницы</span>
+        </div>
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"/><path d="M15.8 15.8 20.5 20.5"/></svg></span>
+          <h3>Поиск и сбор информации</h3>
+          <p>Найдёт цены, поставщиков, отзывы или ответ на вопрос, сравнит варианты и пришлёт короткий вывод со ссылками на источники.</p>
+          <span class="say">Найди, сколько стоит аренда офиса 40 м² в Минске, и сравни пять вариантов</span>
+        </div>
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19V5M4 19h16"/><path d="M7.5 15l3.2-4 3 2.2 4.3-6.2"/></svg></span>
+          <h3>Продвижение и SEO</h3>
+          <p>Проверит, как сайт виден в Google и Яндексе: запросы, позиции, индексация, скорость и метрика. Скажет простыми словами, что поправить.</p>
+          <span class="say">Посмотри, по каким запросам сайт находят в Google и почему падает скорость</span>
+        </div>
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3.5h7l4.5 4.5v12.5H7z"/><path d="M14 3.5V8h4.5M9.5 12.5h5M9.5 15.5h5"/></svg></span>
+          <h3>Документы, таблицы и отчёты</h3>
+          <p>Прочитает файл или письмо, заполнит таблицу, сведёт отчёт за месяц, сделает PDF или презентацию и сохранит куда скажете.</p>
+          <span class="say">Собери отчёт по продажам за квартал в таблицу и сделай презентацию на 5 слайдов</span>
+        </div>
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="12" rx="2"/><path d="M8 20h8M12 17v3"/></svg></span>
+          <h3>Рутина на компьютере</h3>
+          <p>Наведёт порядок в папках, перенесёт файлы, откроет нужные программы и заполнит формы. Повторяющиеся действия запомнит и будет делать сам.</p>
+          <span class="say">Разложи файлы из «Загрузок» по папкам с договорами, чеками и фото</span>
+        </div>
+        <div class="scen">
+          <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17M8 3.5v3M16 3.5v3M8 14h4"/></svg></span>
+          <h3>Планы, дела и напоминания</h3>
+          <p>Запишет встречи и задачи, напомнит о важном, пришлёт утреннюю сводку и сам выполнит отложенное задание по расписанию.</p>
+          <span class="say">Напомни завтра в 9 утра позвонить на склад и каждый понедельник присылать сводку</span>
         </div>
       </div>
+      <div class="howto">
+        <div class="step"><b>Шаг 1</b><h3>Скачайте и установите</h3><p>Один установщик для Windows. Приложение само поднимет всё нужное — ничего настраивать вручную не нужно.</p></div>
+        <div class="step"><b>Шаг 2</b><h3>Откройте мини-чат</h3><p>Нажмите Ctrl+Shift+Space — маленькое окно появится поверх любых программ. Для звонка нажмите «позвони» в чате.</p></div>
+        <div class="step"><b>Шаг 3</b><h3>Скажите, что нужно</h3><p>Напишите или продиктуйте задачу обычными словами. Если агенту что-то неясно, он уточнит; готовое покажет в окне.</p></div>
+      </div>
+      <p class="scenNote">Всё считается и хранится на вашем компьютере. Аккаунты Google, Яндекса, Telegram и соцсетей подключаете сами в разделе «Интеграции» — и можете отключить в любой момент.</p>
     </div>
   </section>
 
@@ -403,7 +461,7 @@
         <a class="flink" href="#features">Возможности</a>
         <a class="flink" href="#shots">Как выглядит</a>
         <a class="flink" href="#download">Скачать</a>
-        <a class="flink" href="#meta">Meta и Threads</a>
+        <a class="flink" href="#scenarios">Сценарии</a>
       </div>
       <div>
         <h4>Документы</h4>
