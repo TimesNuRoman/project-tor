@@ -1,4 +1,4 @@
-import { visibleStreamText, type CustomToolDef, type Document, type ForumPost, type ForumThread } from '@panel/core';
+import { lenientJson, visibleStreamText, type CustomToolDef, type Document, type ForumPost, type ForumThread } from '@panel/core';
 import { reasoningEffort, supportsEffort, thinkingBudget, type ReasoningLevel } from './reasoning';
 import { estimatePromptTokens, estimateTokens, trackAiUsage } from './aiUsage';
 import {
@@ -335,6 +335,20 @@ function imageSize(aspectRatio: string): { w: number; h: number } {
   }
 }
 
+/** Аргументы вызова инструмента: строгий JSON, а если модель написала «настоящие» переводы строк внутри строки — мягкий разбор (lenientJson). */
+function parseToolArgs(raw: unknown): Record<string, unknown> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw as Record<string, unknown>;
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const p = JSON.parse(raw) as unknown;
+    if (p && typeof p === 'object' && !Array.isArray(p)) return p as Record<string, unknown>;
+  } catch {
+    /* пробуем мягкий разбор */
+  }
+  const fixed = lenientJson(raw);
+  return fixed && typeof fixed === 'object' && !Array.isArray(fixed) ? (fixed as Record<string, unknown>) : {};
+}
+
 export const api = {
   /** МиниMax через нативный эндпоинт с function calling (OpenAI-стиль). */
   async directMiniMaxToolsChat(
@@ -440,7 +454,7 @@ export const api = {
   const toolCalls = Array.from(byIndex.values()).map((c) => {
     let input: Record<string, unknown> = {};
     try {
-      input = c.json ? (JSON.parse(c.json) as Record<string, unknown>) : {};
+      input = parseToolArgs(c.json);
     } catch {
       input = {};
     }
@@ -555,11 +569,7 @@ export const api = {
         .map((c) => {
           let input: Record<string, unknown> = {};
           const args = c?.function?.arguments;
-          try {
-            input = typeof args === 'string' ? (args ? JSON.parse(args) : {}) : args && typeof args === 'object' ? args : {};
-          } catch {
-            input = {};
-          }
+          input = typeof args === 'string' ? parseToolArgs(args) : args && typeof args === 'object' && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
           return { id: String(c?.id ?? ''), name: String(c?.function?.name ?? ''), input };
         })
         .filter((c) => c.name);
@@ -643,7 +653,7 @@ export const api = {
     const toolCalls = Array.from(byIndex.values()).map((c) => {
       let input: Record<string, unknown> = {};
       try {
-        input = c.json ? (JSON.parse(c.json) as Record<string, unknown>) : {};
+        input = parseToolArgs(c.json);
       } catch {
         input = {};
       }
@@ -890,7 +900,7 @@ export const api = {
     const toolCalls = Array.from(byIndex.values()).map((c) => {
       let input: Record<string, unknown> = {};
       try {
-        input = c.json ? (JSON.parse(c.json) as Record<string, unknown>) : {};
+        input = parseToolArgs(c.json);
       } catch {
         input = {};
       }
@@ -1011,7 +1021,7 @@ export const api = {
     const toolCalls = Array.from(byIndex.values()).map((c) => {
       let input: Record<string, unknown> = {};
       try {
-        input = c.json ? (JSON.parse(c.json) as Record<string, unknown>) : {};
+        input = parseToolArgs(c.json);
       } catch {
         input = {};
       }
@@ -1238,7 +1248,7 @@ export const api = {
             if (cur) {
               let input: Record<string, unknown> = {};
               try {
-                input = cur.json ? (JSON.parse(cur.json) as Record<string, unknown>) : {};
+                input = parseToolArgs(cur.json);
               } catch {
                 input = {};
               }

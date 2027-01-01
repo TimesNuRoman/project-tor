@@ -19,6 +19,7 @@ import {
   findOnAnySheet,
   parseToolCalls,
   runTool,
+  lenientJson,
   showMime,
   shownTextFile,
   storageFileName,
@@ -2432,11 +2433,24 @@ async function runBatchCalls(
 ): Promise<{ doc: Document; summary: string; image?: string }> {
   let raw: unknown = input?.calls ?? input?.steps ?? input?.tools;
   if (typeof raw === 'string') {
-    try {
-      raw = JSON.parse(raw);
-    } catch {
-      raw = null;
-    }
+    // Модель любит pretty-printed JSON с настоящими переводами строк и в заборах — разбираем мягко.
+    const text = raw.trim().replace(/^```(?:json|tool|javascript)?\s*/i, '').replace(/\s*```$/, '');
+    const parsed = lenientJson(text) ?? (() => {
+      try {
+        return JSON.parse(text) as unknown;
+      } catch {
+        return null;
+      }
+    })();
+    raw = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { calls?: unknown }).calls)
+        ? (parsed as { calls: unknown[] }).calls
+        : null;
+  } else if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const o = raw as { calls?: unknown; steps?: unknown };
+    if (Array.isArray(o.calls)) raw = o.calls;
+    else if (Array.isArray(o.steps)) raw = o.steps;
   }
   const hint =
     'batch: нужен JSON-массив calls вида [{"tool":"web_search","args":{"query":"…"}},{"tool":"read_page","args":{"url":"…"}}].';

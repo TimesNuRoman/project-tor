@@ -3720,15 +3720,17 @@ export function parseDSMLCalls(text: string): ToolCall[] {
       //     так делает DeepSeek, и строки помечает атрибутом string="true".
       if (pname === 'args' || pname === 'arguments' || pname === 'input' || pname === 'parameters') {
         if (raw.startsWith('{') || raw.startsWith('[')) {
+          let parsed: unknown = null;
           try {
-            const parsed = JSON.parse(raw) as unknown;
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              Object.assign(args, parsed as Record<string, unknown>);
-            } else {
-              args[pname] = parsed;
-            }
+            parsed = JSON.parse(raw) as unknown;
           } catch {
-            args[pname] = raw;
+            // Модель пишет настоящие переводы строк внутри строк (например, pretty-JSON в calls) — чиним.
+            parsed = lenientJson(raw);
+          }
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            Object.assign(args, parsed as Record<string, unknown>);
+          } else {
+            args[pname] = parsed ?? raw;
           }
         } else if (raw) {
           args[pname] = raw;
@@ -3743,7 +3745,8 @@ export function parseDSMLCalls(text: string): ToolCall[] {
         try {
           args[pname] = JSON.parse(raw);
         } catch {
-          args[pname] = raw;
+          const fixed = lenientJson(raw);
+          args[pname] = fixed ?? raw;
         }
       }
     }
