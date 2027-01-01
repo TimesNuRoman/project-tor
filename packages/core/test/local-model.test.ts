@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   LOCAL_MODEL_CATALOG,
+  isMiniCompatible,
+  isReasoningModel,
   LOCAL_MODEL_KINDS,
   LOCAL_PREFIX,
   detectPlatform,
@@ -60,6 +62,33 @@ describe('каталог локальных моделей', () => {
     expect(LOCAL_MODEL_CATALOG.some((m) => m.minRamGb >= 16)).toBe(true);
   });
 
+
+  it('моделей много, и среди них много совместимых с мини-чатом', () => {
+    expect(LOCAL_MODEL_CATALOG.length).toBeGreaterThanOrEqual(40);
+    const withTools = LOCAL_MODEL_CATALOG.filter((m) => m.tools).length;
+    const withReasoning = LOCAL_MODEL_CATALOG.filter((m) => isReasoningModel(m)).length;
+    const miniOk = LOCAL_MODEL_CATALOG.filter((m) => isMiniCompatible(m)).length;
+    expect(withTools).toBeGreaterThanOrEqual(30);
+    expect(withReasoning).toBeGreaterThanOrEqual(15);
+    expect(miniOk).toBeGreaterThanOrEqual(25);
+    // у мини-чат совместимых есть и текст, и инструменты
+    for (const m of LOCAL_MODEL_CATALOG.filter((x) => isMiniCompatible(x))) {
+      expect(m.tools).toBe(true);
+      expect(m.chat ?? true).toBe(true);
+    }
+  });
+
+  it('фильтры по размышлениям и мини-чату', () => {
+    const reasoning = filterLocalModels(LOCAL_MODEL_CATALOG, { reasoningOnly: true });
+    expect(reasoning.length).toBeGreaterThan(0);
+    expect(reasoning.every((m) => isReasoningModel(m))).toBe(true);
+    const mini = filterLocalModels(LOCAL_MODEL_CATALOG, { miniOnly: true });
+    expect(mini.length).toBeGreaterThan(0);
+    expect(mini.every((m) => isMiniCompatible(m))).toBe(true);
+    // поиск понимает слова «размышления» и «мини-чат»
+    expect(filterLocalModels(LOCAL_MODEL_CATALOG, { query: 'размышления' }).length).toBeGreaterThan(0);
+    expect(filterLocalModels(LOCAL_MODEL_CATALOG, { query: 'мини-чат' }).length).toBeGreaterThan(0);
+  });
   it('названия категорий для интерфейса', () => {
     expect(kindTitle('text')).toBe('Тексты и чат');
     expect(kindTitle('code')).toBe('Код');
@@ -106,8 +135,10 @@ describe('поиск и фильтры каталога', () => {
     expect(light.length).toBeGreaterThan(0);
     expect(light.every((m) => m.minRamGb <= 4)).toBe(true);
     expect(light.length).toBeLessThan(LOCAL_MODEL_CATALOG.length);
-    const heavy = filterLocalModels(LOCAL_MODEL_CATALOG, { maxRamGb: 16 });
-    expect(heavy.length).toBe(LOCAL_MODEL_CATALOG.length);
+    const fits16 = filterLocalModels(LOCAL_MODEL_CATALOG, { maxRamGb: 16 });
+    expect(fits16.length).toBeLessThan(LOCAL_MODEL_CATALOG.length);
+    // есть и тяжёлые модели — для машин побольше
+    expect(LOCAL_MODEL_CATALOG.some((m) => m.minRamGb > 16)).toBe(true);
   });
 
   it('только установленные и комбинация условий', () => {

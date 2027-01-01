@@ -45,6 +45,12 @@ export interface LocalModelSpec {
   minRamGb: number;
   /** Умеет вызывать инструменты. */
   tools: boolean;
+  /** Умеет обычный текстовый чат (по умолчанию — да). */
+  chat?: boolean;
+  /** Умеет показывать размышления (thinking). */
+  reasoning?: boolean;
+  /** Полностью совместима с мини-чатом: текст + инструменты (+ размышления, если умеет). */
+  mini?: boolean;
   /** Категории: для чего модель лучше подходит. */
   kinds: LocalModelKind[];
   /** Слова для поиска: «код», «русский язык», «лёгкая» и т.п. */
@@ -190,6 +196,9 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     note: 'С режимом размышлений и вызовом инструментов',
     minRamGb: 4,
     tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
     kinds: ['text', 'reasoning'],
     tags: ['размышления', 'инструменты']
   },
@@ -204,6 +213,9 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     note: 'Проверенная универсальная 3B: тексты и короткие задачи',
     minRamGb: 6,
     tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
     kinds: ['text'],
     tags: ['универсальная', 'meta', 'инструменты']
   },
@@ -245,8 +257,11 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     params: '4B',
     note: 'Хорошие тексты и краткие пересказы',
     minRamGb: 6,
-    tools: false,
-    kinds: ['text'],
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
     tags: ['тексты', 'google']
   },
   {
@@ -259,8 +274,11 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     params: '3.8B',
     note: 'Маленькая, но любит пошаговые рассуждения',
     minRamGb: 6,
-    tools: false,
-    kinds: ['text', 'reasoning'],
+    tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
+    kinds: ['text'],
     tags: ['рассуждения', 'microsoft']
   },
   {
@@ -274,6 +292,9 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     note: 'Сильная универсальная: тексты, рассуждения, инструменты',
     minRamGb: 6,
     tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
     kinds: ['text', 'reasoning'],
     tags: ['размышления', 'универсальная', 'инструменты']
   },
@@ -302,6 +323,9 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     note: 'Лучший код в каталоге: заметно точнее 3B',
     minRamGb: 10,
     tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
     kinds: ['code'],
     tags: ['код', 'крупная', 'инструменты']
   },
@@ -344,6 +368,9 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     note: 'Проверенная универсальная 8B: тексты и задачи',
     minRamGb: 10,
     tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
     kinds: ['text'],
     tags: ['универсальная', 'meta', 'крупная', 'инструменты']
   },
@@ -358,6 +385,9 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     note: 'Сильный универсал с режимом размышлений',
     minRamGb: 10,
     tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
     kinds: ['text', 'reasoning'],
     tags: ['размышления', 'универсальная', 'крупная', 'инструменты']
   },
@@ -388,7 +418,347 @@ export const LOCAL_MODEL_CATALOG: LocalModelSpec[] = [
     tools: true,
     kinds: ['text', 'reasoning'],
     tags: ['размышления', 'максимум качества', 'крупная', 'инструменты']
-  }
+  },
+  {
+    id: 'qwen3-32b',
+    title: 'Qwen3 32B',
+    file: 'Qwen3-32B-Q4_K_M.gguf',
+    repo: 'unsloth/Qwen3-32B-GGUF',
+    sizeBytes: 19762150048,
+    quant: 'Q4_K_M',
+    params: '32B',
+    note: 'Максимум качества Qwen: для машин от 24 ГБ RAM',
+    minRamGb: 24,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'крупная', 'максимум качества']
+  },
+  {
+    id: 'qwen3-30b-a3b',
+    title: 'Qwen3 30B-A3B ( Instruct )',
+    file: 'Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf',
+    repo: 'unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF',
+    sizeBytes: 18556686752,
+    quant: 'Q4_K_M',
+    params: '30B-A3B',
+    note: 'Моно: 30B весит, а работают 3B — быстро и с инструментами',
+    minRamGb: 22,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'быстрая', 'крупная']
+  },
+  {
+    id: 'qwen3-30b-a3b-thinking',
+    title: 'Qwen3 30B-A3B Thinking',
+    file: 'Qwen3-30B-A3B-Thinking-2507-Q4_K_M.gguf',
+    repo: 'unsloth/Qwen3-30B-A3B-Thinking-2507-GGUF',
+    sizeBytes: 18556686752,
+    quant: 'Q4_K_M',
+    params: '30B-A3B',
+    note: 'Размышления на максимуме: показывает ход мысли в мини-чате',
+    minRamGb: 22,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'крупная']
+  },
+  {
+    id: 'qwen3-coder-30b-a3b',
+    title: 'Qwen3 Coder 30B-A3B',
+    file: 'Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf',
+    repo: 'unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF',
+    sizeBytes: 18556689568,
+    quant: 'Q4_K_M',
+    params: '30B-A3B',
+    note: 'Код и инструменты: правит проект целиком',
+    minRamGb: 22,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['code', 'text'],
+    tags: ['код', 'инструменты', 'мини-чат', 'правки']
+  },
+  {
+    id: 'qwen2.5-coder-32b',
+    title: 'Qwen2.5 Coder 32B',
+    file: 'Qwen2.5-Coder-32B-Instruct-Q4_K_M.gguf',
+    repo: 'unsloth/Qwen2.5-Coder-32B-Instruct-GGUF',
+    sizeBytes: 19851335840,
+    quant: 'Q4_K_M',
+    params: '32B',
+    note: 'Сильный код без размышлений: для машин от 24 ГБ RAM',
+    minRamGb: 24,
+    tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
+    kinds: ['code'],
+    tags: ['код', 'инструменты', 'мини-чат', 'крупная']
+  },
+  {
+    id: 'gemma-3-270m',
+    title: 'Gemma 3 270M',
+    file: 'gemma-3-270m-it-Q4_K_M.gguf',
+    repo: 'unsloth/gemma-3-270m-it-GGUF',
+    sizeBytes: 253115424,
+    quant: 'Q4_K_M',
+    params: '270M',
+    note: 'Совсем маленькая: размышления и инструменты даже на слабом ПК',
+    minRamGb: 2,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'лёгкая', 'для слабых ПК']
+  },
+  {
+    id: 'gemma-3-12b',
+    title: 'Gemma 3 12B',
+    file: 'google_gemma-3-12b-it-Q4_K_M.gguf',
+    repo: 'bartowski/google_gemma-3-12b-it-GGUF',
+    sizeBytes: 7300575264,
+    quant: 'Q4_K_M',
+    params: '12B',
+    note: 'Много размышлений и инструментов: для машин от 10 ГБ RAM',
+    minRamGb: 10,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'google', 'максимум качества']
+  },
+  {
+    id: 'gemma-3-27b',
+    title: 'Gemma 3 27B',
+    file: 'google_gemma-3-27b-it-Q4_K_M.gguf',
+    repo: 'bartowski/google_gemma-3-27b-it-GGUF',
+    sizeBytes: 16546404992,
+    quant: 'Q4_K_M',
+    params: '27B',
+    note: 'Тяжёлая, но с размышлениями и инструментами: от 20 ГБ RAM',
+    minRamGb: 20,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'google', 'крупная']
+  },
+  {
+    id: 'llama-3.3-70b',
+    title: 'Llama 3.3 70B',
+    file: 'Llama-3.3-70B-Instruct-Q4_K_M.gguf',
+    repo: 'unsloth/Llama-3.3-70B-Instruct-GGUF',
+    sizeBytes: 42520398432,
+    quant: 'Q4_K_M',
+    params: '70B',
+    note: 'Мощная текстовая модель с инструментами: нужно 44 ГБ RAM',
+    minRamGb: 44,
+    tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
+    kinds: ['text'],
+    tags: ['инструменты', 'мини-чат', 'крупная', 'максимум качества']
+  },
+  {
+    id: 'mistral-nemo-12b',
+    title: 'Mistral Nemo 12B',
+    file: 'Mistral-Nemo-Instruct-2407.Q4_K_M.gguf',
+    repo: 'unsloth/Mistral-Nemo-Instruct-2407-GGUF',
+    sizeBytes: 7477204512,
+    quant: 'Q4_K_M',
+    params: '12B',
+    note: 'Сильный текст и инструменты, уверенный русский',
+    minRamGb: 10,
+    tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
+    kinds: ['text'],
+    tags: ['инструменты', 'мини-чат', 'русский язык', 'mistral']
+  },
+  {
+    id: 'devstral-small-24b',
+    title: 'Devstral Small 24B',
+    file: 'Devstral-Small-2507-Q4_K_M.gguf',
+    repo: 'unsloth/Devstral-Small-2507-GGUF',
+    sizeBytes: 14333918432,
+    quant: 'Q4_K_M',
+    params: '24B',
+    note: 'Агент для кода: сам ходит по репозиторию и правит файлы',
+    minRamGb: 18,
+    tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
+    kinds: ['code'],
+    tags: ['код', 'инструменты', 'мини-чат', 'репозиторий']
+  },
+  {
+    id: 'r1-distill-qwen-7b',
+    title: 'DeepSeek R1 Distill Qwen 7B',
+    file: 'DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf',
+    repo: 'unsloth/DeepSeek-R1-Distill-Qwen-7B-GGUF',
+    sizeBytes: 4683073248,
+    quant: 'Q4_K_M',
+    params: '7B',
+    note: 'Размышления с вызовами инструментов: полноценный мини-чат',
+    minRamGb: 8,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'deepseek', 'логика']
+  },
+  {
+    id: 'r1-distill-qwen-14b',
+    title: 'DeepSeek R1 Distill Qwen 14B',
+    file: 'DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf',
+    repo: 'unsloth/DeepSeek-R1-Distill-Qwen-14B-GGUF',
+    sizeBytes: 8988109984,
+    quant: 'Q4_K_M',
+    params: '14B',
+    note: 'Размышления глубже: логика и инструменты на 12 ГБ RAM',
+    minRamGb: 12,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'deepseek', 'логика']
+  },
+  {
+    id: 'r1-distill-llama-8b',
+    title: 'DeepSeek R1 Distill Llama 8B',
+    file: 'DeepSeek-R1-Distill-Llama-8B-Q4_K_M.gguf',
+    repo: 'unsloth/DeepSeek-R1-Distill-Llama-8B-GGUF',
+    sizeBytes: 4920737216,
+    quant: 'Q4_K_M',
+    params: '8B',
+    note: 'Размышления без вызовов инструментов: для обычного чата',
+    minRamGb: 8,
+    tools: false,
+    chat: true,
+    reasoning: true,
+    mini: false,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'deepseek', 'логика']
+  },
+  {
+    id: 'gpt-oss-20b',
+    title: 'GPT-OSS 20B',
+    file: 'gpt-oss-20b-Q4_K_M.gguf',
+    repo: 'unsloth/gpt-oss-20b-GGUF',
+    sizeBytes: 11624759488,
+    quant: 'Q4_K_M',
+    params: '20B',
+    note: 'Размышления и инструменты в одной модели: эталон для мини-чата',
+    minRamGb: 16,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'максимум качества']
+  },
+  {
+    id: 'phi-4-14b',
+    title: 'Phi-4 14B',
+    file: 'phi-4-Q4_K_M.gguf',
+    repo: 'unsloth/phi-4-GGUF',
+    sizeBytes: 8890306112,
+    quant: 'Q4_K_M',
+    params: '14B',
+    note: 'Логичная речь и инструменты: хорошо работает с кодом',
+    minRamGb: 12,
+    tools: true,
+    chat: true,
+    reasoning: false,
+    mini: true,
+    kinds: ['text', 'code'],
+    tags: ['инструменты', 'мини-чат', 'microsoft', 'универсальная']
+  },
+  {
+    id: 'smollm3-3b',
+    title: 'SmolLM3 3B',
+    file: 'SmolLM3-3B-Q4_K_M.gguf',
+    repo: 'unsloth/SmolLM3-3B-GGUF',
+    sizeBytes: 1915306528,
+    quant: 'Q4_K_M',
+    params: '3B',
+    note: 'Размышления и инструменты в 3B: честный мини-чат на слабом ПК',
+    minRamGb: 5,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'лёгкая']
+  },
+  {
+    id: 'lfm2-1.2b',
+    title: 'LFM2 1.2B',
+    file: 'LFM2-1.2B-Q4_K_M.gguf',
+    repo: 'unsloth/LFM2-1.2B-GGUF',
+    sizeBytes: 730893024,
+    quant: 'Q4_K_M',
+    params: '1.2B',
+    note: 'Гибрид размышлений и инструментов: меньше гигабайта',
+    minRamGb: 3,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'лёгкая', 'для слабых ПК']
+  },
+  {
+    id: 'magistral-small-24b',
+    title: 'Magistral Small 24B',
+    file: 'Magistral-Small-2509-Q4_K_M.gguf',
+    repo: 'unsloth/Magistral-Small-2509-GGUF',
+    sizeBytes: 14333913280,
+    quant: 'Q4_K_M',
+    params: '24B',
+    note: 'Размышления и инструменты Mistral: уверенный русский',
+    minRamGb: 18,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'русский язык', 'mistral']
+  },
+  {
+    id: 'granite-4-tiny',
+    title: 'Granite 4.0 H Tiny',
+    file: 'granite-4.0-h-tiny-Q4_K_M.gguf',
+    repo: 'ibm-granite/granite-4.0-h-tiny-GGUF',
+    sizeBytes: 4230976352,
+    quant: 'Q4_K_M',
+    params: '3B',
+    note: 'Гибрид: размышления и инструменты, компактный размер',
+    minRamGb: 6,
+    tools: true,
+    chat: true,
+    reasoning: true,
+    mini: true,
+    kinds: ['text', 'reasoning'],
+    tags: ['размышления', 'инструменты', 'мини-чат', 'ibm', 'универсальная']
+  },
 ];
 
 /** Прямая ссылка на файл модели. */
@@ -401,6 +771,25 @@ export function findModel(id: string): LocalModelSpec | undefined {
   return LOCAL_MODEL_CATALOG.find((m) => m.id === id);
 }
 
+/** Умеет модель показывать размышления (thinking). */
+export function isReasoningModel(model: LocalModelSpec): boolean {
+  return model.reasoning ?? model.kinds.includes('reasoning');
+}
+
+/** Умеет модель обычный текстовый чат. */
+export function isChatModel(model: LocalModelSpec): boolean {
+  return model.chat ?? true;
+}
+
+/**
+ * Полностью совместима с мини-чатом: текст + вызовы инструментов.
+ * Мини-чат зовёт модель тем же протоколом, что и большой агент, поэтому без
+ * function calling модель в нём только разговаривает.
+ */
+export function isMiniCompatible(model: LocalModelSpec): boolean {
+  return model.mini ?? (isChatModel(model) && model.tools);
+}
+
 /** Отбор моделей каталога: поиск, категория, инструменты, память, установленные. */
 export interface LocalModelFilter {
   /** Поиск по названию, заметке, тегам и репозиторию (все слова должны найтись). */
@@ -409,6 +798,10 @@ export interface LocalModelFilter {
   kind?: LocalModelKind | 'all';
   /** Только модели с инструментами. */
   toolsOnly?: boolean;
+  /** Только модели с размышлениями. */
+  reasoningOnly?: boolean;
+  /** Только модели, полностью совместимые с мини-чатом. */
+  miniOnly?: boolean;
   /** Только те, что поместятся в столько ГБ RAM. */
   maxRamGb?: number;
   /** Только установленные (список имён файлов). */
@@ -429,6 +822,8 @@ export function filterLocalModels(
   return list.filter((m) => {
     if (f.kind && f.kind !== 'all' && !m.kinds.includes(f.kind)) return false;
     if (f.toolsOnly && !m.tools) return false;
+    if (f.reasoningOnly && !isReasoningModel(m)) return false;
+    if (f.miniOnly && !isMiniCompatible(m)) return false;
     if (f.maxRamGb && m.minRamGb > f.maxRamGb) return false;
     if (f.installedOnly && !(f.installedFiles ?? []).includes(m.file)) return false;
     if (!tokens.length) return true;
@@ -441,7 +836,9 @@ export function filterLocalModels(
       m.repo,
       m.tags.join(' '),
       m.kinds.map(kindTitle).join(' '),
-      m.tools ? 'инструменты tools' : ''
+      m.tools ? 'инструменты tools' : '',
+      isReasoningModel(m) ? 'размышления thinking reasoning' : '',
+      isMiniCompatible(m) ? 'мини-чат mini чат' : ''
     ]
       .join(' ')
       .toLowerCase();

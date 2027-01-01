@@ -23,6 +23,8 @@ import {
   formatBytes,
   formatCtx,
   gpuLabel,
+  isMiniCompatible,
+  isReasoningModel,
   localModelKey,
   recommendedRuntimeVariant,
   runtimeVariantOptions,
@@ -60,6 +62,8 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
   const [query, setQuery] = useState('');
   const [kind, setKind] = useState<LocalModelKind | 'all'>('all');
   const [toolsOnly, setToolsOnly] = useState(false);
+  const [reasoningOnly, setReasoningOnly] = useState(false);
+  const [miniOnly, setMiniOnly] = useState(false);
   const [fitOnly, setFitOnly] = useState(false);
   // Hugging Face: поиск и GGUF-файлы
   const [hfQuery, setHfQuery] = useState('');
@@ -280,16 +284,20 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
   const baseFilter = {
     query,
     toolsOnly,
+    reasoningOnly,
+    miniOnly,
     maxRamGb: fitOnly ? ramGb : undefined
   };
   const visible = filterLocalModels(LOCAL_MODEL_CATALOG, { ...baseFilter, kind });
   const kindCount = (k: LocalModelKind | 'all') =>
     filterLocalModels(LOCAL_MODEL_CATALOG, { ...baseFilter, kind: k }).length;
-  const hasFilters = !!query.trim() || kind !== 'all' || toolsOnly || fitOnly;
+  const hasFilters = !!query.trim() || kind !== 'all' || toolsOnly || reasoningOnly || miniOnly || fitOnly;
   const resetFilters = () => {
     setQuery('');
     setKind('all');
     setToolsOnly(false);
+    setReasoningOnly(false);
+    setMiniOnly(false);
     setFitOnly(false);
   };
 
@@ -608,6 +616,26 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
                   {toolsOnly ? <Icon name="check" size={12} /> : null}
                   Инструменты
                 </button>
+                <button
+                  className={'lm-filter is-opt' + (reasoningOnly ? ' is-on' : '')}
+                  data-lm="reasoning"
+                  aria-pressed={reasoningOnly}
+                  onClick={() => setReasoningOnly((v) => !v)}
+                  title="Модели, которые умеют показывать ход мысли (thinking)"
+                >
+                  {reasoningOnly ? <Icon name="check" size={12} /> : null}
+                  Размышления
+                </button>
+                <button
+                  className={'lm-filter is-opt' + (miniOnly ? ' is-on' : '')}
+                  data-lm="mini"
+                  aria-pressed={miniOnly}
+                  onClick={() => setMiniOnly((v) => !v)}
+                  title="Полностью совместимы с мини-чатом: текст + размышления + вызовы инструментов"
+                >
+                  {miniOnly ? <Icon name="check" size={12} /> : null}
+                  Для мини-чата
+                </button>
                 {ramGb ? (
                   <button
                     className={'lm-filter is-opt' + (fitOnly ? ' is-on' : '')}
@@ -640,6 +668,8 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
                               {KIND_SHORT[k]}
                             </span>
                           ))}
+                          {isReasoningModel(spec) ? <span className="lm-tag">размышления</span> : null}
+                          {isMiniCompatible(spec) ? <span className="lm-tag is-mini">мини-чат</span> : null}
                           {spec.tools ? <span className="lm-tag">инструменты</span> : null}
                           {has ? <span className="lm-chip is-ok">установлена</span> : null}
                           {active ? <span className="lm-chip is-ok">выбрана</span> : null}
