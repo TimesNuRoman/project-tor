@@ -835,6 +835,7 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
                           {filesState?.files.map((f) => {
                             const has = installed(f.name);
                             const running = jobOf('HF: ' + f.name);
+                            const active = chatModel === localModelKey(f.name);
                             return (
                               <div key={f.file} className="lm-hf-file" data-hf-file={f.file}>
                                 <div className="lm-hf-file-main">
@@ -849,7 +850,25 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
                                 </div>
                                 <div className="lm-item-actions">
                                   {has ? (
-                                    <span className="lm-chip is-ok">установлена</span>
+                                    <>
+                                      <span className="lm-chip is-ok">установлена</span>
+                                      <button
+                                        className="lm-btn"
+                                        data-lm="hf-serve"
+                                        disabled={busy === f.name}
+                                        onClick={() => void serve(f.name)}
+                                      >
+                                        Запустить
+                                      </button>
+                                      <button
+                                        className="lm-btn is-primary"
+                                        data-lm="hf-use"
+                                        disabled={active}
+                                        onClick={() => useModel(f.name)}
+                                      >
+                                        {active ? 'Выбрана' : 'Использовать'}
+                                      </button>
+                                    </>
                                   ) : (
                                     <button
                                       className="lm-btn is-primary"
@@ -881,6 +900,11 @@ export default function LocalModels({ onPicked }: { onPicked?: (file: string) =>
                 Нажми «Популярные» или введи запрос — покажем GGUF-модели с Hugging Face.
               </div>
             ) : null}
+            <p className="lm-hf-note">
+              Для полной совместимости с мини-чатом бери модели с function calling: Qwen3, Gemma 3, Llama 3.1+,
+              Phi-4, Mistral, Devstral, SmolLM3, GPT-OSS. Файл скачивается напрямую с Hugging Face и кладётся в папку
+              моделей — дальше его можно запустить и выбрать как любую локальную модель.
+            </p>
           </section>
 
           {status.models.length ? (

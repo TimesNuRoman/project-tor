@@ -857,8 +857,22 @@ export function installHfModelJob(repo: string, file: string): Job {
       '/resolve/main/' +
       cleanFile.split('/').map(encodeURIComponent).join('/') +
       '?download=true';
+    // Размер файла у провайдера — сверяем после загрузки, чтобы поймать недокачанный файл.
+    let expected = 0;
+    try {
+      const head = await fetch(url, { method: 'HEAD', redirect: 'follow' });
+      expected = Number(head.headers.get('content-length') ?? 0) || 0;
+    } catch {
+      /* размер узнать не вышло — проверим по факту скачанного */
+    }
     try {
       await download(url, target, onProgress);
+      if (expected > 0) {
+        const got = statSync(target).size;
+        if (got !== expected) {
+          throw new Error('Файл скачался не полностью (' + got + ' из ' + expected + ' байт) — попробуй ещё раз');
+        }
+      }
     } catch (e) {
       const msg = String((e as Error)?.message || e);
       if (/HTTP (401|403)/.test(msg)) {
