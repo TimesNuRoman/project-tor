@@ -177,6 +177,13 @@ function tokens(s: string): string[] {
   return out;
 }
 
+/** Теги из любого вида: массив, строка через запятую или что-то ещё (старые записи). */
+function tagList(v: unknown): string[] {
+  if (Array.isArray(v)) return v.map((x) => String(x ?? '').trim()).filter(Boolean);
+  if (typeof v === 'string') return v.split(/[,;]+/).map((x) => x.trim()).filter(Boolean);
+  return [];
+}
+
 /** Совпадение слов по корню: первые 3–5 букв (падежи, окончания). */
 function matchWord(q: string, w: string): boolean {
   if (q === w) return true;
@@ -224,7 +231,7 @@ function fieldsOf(doc: VmDoc): DocFields {
   return {
     doc,
     titleWords: wordsOf(doc.title),
-    tagWords: wordsOf((doc.tags ?? []).join(' ') + ' ' + doc.where),
+    tagWords: wordsOf(tagList(doc.tags).join(' ') + ' ' + doc.where),
     textWords: wordsOf(doc.text + ' ' + (doc.context ?? '')),
     whereWords: wordsOf(doc.where)
   };
@@ -307,7 +314,7 @@ function rankDocs(qTokens: string[], qNormRaw: string, docs: VmDoc[]): { hits: S
     if (!matched) continue;
     const coverage = matchedW / totalW;
     const phraseHit =
-      qNorm.length >= 4 && norm(doc.title + ' ' + doc.text + ' ' + (doc.tags?.join(' ') ?? '')).includes(qNorm);
+      qNorm.length >= 4 && norm(doc.title + ' ' + doc.text + ' ' + tagList(doc.tags).join(' ')).includes(qNorm);
     if (phraseHit) score += 5;
     if (needSpecific && specialHit === 0) continue;
     if (qTokens.length > 1 && coverage < 0.4 && !phraseHit) continue;
@@ -501,7 +508,7 @@ function factDocs(onlyTask = false): VmDoc[] {
     text: f.text,
     at: Number(f.updatedAt || f.at) || 0,
     where: 'vMemory · ' + (f.kind || 'факт'),
-    tags: f.tags ?? [],
+    tags: tagList(f.tags),
     editKind: 'fact' as const,
     editText: f.text,
     ...(f.source ? { context: f.source } : {})
@@ -597,7 +604,7 @@ function manualDocs(): VmDoc[] {
     at: 0,
     where: 'Мануалы vMemory',
     role: 'Справка',
-    tags: m.tags
+    tags: tagList(m.tags)
   }));
 }
 
@@ -889,17 +896,20 @@ async function collectMemoryDocs(): Promise<VmDoc[]> {
     /* работаем с кэшем */
   }
   const st = knowledgeNow();
-  return (st.memory ?? []).map((m) => ({
-    id: 'memory:' + m.id,
-    scope: 'memory' as const,
-    title: m.title || 'Знание',
-    text: [m.body, (m.tags ?? []).length ? 'Теги: ' + (m.tags ?? []).join(', ') : ''].filter(Boolean).join('\n'),
-    at: Number(m.updatedAt || m.createdAt) || 0,
-    where: 'Хранилище знаний · ' + m.kind,
-    role: m.author === 'user' ? 'Пользователь' : 'Агент',
-    tags: m.tags,
-    ...(m.source ? { context: m.source } : {})
-  }));
+  return (st.memory ?? []).map((m) => {
+    const mt = tagList(m.tags);
+    return {
+      id: 'memory:' + m.id,
+      scope: 'memory' as const,
+      title: m.title || 'Знание',
+      text: [m.body, mt.length ? 'Теги: ' + mt.join(', ') : ''].filter(Boolean).join('\n'),
+      at: Number(m.updatedAt || m.createdAt) || 0,
+      where: 'Хранилище знаний · ' + m.kind,
+      role: m.author === 'user' ? 'Пользователь' : 'Агент',
+      tags: mt,
+      ...(m.source ? { context: m.source } : {})
+    };
+  });
 }
 
 async function collectProjectContext(): Promise<{ projects: VmDoc[] }> {
@@ -925,7 +935,7 @@ async function collectProjectContext(): Promise<{ projects: VmDoc[] }> {
     } catch {
       brief = '';
     }
-    const tags = (ref.tags ?? []).filter(Boolean);
+    const tags = tagList(ref.tags);
     projOut.push({
       id: 'project:' + ref.id,
       scope: 'projects',
@@ -1139,7 +1149,7 @@ function rememberFact(input: Record<string, unknown>): string {
       ...dup,
       title: title || dup.title,
       text: clip(text, 8000),
-      tags: [...new Set([...(dup.tags ?? []), ...tags])].slice(0, 12),
+      tags: [...new Set([...tagList(dup.tags), ...tags])].slice(0, 12),
       kind,
       updatedAt: now
     };
@@ -1614,7 +1624,7 @@ async function briefMemory(input: Record<string, unknown>): Promise<string> {
   if (rules.length < 3) {
     const more = all
       .filter((d) => d.scope === 'facts' && d.id !== 'layer:self' && !used.has(d.id))
-      .filter((d) => /preference|decision|rule|предпоч|решени|правил/i.test(d.where + ' ' + (d.tags ?? []).join(' ')))
+      .filter((d) => /preference|decision|rule|предпоч|решени|правил/i.test(d.where + ' ' + tagList(d.tags).join(' ')))
       .sort((a, b) => (b.at || 0) - (a.at || 0))
       .slice(0, 3 - rules.length);
     for (const d of more) {
@@ -1758,7 +1768,7 @@ function viewOf(d: VmDoc, qTokens: string[]): VmItemView {
     at: d.at,
     snippet: snippet(d.text, qTokens, 220),
     text: d.text,
-    ...(d.tags && d.tags.length ? { tags: d.tags } : {}),
+    ...(tagList(d.tags).length ? { tags: tagList(d.tags) } : {}),
     ...(d.editKind ? { editKind: d.editKind, editText: d.editText ?? d.text, ...(d.head ? { head: d.head } : {}) } : {})
   };
 }

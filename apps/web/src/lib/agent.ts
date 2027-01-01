@@ -70,6 +70,7 @@ import { VMEMORY_TOOL_SCHEMA, VM_LAYER_MAX_TOKENS, recordVmStep, runVmAction, vm
 import { PROJECTMAP_TOOL_SCHEMA, runMapAction, scheduleMapSync } from './projectMap';
 import { INSTAGRAM_TOOL_SCHEMA, runInstagramAction } from './igTool';
 import { DRIVE_TOOL_SCHEMA, runDriveAction } from './driveTool';
+import { GITHUB_TOOL_SCHEMA, runGitHubAction } from './githubTool';
 import { GOOGLE_TOOL_SCHEMA, runGoogleAction } from './googleTool';
 import { YANDEX_TOOL_SCHEMA, runYandexAction } from './yandexTool';
 import { VK_TOOL_SCHEMA, runVkAction } from './vkTool';
@@ -653,15 +654,16 @@ export const MINI_AGENT_SYSTEM =
   'Сам холст не рисуй: правки проекта — только через app или project_agent. Если просят открыть проект, раздел или нажать кнопку — это app, не computer. ' +
   'Инструменты: computer (экран, мышь, клавиатура, launch, exec; фоновый режим iso_browser и iso_*), dev (файлы, терминал), sandbox, web_search, read_page, weather, quick_search (быстрый поиск мини-агентом: батч запросов и выжимка) и quick_console (консольный мини-агент: батч команд и выжимка вывода) — оба по умолчанию в фоне, результат придёт сообщением, можно продолжать работу; show, notify, ' +
   'replay (save/run повторяемых действий), hosting, telegram и боты (bots, bot_create, bot_add, bot_info, bot_set, bot_commands, bot_webhook, bot_send, bot_updates, bot_remove; входящие ботам отвечай bot_send), instagram, drive, planner, schedule, ' +
-  'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, quick_search, quick_console, worker, branch, batch, subagent. ' +
+  'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, quick_search, quick_console, github (репозитории, дерево и чтение файлов, поиск code/repos/issues/commits/users, ишью, PR, коммиты, ветки, релизы, Actions, уведомления, api), worker, branch, batch, subagent. ' +
   'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть её и войти): ' +
+  'github — status, repo, repos, tree, files, read, search (code/repos/issues/commits/users), issues, issue, issue_create, issue_comment, issue_update, prs, pr, pr_create, pr_merge, commits, commit, branches, branch_create, releases, release, workflows, runs, run, dispatch, notifications, api; ' +
   'google — Gmail (gmail_search/gmail_get/gmail_send/gmail_labels), Google Drive (drive_search/drive_read/drive_upload/drive_mkdir), Google Поиск (search: query, site), Search Console (seo_sites/seo_query/seo_inspect), Analytics 4 (analytics_properties/analytics_report), PageSpeed (pagespeed); ' +
   'yandex — Почта (mail_search/mail_get/mail_send/mail_folders), Диск (disk_list/disk_search/disk_read/disk_upload/disk_mkdir), Яндекс Поиск (search), Вебмастер (webmaster_hosts/webmaster_summary/webmaster_queries/webmaster_index), Метрика (metrika_counters/metrika_report); ' +
   'vk — profile, wall_list, wall_post; tiktok — profile, videos. ' +
   'Правила: каждый вызов помечай label (3–8 слов); проверяй результат — ошибка или пусто не «готово»; ' +
   'независимые вызовы объединяй в batch; тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker; ' +
   'свежие факты ищи (web_search, read_page, weather) и ссылайся на источники; повторяй манеру пользователя; ' +
-  'GitHub — через консоль (computer exec или dev exec), токен в GH_TOKEN и GITHUB_TOKEN (в песочнице токенов нет); о багах Project Tor — bugreport. ' +
+  'GitHub — инструментом github (чтение и поиск: repo, tree, files, read, search, issues, pr, commits, runs и т.д.), локальный git/push — консолью (GH_TOKEN); о багах Project Tor — bugreport. ' +
   'vmemory — перед большой задачей сделай ОДИН вызов action=brief query=<задача>: он сразу даёт правила, знания, прошлые чаты, задачи, проект, мануалы и шаги; также search/recent/get по областям (scope=manuals — как пользоваться инструментами); remember сохраняет факт. ' +
   'Свой слой памяти в конце системного промта (до ' + VM_LAYER_MAX_TOKENS + ' токенов): vmemory action=layer — читать, layer_set — переписать, layer_add — дописать, layer_clear — очистить. Веди его сам: устойчивые правила и предпочтения пользователя.';
 
@@ -685,6 +687,7 @@ const MINI_AGENT_TOOLS = new Set([
   'web_search',
   'weather',
   'read_page',
+  'github',
   'google',
   'yandex',
   'vk',
@@ -1411,7 +1414,7 @@ const AGENT_ROLE =
   'vmemory — память приложения: прошлые чаты, знания, проекты, журнал шагов (scope=steps), мануалы; search — найти, remember — сохранить факт. ' +
   'У тебя есть свой слой памяти в конце системного промта (до ' + VM_LAYER_MAX_TOKENS + ' токенов): vmemory action=layer, layer_set, layer_add, layer_clear. Веди его сам: устойчивые правила работы и предпочтения пользователя. ' +
   'Каждый вызов помечай label (3–8 слов) — он пишется в журнал шагов. Тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker. ' +
-  'GitHub — через консоль (computer exec / dev exec): токен в GH_TOKEN и GITHUB_TOKEN, https://github.com/… авторизуется сам; в песочнице токенов нет. ' +
+  'GitHub — инструментом github (Интеграции → GitHub): repo=owner/name или короткое имя; action: repo/repos/tree/files/read/search (kind: code, repos, issues, commits, users)/issues/issue/issue_create/issue_comment/prs/pr/pr_create/pr_merge/commits/commit/branches/branch_create/releases/workflows/runs/run/dispatch/notifications/api. Сначала читай и ищи через github, а не гоняй curl в консоли; локальный git и push — через console (dev/computer, токен в GH_TOKEN). ' +
   'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть и войти): google — Gmail, Google Drive, Google Поиск, Search Console, Analytics 4, PageSpeed; yandex — Почта, Диск, Яндекс Поиск, Вебмастер, Метрика; drive — облачные диски; telegram, instagram, threads; vk — профиль и стена; tiktok — профиль и видео; hosting — SSH/SFTP, ISPmanager, Hoster.by, Cloudflare. ' +
   'Нужно быстро найти или выяснить (интернет, память, файлы, проект, поиск по приложению) — запусти quick_search question=…: мини-агент сам разошлёт запросы батчем и вернёт выжимку с ответом и источниками. ' +
   'Нужна рутина или диагностика в консоли (порты, процессы, диски, версии, поиск файлов, тесты, git) — запусти quick_console task=…: мини-агент выполнит команды батчем и пришлёт выжимку вывода. Оба работают в фоне по умолчанию — продолжай работу, результат придёт отдельным сообщением (нужен сразу — wait:true или action=wait id=…). ' +
@@ -1469,7 +1472,7 @@ const WORKER_TOOL_SCHEMA: ToolSchema = {
 };
 
 /** Что дать исполнителю по умолчанию и чего ему нельзя. */
-const WORKER_DEFAULT_TOOLS = ['dev', 'sandbox', 'computer', 'web_search', 'read_page', 'weather', 'show', 'search', 'vmemory', 'google', 'yandex', 'drive', 'hosting', 'telegram', 'instagram', 'vk', 'tiktok'];
+const WORKER_DEFAULT_TOOLS = ['dev', 'sandbox', 'computer', 'web_search', 'read_page', 'weather', 'show', 'search', 'vmemory', 'github', 'google', 'yandex', 'drive', 'hosting', 'telegram', 'instagram', 'vk', 'tiktok'];
 const WORKER_DENY_TOOLS = new Set(['worker', 'branch', 'subagent', 'batch']);
 const WORKER_CONTEXT_TOKENS = 40000;
 const WORKER_MAX_STEPS = 6;
@@ -1562,7 +1565,7 @@ const QUICK_CONSOLE_TOOL_SCHEMA: ToolSchema = {
 };
 
 const QUICK_MINI_TOOLS = new Set([
-  'web_search', 'read_page', 'weather', 'vmemory', 'search', 'projectmap', 'project', 'dev', 'computer', 'google', 'yandex', 'drive'
+  'web_search', 'read_page', 'weather', 'vmemory', 'search', 'projectmap', 'project', 'dev', 'computer', 'github', 'google', 'yandex', 'drive'
 ]);
 const QUICK_CONSOLE_TOOLS = new Set(['computer', 'dev', 'sandbox', 'projectmap', 'project']);
 
@@ -1572,6 +1575,7 @@ const QUICK_SEARCH_SYSTEM =
   'vmemory (action=brief query=<тема> или search: прошлые чаты, знания, заметки, мануалы, проекты); search (скиллы, плагины, знания, библиотека, проекты); ' +
   'projectmap (action=search — поиск файлов проекта и вне проекта) и dev (search/read/map — файлы и код проекта); ' +
   'computer (exec — только читающие команды для поиска файлов на компьютере: PowerShell Get-ChildItem/where.exe/findstr; iso_browser — фоновый браузер; ничего не менять и не кликать); ' +
+  'github (action=search kind=code/repos/issues/commits + query — поиск по GitHub, action=read/tree/files — чтение файлов репозитория, action=repo/issues/pr/commits — сведения); ' +
   'google (action=search — Google Поиск; другие действия только если вопрос именно про Gmail/Drive/Search Console/Analytics), yandex (action=search — Яндекс Поиск; другие действия если вопрос про Почту/Диск/Вебмастер/Метрику), drive. ' +
   'Работай батчем: сразу составь 2–6 конкретных запросов (русских и английских, разные формулировки) и отправь их одним шагом — web_search с queries:[…], vmemory с queries:[…], projectmap search — можно несколькими вызовами в одном шаге. ' +
   'Затем дочитай 1–3 самых полезных источника (read_page urls:[…]) и сразу отвечай. Ничего не создавай и не меняй, не публикуй, не задавай вопросов пользователю. ' +
@@ -1902,6 +1906,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(PROJECTMAP_TOOL_SCHEMA, 460, 46),
     compactIntegrationSchema(INSTAGRAM_TOOL_SCHEMA, 600, 46),
     compactIntegrationSchema(DRIVE_TOOL_SCHEMA, 600, 46),
+    compactIntegrationSchema(GITHUB_TOOL_SCHEMA, 900, 90),
     compactIntegrationSchema(GOOGLE_TOOL_SCHEMA, 760, 46),
     compactIntegrationSchema(YANDEX_TOOL_SCHEMA, 760, 46),
     compactIntegrationSchema(VK_TOOL_SCHEMA, 460, 40),
@@ -1955,7 +1960,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/скриншот|снимок экрана|экран|клик|мышк|мышь|блокнот|калькулятор|проводник|рабочий стол|курсор/i, ['computer']],
   [/открой|открыть|запусти|запустить|включи|приложени|программу|ярлык|exe\b|браузер|ютуб|youtube|телеграм/i, ['computer']],
   [/репл|сценар|макрос|однотипн|повторя|каждый (день|раз|утро|вечер)|автоматиз|запомни как/i, ['replay', 'computer']],
-  [/github|гитхаб|репозитор|\bissues?\b|\bpr\b|пулл|pull request|коммит|\bstars?\b|форк|мерж|git push/i, ['computer', 'dev', 'sandbox']],
+  [/github|гитхаб|репозитор|\bissues?\b|\bpr\b|пулл|pull request|коммит|\bstars?\b|форк|мерж|git push|workflow|actions\b|релиз|release|ветк|branch/i, ['github', 'computer', 'dev', 'sandbox']],
   [/хостинг|\bssh\b|sftp|ispmanager|хостера?|днс|\bdns\b|поддомен|выложи|залей|опубликуй|vps|облачн\w* сервер|файл\w* на сервер|сайт на хостинг|cloudflare|клаудфлейр|оранжев\w* облак|очист\w* кэш|кэш cloudflare/i, ['hosting']],
   [/телеграм|\btelegram\b|\bтг\b|в телегу|позвони|позвонить|звонок|набери|непрочитанн|перешл[иё]|сообщени\w* в чат|botfather|ботфатер|(?:^|[^а-яёa-z])бот(?:[а-яёa-z]*)(?![а-яёa-z])|send_photo|send_file|отправ\w*\s+(?:фото|картинк|скриншот|снимок|файл|вложени)|(?:фото|картинк|скриншот|файл)\w*\s+в\s+(?:чат|телеграм|тг)/i, ['telegram']],
   [/инстаграм|\bинст[аеуы]\b|\binsta\b|instagram|\bинсту\b|\bрилс|\breels?\b|карусел|подписчик\w* в инсте/i, ['instagram']],
@@ -2678,6 +2683,11 @@ async function applyCallRaw(
   // Облачный диск пользователя: Яндекс.Диск, Google Drive, Dropbox, OneDrive, WebDAV.
   if (name === 'drive') {
     const out = await runDriveAction(input ?? {});
+    return { doc: base, summary: out.summary };
+  }
+  // GitHub владельца: репозитории, файлы, поиск, ишью, PR, коммиты, релизы, Actions.
+  if (name === 'github') {
+    const out = await runGitHubAction(input ?? {});
     return { doc: base, summary: out.summary };
   }
   // Google: Gmail, Drive, Поиск, Search Console, Analytics, PageSpeed.
