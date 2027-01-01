@@ -204,22 +204,21 @@
   .navburger.is-open span:nth-child(2){opacity:0}
   .navburger.is-open span:nth-child(3){transform:translateY(-6px) rotate(-45deg)}
   .navmenu{display:none}
-  .navmenu-backdrop{display:none}
 
   @media (max-width:920px){
     .nav{height:58px}
     .nav a.navlink{display:none}
     .nav > .btn{display:none}
     .navburger{display:inline-flex}
-    .navmenu{display:flex;flex-direction:column;gap:2px;position:fixed;top:66px;left:16px;right:16px;max-width:420px;margin-left:auto;z-index:3;background:var(--panel);border:1px solid var(--line-2);border-radius:14px;padding:8px;box-shadow:0 28px 70px -28px rgba(17,21,27,.35)}
+    .navmenu{display:flex;flex-direction:column;position:fixed;top:59px;left:0;right:0;bottom:0;z-index:28;background:var(--bg);padding:6px 16px calc(18px + env(safe-area-inset-bottom));overflow-y:auto;overscroll-behavior:contain;animation:navmenuIn .18s ease}
     .navmenu[hidden]{display:none}
-    .navmenu__link{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:11px 12px;border-radius:9px;text-decoration:none;font-family:var(--ui);font-weight:600;font-size:14px;line-height:1.25;color:var(--text)}
-    .navmenu__link:hover{background:var(--panel-2)}
+    @keyframes navmenuIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}
+    .navmenu__link{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:16px 4px;border-bottom:1px solid var(--line);text-decoration:none;font-family:var(--ui);font-weight:700;font-size:17px;line-height:1.25;color:var(--text)}
+    .navmenu__link:active{color:var(--accent-2)}
     .navmenu__link--accent{color:var(--accent-2)}
-    .navmenu__sep{height:1px;background:var(--line);margin:5px 4px}
-    .navmenu__cta{margin-top:6px;width:100%;padding:12px 14px;font-size:13.5px}
-    .navmenu-backdrop{display:block;position:fixed;inset:0;z-index:1;background:rgba(17,21,27,.32);backdrop-filter:blur(2px)}
-    .navmenu-backdrop[hidden]{display:none}
+    .navmenu__link span{font-size:18px}
+    .navmenu__sep{display:none}
+    .navmenu__cta{margin-top:auto;width:100%;padding:15px 16px;font-size:14px}
     html.nav-open, html.nav-open body{overflow:hidden}
     .hero{padding:56px 16px 30px}
     .hero__stage{margin-top:36px}
@@ -267,18 +266,18 @@
       <span></span><span></span><span></span>
     </button>
   </div>
-  <div class="navmenu-backdrop" id="navMenuBackdrop" hidden></div>
-  <nav class="navmenu" id="navMenu" aria-label="Меню сайта" hidden>
-    <a class="navmenu__link" href="#features">Возможности</a>
-    <a class="navmenu__link" href="#shots">Как выглядит</a>
-    <a class="navmenu__link" href="#scenarios">Сценарии</a>
-    <a class="navmenu__link" href="#download">Скачать</a>
-    <div class="navmenu__sep" aria-hidden="true"></div>
-    <a class="navmenu__link navmenu__link--accent" href="/app/">Открыть веб-версию <span aria-hidden="true">→</span></a>
-    <a class="navmenu__link" href="/login">Войти</a>
-    <a class="btn btn--primary navmenu__cta" href="#download">Скачать для Windows</a>
-  </nav>
 </header>
+
+<nav class="navmenu" id="navMenu" aria-label="Меню сайта" hidden>
+  <a class="navmenu__link" href="#features">Возможности</a>
+  <a class="navmenu__link" href="#shots">Как выглядит</a>
+  <a class="navmenu__link" href="#scenarios">Сценарии</a>
+  <a class="navmenu__link" href="#download">Скачать</a>
+  <div class="navmenu__sep" aria-hidden="true"></div>
+  <a class="navmenu__link navmenu__link--accent" href="/app/">Открыть веб-версию <span aria-hidden="true">→</span></a>
+  <a class="navmenu__link" href="/login">Войти</a>
+  <a class="btn btn--primary navmenu__cta" href="#download">Скачать для Windows</a>
+</nav>
 
 <main id="top">
 
@@ -584,18 +583,15 @@
 (function () {
   var burger = document.getElementById('navBurger');
   var menu = document.getElementById('navMenu');
-  var backdrop = document.getElementById('navMenuBackdrop');
   if (!burger || !menu) return;
   function setOpen(open) {
     menu.hidden = !open;
-    if (backdrop) backdrop.hidden = !open;
     burger.classList.toggle('is-open', open);
     burger.setAttribute('aria-expanded', open ? 'true' : 'false');
     burger.setAttribute('aria-label', open ? 'Закрыть меню' : 'Открыть меню');
     document.documentElement.classList.toggle('nav-open', open);
   }
   burger.addEventListener('click', function () { setOpen(menu.hidden); });
-  if (backdrop) backdrop.addEventListener('click', function () { setOpen(false); });
   var links = menu.querySelectorAll('a');
   for (var i = 0; i < links.length; i++) links[i].addEventListener('click', function () { setOpen(false); });
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape' || e.keyCode === 27) setOpen(false); });
