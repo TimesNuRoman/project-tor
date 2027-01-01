@@ -587,6 +587,10 @@ export const MINI_AGENT_SYSTEM =
   'Инструменты: computer (экран, мышь, клавиатура, launch, exec; фоновый режим iso_browser и iso_*), dev (файлы, терминал), sandbox, web_search, read_page, weather, show, notify, ' +
   'replay (save/run повторяемых действий), hosting, telegram и боты (bots, bot_create, bot_add, bot_info, bot_set, bot_commands, bot_webhook, bot_send, bot_updates, bot_remove; входящие ботам отвечай bot_send), instagram, drive, planner, schedule, ' +
   'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, worker, branch, batch, subagent. ' +
+  'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть её и войти): ' +
+  'google — Gmail (gmail_search/gmail_get/gmail_send/gmail_labels), Google Drive (drive_search/drive_read/drive_upload/drive_mkdir), Google Поиск (search: query, site), Search Console (seo_sites/seo_query/seo_inspect), Analytics 4 (analytics_properties/analytics_report), PageSpeed (pagespeed); ' +
+  'yandex — Почта (mail_search/mail_get/mail_send/mail_folders), Диск (disk_list/disk_search/disk_read/disk_upload/disk_mkdir), Яндекс Поиск (search), Вебмастер (webmaster_hosts/webmaster_summary/webmaster_queries/webmaster_index), Метрика (metrika_counters/metrika_report); ' +
+  'vk — profile, wall_list, wall_post; tiktok — profile, videos. ' +
   'Правила: каждый вызов помечай label (3–8 слов); проверяй результат — ошибка или пусто не «готово»; ' +
   'независимые вызовы объединяй в batch; тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker; ' +
   'свежие факты ищи (web_search, read_page, weather) и ссылайся на источники; повторяй манеру пользователя; ' +
@@ -614,6 +618,10 @@ const MINI_AGENT_TOOLS = new Set([
   'web_search',
   'weather',
   'read_page',
+  'google',
+  'yandex',
+  'vk',
+  'tiktok',
   'show',
   'notify',
   'branch',
@@ -1273,6 +1281,7 @@ const AGENT_ROLE =
   'У тебя есть свой слой памяти в конце системного промта (до ' + VM_LAYER_MAX_TOKENS + ' токенов): vmemory action=layer, layer_set, layer_add, layer_clear. Веди его сам: устойчивые правила работы и предпочтения пользователя. ' +
   'Каждый вызов помечай label (3–8 слов) — он пишется в журнал шагов. Тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker. ' +
   'GitHub — через консоль (computer exec / dev exec): токен в GH_TOKEN и GITHUB_TOKEN, https://github.com/… авторизуется сам; в песочнице токенов нет. ' +
+  'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть и войти): google — Gmail, Google Drive, Google Поиск, Search Console, Analytics 4, PageSpeed; yandex — Почта, Диск, Яндекс Поиск, Вебмастер, Метрика; drive — облачные диски; telegram, instagram, threads; vk — профиль и стена; tiktok — профиль и видео; hosting — SSH/SFTP, ISPmanager, Hoster.by, Cloudflare. ' +
   'Не мешай пользователю за компьютером: сайты открывай и читай в фоновом изолированном браузере (computer iso_browser — без окна на экране), а окна Windows смотри и правь в фоне (iso_windows, iso_tree, iso_shot, iso_invoke, iso_set). Глобальные screenshot/click/type/move двигают его мышь и трогают активное окно — только если фоновый режим не подходит или пользователь сам попросил видимое управление. ' +
   'Всегда проверяй результат: ошибка или пусто — не «готово», а честно сказать и попробовать иначе.';
 
@@ -1327,7 +1336,7 @@ const WORKER_TOOL_SCHEMA: ToolSchema = {
 };
 
 /** Что дать исполнителю по умолчанию и чего ему нельзя. */
-const WORKER_DEFAULT_TOOLS = ['dev', 'sandbox', 'computer', 'web_search', 'read_page', 'weather', 'show', 'search', 'vmemory'];
+const WORKER_DEFAULT_TOOLS = ['dev', 'sandbox', 'computer', 'web_search', 'read_page', 'weather', 'show', 'search', 'vmemory', 'google', 'yandex', 'drive', 'hosting', 'telegram', 'instagram', 'vk', 'tiktok'];
 const WORKER_DENY_TOOLS = new Set(['worker', 'branch', 'subagent', 'batch']);
 const WORKER_CONTEXT_TOKENS = 40000;
 const WORKER_MAX_STEPS = 6;
@@ -1428,6 +1437,16 @@ function withStepLabel<T>(schema: T): T {
   } as T;
 }
 
+/** Сжатие схемы интеграции с сохранением полного списка action (иначе модель не знает возможностей). */
+function compactIntegrationSchema(schema: ToolSchema, descLimit: number, propLimit: number): ToolSchema {
+  const c = compactSchema(schema, descLimit, propLimit);
+  const orig = (schema.input_schema as { properties?: Record<string, { description?: string }> } | undefined)?.properties?.action
+    ?.description;
+  const props = (c.input_schema as { properties?: Record<string, { description?: string }> } | undefined)?.properties;
+  if (orig && props?.action) props.action.description = String(orig).slice(0, 900);
+  return c;
+}
+
 /** Все схемы инструментов агента (до отбора под задачу). */
 function agentToolSchemas(includeSubagent = true, includeBranch = true) {
   const all = [
@@ -1438,17 +1457,17 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(DEV_TOOL_SCHEMA, 160, 36),
     compactSchema(COMPUTER_TOOL_SCHEMA, 760, 46),
     compactSchema(REPLAY_TOOL_SCHEMA, 460, 46),
-    compactSchema(HOSTING_TOOL_SCHEMA, 460, 46),
-    compactSchema(TELEGRAM_TOOL_SCHEMA, 460, 46),
+    compactIntegrationSchema(HOSTING_TOOL_SCHEMA, 600, 46),
+    compactIntegrationSchema(TELEGRAM_TOOL_SCHEMA, 600, 46),
     compactSchema(BUG_TOOL_SCHEMA, 460, 40),
     compactSchema(VMEMORY_TOOL_SCHEMA, 460, 46),
     compactSchema(PROJECTMAP_TOOL_SCHEMA, 460, 46),
-    compactSchema(INSTAGRAM_TOOL_SCHEMA, 460, 46),
-    compactSchema(DRIVE_TOOL_SCHEMA, 460, 46),
-    compactSchema(GOOGLE_TOOL_SCHEMA, 520, 46),
-    compactSchema(YANDEX_TOOL_SCHEMA, 560, 46),
-    compactSchema(VK_TOOL_SCHEMA, 380, 40),
-    compactSchema(TIKTOK_TOOL_SCHEMA, 320, 40),
+    compactIntegrationSchema(INSTAGRAM_TOOL_SCHEMA, 600, 46),
+    compactIntegrationSchema(DRIVE_TOOL_SCHEMA, 600, 46),
+    compactIntegrationSchema(GOOGLE_TOOL_SCHEMA, 760, 46),
+    compactIntegrationSchema(YANDEX_TOOL_SCHEMA, 760, 46),
+    compactIntegrationSchema(VK_TOOL_SCHEMA, 460, 40),
+    compactIntegrationSchema(TIKTOK_TOOL_SCHEMA, 420, 40),
     compactSchema(SANDBOX_TOOL_SCHEMA, 460, 46),
     compactSchema(PLANNER_TOOL_SCHEMA, 460, 46),
     compactSchema(SCHEDULE_TOOL_SCHEMA, 460, 46),
@@ -1506,7 +1525,7 @@ const AGENT_TOOL_HINTS: [RegExp, string[]][] = [
   [/песочниц|\bsandbox\b|изолирован|прогнать код|запусти скрипт|проверь код|посчитай|скрипт|node\b|python\b/i, ['sandbox']],
   [/календар|\bplanner\b|список дел|дела на|добавь дело|задач[аи] на|событи|встреч|напомин|\bschedule\b|расписан|отложенн|каждый день|регулярн/i, ['planner', 'schedule']],
   [/таскменеджер|таск-?менеджер|план[ауеы]?\b|задач|шаг[ио]?\b|прогресс|чек-?лист|чеклист|выполнен|сделано|\btasks?\b/i, ['tasks']],
-  [/seo|метатег|ключев|поисков|индексац/i, ['seo']],
+  [/seo|метатег|ключев|поисков|индексац|выдач|позици|search console|gsc|аналитик|pagespeed|скорост[ьи] сайт/i, ['seo', 'google', 'yandex']],
   [/покажи|показать|скриншот|экспорт|отч[её]т|страниц|html|в окн|окне/i, ['show']],
   [/найди|поиск|истори|проект|открой/i, ['search', 'project', 'list_sheets', 'switch_sheet']],
   [/интернет|новост|погод|курс|валют|что такое|кто такой|кто такая|сколько стоит|стать[яи]|википед|справк|событ|факт|поищи|загугл/i, ['web_search', 'read_page', 'weather']],
