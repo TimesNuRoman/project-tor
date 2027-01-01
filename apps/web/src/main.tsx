@@ -19,6 +19,7 @@ import { setServerUrl } from './lib/api';
 import { getP2PCfg, installP2PTransport, isP2PServer } from './lib/p2p';
 import { startP2PHostWatch } from './lib/p2pHost';
 import { startAccountDeviceWatch } from './lib/accountDevices';
+import { installAgentErrorHooks } from './lib/agentErrors';
 import { isDesktopShell, isMobileShell } from './lib/desktopWin';
 import { installViewportSync } from './lib/viewportSync';
 import { installExternalLinks } from './lib/externalLinks';
@@ -82,6 +83,8 @@ async function desktopBootstrap(): Promise<void> {
 
 // Телефон, подключённый к компьютеру по P2P: все запросы к серверу идут через WebRTC-канал.
 installP2PTransport();
+// Фоновый сбор ошибок агентов: необработанные исключения и отказы промисов.
+installAgentErrorHooks();
 installViewportSync();
 installUiPrefs();
 // Внешние ссылки (OAuth Threads/Meta/Telegram, GitHub, релизы) — в системный браузер.

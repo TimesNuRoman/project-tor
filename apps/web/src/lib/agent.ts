@@ -46,6 +46,7 @@ import {
   type ShownFile
 } from '@panel/core';
 import { api, type AnthropicBlock } from './api';
+import { captureAgentError } from './agentErrors';
 import { getProviderKey, hasKeyForModel, modelNativeName, providerOfModel, providerTitle } from './providers';
 import { fetchPage } from './webFetch';
 import { callVoiceHint } from './notify';
@@ -911,7 +912,9 @@ async function runToolStep(
 ): Promise<{ doc: Document; summary: string; target?: { x: number; y: number }; image?: string }> {
   const exec = async () => {
     const base = board ? board.read() : doc;
-    const applied = await applyCall(base, name, args, persona, opts.model, board ? () => base : opts.getDoc, {
+    let applied;
+    try {
+      applied = await applyCall(base, name, args, persona, opts.model, board ? () => base : opts.getDoc, {
       onShow: opts.onShow ? (item) => opts.onShow!(persona.name, item) : undefined,
       captureShot: opts.captureShot,
       onNotify: opts.onNotify ? (payload) => opts.onNotify!(persona.name, payload) : undefined,
@@ -936,7 +939,17 @@ async function runToolStep(
           reasoning: opts.reasoning,
           windowTokens: opts.windowTokens
         })
-    });
+      });
+    } catch (err) {
+      // Ошибка инструмента — в фоновый сбор: из неё потом соберётся отчёт.
+      captureAgentError({
+        source: 'tool',
+        tool: name,
+        model: opts.model,
+        message: String((err as Error)?.message ?? err ?? 'Инструмент не отработал')
+      });
+      throw err;
+    }
     const nextDoc = autoLayout ? applyAutoLayout(applied.doc) : applied.doc;
     const summary = capToolSummary(summaryText ?? applied.summary);
     const st: AgentStep = { tool: name, args: stepArgs, summary, target: applied.target };
@@ -2200,6 +2213,11 @@ async function runOne(
       );
     } catch (err) {
       if (opts.shouldStop?.() || opts.signal?.aborted) break;
+      captureAgentError({
+        source: isLocalModel(opts.model) ? 'local' : 'model',
+        model: opts.model,
+        message: String((err as Error)?.message ?? err ?? 'Модель не ответила')
+      });
       if (isLocalModel(opts.model) && packCtx > 2048 && isContextOverflowError(err)) {
         packCtx = Math.max(2048, Math.floor(packCtx * 0.7));
         continue;

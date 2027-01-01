@@ -4,6 +4,7 @@ import AskCard from './AskCard';
 import type { ChatAsk } from '../lib/chat';
 import MarkdownText from '../lib/md';
 import { useCloud } from '../lib/cloud';
+import { captureAgentError } from '../lib/agentErrors';
 import { miniAgentReply } from '../lib/agent';
 import { notifyUser, useNotify } from '../lib/notify';
 import { hideMiniChat, onMiniOpen, showMiniChat } from '../lib/desktopApp';
@@ -780,6 +781,7 @@ export default function MiniChat() {
     } catch (err) {
       const aborted = ctrl.signal.aborted;
       const msg = (err as Error)?.message || 'Не получилось получить ответ';
+      if (!aborted) captureAgentError({ source: 'agent', message: msg });
       patchLast((last) => {
         const tl = (last.timeline ?? []).slice();
         const put = (chunk: string) => {

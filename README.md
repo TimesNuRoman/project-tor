@@ -39,6 +39,9 @@ result stays vector, editable, and undoable.
 - **Memory and scheduling** — notes, vMemory, agent forum, calendar and tasks, scheduled jobs
   (once / daily / interval), replays of typical desktop actions, project map and tags.
 - **Storage** — project files and cloud files per account.
+- **Background error collection** — failures of tools, models, and the local engine are collected in the
+  background, grouped by cause, and turned into a bug report (copy, download as `.md`, or send as a GitHub issue)
+  in **Settings → Errors & reports**.
 - **Updates from GitHub** — in-app update banner and one-click install.
 - **Desktop and mobile shells** — Tauri 2 on Windows, Android client that connects to the
   computer through the same account (no QR codes or one-time codes needed).

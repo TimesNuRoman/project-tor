@@ -1,6 +1,7 @@
 import { lenientJson, visibleStreamText, type CustomToolDef, type Document, type ForumPost, type ForumThread } from '@panel/core';
 import { reasoningEffort, supportsEffort, thinkingBudget, type ReasoningLevel } from './reasoning';
 import { estimatePromptTokens, estimateTokens, trackAiUsage } from './aiUsage';
+import { captureAgentError } from './agentErrors';
 import {
   getProviderKey,
   modelNativeName,
@@ -855,6 +856,11 @@ export const api = {
         signal
       });
     } catch (err) {
+      captureAgentError({
+        source: 'local',
+        model,
+        message: 'Локальная панель недоступна (' + ((err as Error)?.message ?? 'ошибка') + ').'
+      });
       throw new Error('Локальная панель недоступна (' + ((err as Error)?.message ?? 'ошибка') + ').');
     }
     if (!res.ok || !res.body) {
@@ -865,6 +871,7 @@ export const api = {
       } catch {
         /* не JSON */
       }
+      captureAgentError({ source: 'local', model, message: msg });
       throw new Error(msg);
     }
     const body = res.body;

@@ -22,6 +22,7 @@ import Icon from './Icon';
 import LocalModelsSheet from './LocalModelsSheet';
 import { BrandMark, brandOf, shortModel } from './ModelBrand';
 import { useAgents } from '../lib/agents';
+import { captureAgentError } from '../lib/agentErrors';
 import { quickJobChatText, runAgent, type AgentMessage, type AgentStep, type UserPart } from '../lib/agent';
 import { PERSONAS, personaColor } from '../lib/agents';
 import { captureDiff, captureSheet } from '../lib/canvasCapture';
@@ -1372,6 +1373,10 @@ export default function AgentPanel({
       resetTurnUsage();
       const message = (e as Error).message;
       const aborted = !!abortedBySwitchRef.current[chatId];
+      if (!aborted) {
+        // Фоновый сбор: из этой ошибки соберётся отчёт о баге.
+        captureAgentError({ source: 'agent', model: chatModel, sessionId: chatId, message });
+      }
       const stopNote =
         '\n\n_Ход остановлен: открыт другой проект. Правки в новый проект не вносились._';
       // гасим незавершённые реплики агентов — иначе они навсегда остаются "думает…"

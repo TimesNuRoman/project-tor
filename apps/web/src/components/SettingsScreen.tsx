@@ -6,6 +6,8 @@ import { BrandMark } from './ModelBrand';
 import { localApi } from '../lib/localModel';
 import { isDesktopShell } from '../lib/desktopWin';
 import { useAccount } from '../lib/account';
+import { ghApi } from '../lib/github';
+import { agentErrorReportMarkdown, downloadAgentErrorReport, useAgentErrors } from '../lib/agentErrors';
 import AccountDevices from './AccountDevices';
 import {
   desktopPrefs,
@@ -37,6 +39,7 @@ import { hostP2PStatus, setHostPairCode } from '../lib/p2pHost';
 import {
   APP_VERSION,
   LOCAL_MODEL_CATALOG,
+  formatWhen,
   UPDATE_GITHUB_REPO,
   bridgeProvider,
   isBridgeModel,
@@ -152,7 +155,7 @@ interface Props {
   onOpenIntegrations: () => void;
 }
 
-type Page = 'list' | 'account' | 'ai' | 'local' | 'sandbox' | 'planner' | 'view' | 'notify' | 'data' | 'about' | 'desktop';
+type Page = 'list' | 'account' | 'ai' | 'local' | 'sandbox' | 'planner' | 'view' | 'notify' | 'data' | 'errors' | 'about' | 'desktop';
 
 
 
@@ -603,6 +606,52 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
   const keysCount = PROVIDER_IDS.filter((id) => Boolean(cloud.providerKeys[id])).length;
   const cloudOn = cloud.serverEnabled && !!cloud.token;
   const build = (window as unknown as { __PANEL_BUILD?: string }).__PANEL_BUILD ?? '—';
+  // Фоновый сбор ошибок агентов: проблемы, отчёт, отправка в GitHub.
+  const errEvents = useAgentErrors((s) => s.events);
+  const errIssues = useAgentErrors((s) => s.issues);
+  const [errOpen, setErrOpen] = useState<string>('');
+  const [errNote, setErrNote] = useState<{ ok: boolean; text: string } | null>(null);
+  const [errBusy, setErrBusy] = useState(false);
+
+  const copyErrReport = async () => {
+    const md = agentErrorReportMarkdown();
+    try {
+      await navigator.clipboard.writeText(md);
+      setErrNote({ ok: true, text: 'Отчёт скопирован в буфер обмена' });
+    } catch {
+      setErrNote({ ok: false, text: 'Не удалось скопировать — скачай отчёт файлом' });
+    }
+  };
+
+  const sendErrReport = async () => {
+    setErrBusy(true);
+    setErrNote(null);
+    try {
+      const md = agentErrorReportMarkdown();
+      const title = 'Ошибки агентов: ' + errIssues.length + ' проблем';
+      const res = await ghApi('/repos/' + UPDATE_GITHUB_REPO + '/issues', {
+        method: 'POST',
+        body: { title, body: md, labels: ['bug'] }
+      });
+      if (res.needSetup) {
+        setErrNote({ ok: false, text: 'GitHub не подключён — открой Интеграции → GitHub или скопируй отчёт вручную' });
+      } else if (!res.ok) {
+        setErrNote({ ok: false, text: 'GitHub не принял issue: ' + (res.error ?? 'ошибка ' + res.status) });
+      } else {
+        const url = String((res.data as { html_url?: string })?.html_url ?? '');
+        setErrNote({ ok: true, text: url ? 'Issue создан: ' + url : 'Issue создан' });
+      }
+    } catch (e) {
+      setErrNote({ ok: false, text: String((e as Error)?.message || e || 'Не удалось создать issue') });
+    } finally {
+      setErrBusy(false);
+    }
+  };
+
+  const clearErr = () => {
+    useAgentErrors.getState().clear();
+    setErrNote({ ok: true, text: 'Сбор ошибок очищен' });
+  };
   const [serverCheck, setServerCheck] = useState<string | null>(null);
   const [localStatus, setLocalStatus] = useState<LocalStatus | null>(null);
   const [localOk, setLocalOk] = useState<boolean | null>(null);
@@ -1439,6 +1488,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     view: 'Шрифт и размер',
     notify: 'Уведомления',
     data: 'Данные',
+    errors: 'Ошибки и отчёты',
     about: 'О приложении',
     desktop: 'Приложение'
   };
@@ -1536,6 +1586,13 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
           }
         ]
       : []),
+    {
+      id: 'errors',
+      icon: 'alert',
+      title: 'Ошибки и отчёты',
+      sub: errIssues.length ? 'проблем: ' + errIssues.length + ' · собрано ' + errEvents.length : 'ошибок не было',
+      tone: 'st-i4'
+    },
     {
       id: 'about',
       icon: 'help',
@@ -3634,6 +3691,101 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               </>
             )}
           </div>
+        ) : null}
+
+        {page === 'errors' ? (
+          <>
+            <section className="st-card err-card">
+              <div className="st-row-between">
+                <span className="st-label">Фоновый сбор ошибок</span>
+                <span className={'st-badge' + (errIssues.length ? ' is-on' : '')}>
+                  {errIssues.length ? 'проблем: ' + errIssues.length : 'чисто'}
+                </span>
+              </div>
+              <p className="st-note">
+                Ошибки инструментов, моделей и локального движка собираются в фоне: одинаковые сбои сливаются в
+                одну проблему, рядом лежат примеры и частота. Из этого собирается отчёт — его можно скопировать,
+                скачать файлом или отправить в GitHub issue.
+              </p>
+              <div className="st-row">
+                <button className="st-btn" data-err="copy" disabled={!errIssues.length} onClick={() => void copyErrReport()}>
+                  <Icon name="copy" size={15} />
+                  Скопировать отчёт
+                </button>
+                <button
+                  className="st-btn ghost"
+                  data-err="download"
+                  disabled={!errIssues.length}
+                  onClick={() => downloadAgentErrorReport()}
+                >
+                  <Icon name="download" size={15} />
+                  Скачать .md
+                </button>
+                <button
+                  className="st-btn ghost"
+                  data-err="issue"
+                  disabled={!errIssues.length || errBusy}
+                  onClick={() => void sendErrReport()}
+                >
+                  <Icon name="github" size={15} />
+                  {errBusy ? 'Создаём…' : 'Создать issue'}
+                </button>
+                <button className="st-btn ghost" data-err="clear" disabled={!errEvents.length} onClick={clearErr}>
+                  <Icon name="trash" size={15} />
+                  Очистить
+                </button>
+              </div>
+              {errNote ? (
+                <p className={'st-note ' + (errNote.ok ? 'st-note-ok' : 'st-note-err')} data-err="note">
+                  {errNote.text}
+                </p>
+              ) : null}
+            </section>
+
+            <section className="st-card err-card">
+              <div className="st-row-between">
+                <span className="st-label">Проблемы</span>
+                <span className="st-badge">событий: {errEvents.length}</span>
+              </div>
+              {errIssues.length ? (
+                <ul className="err-list" data-err="list">
+                  {errIssues.map((issue) => {
+                    const open = errOpen === issue.id;
+                    return (
+                      <li key={issue.id} className={'err-item' + (open ? ' is-open' : '')} data-err-item={issue.id}>
+                        <button className="err-item-head" onClick={() => setErrOpen(open ? '' : issue.id)}>
+                          <span className={'err-badge err-' + issue.source}>{issue.source}</span>
+                          <span className="err-title">{issue.title}</span>
+                          <span className="err-count">{issue.count}×</span>
+                          <Icon name="chevronDown" size={16} className="err-chev" />
+                        </button>
+                        {open ? (
+                          <div className="err-detail">
+                            <div className="err-detail-meta">
+                              {issue.tool ? 'инструмент: ' + issue.tool : ''}
+                              {issue.model ? (issue.tool ? ' · ' : '') + 'модель: ' + issue.model : ''}
+                              {' · первое: ' + formatWhen(issue.firstAt) + ' · последнее: ' + formatWhen(issue.lastAt)}
+                            </div>
+                            <ul className="err-samples">
+                              {issue.samples.map((s, i) => (
+                                <li key={i}>
+                                  {formatWhen(s.at)} — {s.message}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <p className="st-note">
+                  Ошибок не собрано: агент работает без сбоев. Отчёт появится здесь сам, если что-то пойдёт не так.
+                </p>
+              )}
+            </section>
+          </>
         ) : null}
 
         {page === 'about' ? (

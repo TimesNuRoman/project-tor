@@ -147,6 +147,7 @@ export * from './photoFx';
 export * from './photoColor';
 export * from './photoFilters';
 export * from './localModel';
+export * from './agentErrors';
 export * from './gpu';
 export * from './contextSize';
 export * from './bridges';
