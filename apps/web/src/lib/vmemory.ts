@@ -41,6 +41,7 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
   description:
     'Свой слой памяти агента: action=layer — прочитать инструкции в конце системного промта (до 2000 токенов); ' +
     'layer_set (text) — переписать слой целиком; layer_add (text) — дописать; layer_clear — очистить. ' +
+    'brief (query — задача или тема) — ОДИН вызов даёт полный контекст задачи: правила и предпочтения, знания, прошлые обсуждения, задачи, проект, мануалы по инструментам и журнал шагов; начинай с него любую большую задачу. ' +
     'Память приложения: search (query, scope: all|chat|mini|memory|projects|facts|steps|tasks|manuals, limit, since) — поиск по прошлым перепискам, знаниям, проектам; queries: […] — батчем; ' +
     'recent — что обсуждалось последним; get (id) — полный текст записи; ' +
     'remember (text, title, tags, kind) — сохранить факт; addline (id, line) — добавить строку; remline (id, line | lineNo) — удалить строку; ' +
@@ -50,8 +51,8 @@ export const VMEMORY_TOOL_SCHEMA: ToolSchema = {
   input_schema: {
     type: 'object',
     properties: {
-      action: { type: 'string', description: 'search|remember|layer|layer_set|layer_add|layer_clear' },
-      query: { type: 'string', description: 'Что найти: слова темы или вопроса' },
+      action: { type: 'string', description: 'brief|search|recent|get|remember|addline|remline|forget|stats|layer|layer_set|layer_add|layer_clear' },
+      query: { type: 'string', description: 'Что найти или задача/тема для brief (например: «сделать лендинг для салона красоты»)' },
       queries: { type: 'array', items: { type: 'string' }, description: 'Несколько запросов сразу (search, до 6) — батчем' },
       scope: {
         type: 'string',
@@ -1568,9 +1569,138 @@ async function memoryStats(): Promise<string> {
 }
 
 /** Выполняет действие инструмента vmemory и возвращает текст для агента. */
+/**
+ * За один вызов собирает полный контекст задачи: правила и предпочтения, проект,
+ * задачи, знания, прошлые обсуждения, нужные мануалы и журнал шагов.
+ * Агент начинает с него большую задачу и не тратит шаги на отдельные поиски.
+ */
+async function briefMemory(input: Record<string, unknown>): Promise<string> {
+  const raw = oneLine(str(input.query ?? input.task ?? input.goal ?? input.topic ?? input.q ?? input.text));
+  const extra = Array.isArray(input.queries)
+    ? (input.queries as unknown[]).map((x) => oneLine(str(x))).filter(Boolean)
+    : [];
+  const query = [raw, ...extra].filter(Boolean).join(' ');
+  const limit = clamp(Number(input.limit) || 6, 1, 20);
+  const all = await collectDocs();
+  if (!all.length) return 'Виртуальная память пуста: сохранить факт — vmemory action=remember text="…".';
+  const counts: Partial<Record<VmScope, number>> = {};
+  for (const d of all) counts[d.scope] = (counts[d.scope] || 0) + 1;
+  const qTokens = tokens(query);
+  const hits = qTokens.length ? rankDocs(qTokens, query, all).hits : [];
+  const used = new Set<string>(['layer:self']);
+  const pick = (scopes: VmScope[], n: number): VmDoc[] => {
+    const out: VmDoc[] = [];
+    for (const h of hits) {
+      if (out.length >= n) break;
+      if (scopes.includes(h.doc.scope) && !used.has(h.doc.id)) {
+        out.push(h.doc);
+        used.add(h.doc.id);
+      }
+    }
+    return out;
+  };
+  const fmt = (d: VmDoc, textMax: number, snip = false): string => {
+    const body = snip
+      ? snippet(d.text, qTokens, textMax)
+      : clip(String(d.text ?? '').replace(/\n{3,}/g, '\n\n').trim(), textMax);
+    const meta = [SCOPE_LABEL[d.scope], d.where, d.role, d.at ? fmtDate(d.at) : ''].filter(Boolean).join(' · ');
+    const ctx = d.context ? '\n  Вопрос: «' + clip(oneLine(d.context), 160) + '»' : '';
+    return '• ' + d.title + ' [' + meta + ']\n  ' + body.replace(/\n/g, '\n  ') + ctx + '\n  id: ' + d.id;
+  };
+  const sections: string[] = [];
+
+  // 1. Правила, предпочтения и решения: сначала совпавшие, затем свежие.
+  const rules = pick(['facts'], Math.min(limit, 5));
+  if (rules.length < 3) {
+    const more = all
+      .filter((d) => d.scope === 'facts' && d.id !== 'layer:self' && !used.has(d.id))
+      .filter((d) => /preference|decision|rule|предпоч|решени|правил/i.test(d.where + ' ' + (d.tags ?? []).join(' ')))
+      .sort((a, b) => (b.at || 0) - (a.at || 0))
+      .slice(0, 3 - rules.length);
+    for (const d of more) {
+      used.add(d.id);
+      rules.push(d);
+    }
+  }
+  if (rules.length) sections.push('## Правила, предпочтения и решения\n' + rules.map((d) => fmt(d, 450)).join('\n'));
+
+  // 2. Проект: совпавший или текущий/последний (для задачи почти всегда важен).
+  const projList = all.filter((d) => d.scope === 'projects').sort((a, b) => (b.at || 0) - (a.at || 0));
+  const proj = pick(['projects'], 2);
+  if (!proj.length && projList.length && !used.has(projList[0].id)) {
+    proj.push(projList[0]);
+    used.add(projList[0].id);
+  }
+  if (proj.length) sections.push('## Проект\n' + proj.map((d) => fmt(d, 900)).join('\n'));
+
+  // 3. Задачи: совпавшие и незакрытые свежие.
+  const tasks = pick(['tasks'], Math.min(limit, 5));
+  if (tasks.length < 3) {
+    const open = all
+      .filter((d) => d.scope === 'tasks' && !used.has(d.id))
+      .filter((d) => !/\[x\]/i.test(d.text) || /\[ \]/.test(d.text))
+      .sort((a, b) => (b.at || 0) - (a.at || 0))
+      .slice(0, 3 - tasks.length);
+    for (const d of open) {
+      used.add(d.id);
+      tasks.push(d);
+    }
+  }
+  if (tasks.length) sections.push('## Задачи\n' + tasks.map((d) => fmt(d, 360, true)).join('\n'));
+
+  // 4. Знания и заметки.
+  const know = pick(['memory'], Math.min(limit, 4));
+  if (!know.length && counts.memory) {
+    const latest = all.filter((d) => d.scope === 'memory').sort((a, b) => (b.at || 0) - (a.at || 0))[0];
+    if (latest && !used.has(latest.id)) {
+      know.push(latest);
+      used.add(latest.id);
+    }
+  }
+  if (know.length) sections.push('## Знания и заметки\n' + know.map((d) => fmt(d, 600)).join('\n'));
+
+  // 5. Прошлые обсуждения (чат и мини-чат): совпавшие фрагменты; без запроса — последние.
+  let talks = pick(['chat', 'mini'], 4);
+  if (!qTokens.length && talks.length < 2) {
+    const latest = all
+      .filter((d) => (d.scope === 'chat' || d.scope === 'mini') && !used.has(d.id))
+      .sort((a, b) => (b.at || 0) - (a.at || 0))
+      .slice(0, 2 - talks.length);
+    for (const d of latest) {
+      used.add(d.id);
+      talks.push(d);
+    }
+  }
+  if (talks.length) sections.push('## Прошлые обсуждения\n' + talks.map((d) => fmt(d, 420, true)).join('\n'));
+
+  // 6. Мануалы по инструментам (полный текст — чтобы сразу знать, как работать).
+  const manuals = pick(['manuals'], 4);
+  if (manuals.length) {
+    sections.push('## Мануалы по инструментам\n' + manuals.map((d) => fmt(d, 1200)).join('\n'));
+  }
+
+  // 7. Журнал шагов: только совпавшие, кратко.
+  const steps = pick(['steps'], 3);
+  if (steps.length) sections.push('## Журнал шагов\n' + steps.map((d) => fmt(d, 220, true)).join('\n'));
+
+  const stats = SCOPES.filter((s) => counts[s]).map((s) => SCOPE_LABEL[s] + ' ' + counts[s]).join(', ');
+  const head =
+    'Полный контекст задачи из vMemory' +
+    (query ? ' по запросу «' + clip(query, 120) + '»' : ' (обзор без запроса)') +
+    '.\nВ памяти: ' +
+    stats +
+    '.';
+  const tail =
+    '\n\nДальше: полный текст любой записи — vmemory action=get id="…"; уточнить поиск — vmemory action=search query="…" scope=…; сохранить вывод — vmemory action=remember text="…".';
+  const body = [head, ...sections].join('\n\n');
+  return clip(body + tail, 9500);
+}
+
 export async function runVmAction(action: string, input: Record<string, unknown>): Promise<string> {
   const act = (action || 'search').trim().toLowerCase();
   try {
+    if (act === 'brief' || act === 'briefing' || act === 'context' || act === 'immerse' || act === 'digest' || act === 'load' || act === 'start')
+      return await briefMemory(input);
     if (act === 'search' || act === 'find' || act === 'recall') return await searchMemory(input);
     if (act === 'recent' || act === 'latest' || act === 'list') return await recentMemory(input);
     if (act === 'get' || act === 'open' || act === 'read') return await getMemoryItem(input);
