@@ -23,6 +23,7 @@ export async function onRequestPost({ request, env }) {
     if (pid) { try { await k.delete('acct:link:' + provider + ':' + pid); } catch { /* ignore */ } }
   }
   if (user.email) { try { await k.delete('acct:email:' + String(user.email).toLowerCase()); } catch { /* ignore */ } }
+  try { await k.delete('acct:devices:' + uid); } catch { /* ignore */ }
   try { await k.delete('acct:user:' + uid); } catch { /* ignore */ }
   return new Response(JSON.stringify({ ok: true }), {
     status: 200,

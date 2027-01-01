@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { claimPair, rememberJoin } from '../lib/remoteAccess';
 import { isPublicSite, p2pJoin } from '../lib/p2p';
 import { isMobileShell } from '../lib/desktopWin';
+import AccountDevices from './AccountDevices';
 
 /**
  * Экран подключения телефона к личному серверу на компьютере (#/join?c=КОД).
@@ -149,8 +150,18 @@ export default function JoinScreen() {
             </button>
           </form>
         ) : null}
+        {!initial ? (
+          <div className="join-account" data-join="account">
+            <div className="join-or">
+              <span>или по аккаунту Project Tor</span>
+            </div>
+            <AccountDevices showLogin compact />
+          </div>
+        ) : null}
         <p className="join-hint">
           Код одноразовый и живёт 10 минут. Если он устарел — нажми «Новый код» на компьютере и отсканируй QR заново.
+          А если войти в один аккаунт Project Tor на компьютере и здесь — компьютер появится в «Моих устройствах»
+          и подключится в один клик, без кода.
         </p>
       </div>
     </div>

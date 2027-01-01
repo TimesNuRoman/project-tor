@@ -96,6 +96,67 @@ async function req(path: string, init: RequestInit = {}, token = ''): Promise<Re
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/* ---------------- устройства аккаунта (подключение к своему компьютеру) ---------------- */
+
+export interface AccountDevice {
+  id: string;
+  name: string;
+  kind: 'desktop' | 'mobile' | 'web' | string;
+  platform?: string;
+  updatedAt: number;
+  online: boolean;
+  /** Компьютер с включённым доступом — к нему можно подключиться по P2P. */
+  host: boolean;
+  peerId?: string;
+}
+
+function tokenOrSaved(token?: string): string {
+  return String(token ?? loadSaved().token ?? '').trim();
+}
+
+/** Список устройств аккаунта (компьютеры с включённым доступом). */
+export async function fetchAccountDevices(token?: string): Promise<AccountDevice[]> {
+  const r = await req('/devices', {}, tokenOrSaved(token));
+  return Array.isArray(r.devices) ? (r.devices as AccountDevice[]) : [];
+}
+
+/** Опубликовать компьютер в аккаунте: P2P-адрес и токен доступа (или снять с публикации). */
+export async function registerAccountDevice(
+  input: {
+    id: string;
+    name?: string;
+    kind?: 'desktop' | 'mobile' | 'web';
+    platform?: string;
+    peerId?: string;
+    token?: string;
+    /** false — снять устройство с публикации (например, доступ выключен). */
+    host?: boolean;
+  },
+  token?: string
+): Promise<AccountDevice[]> {
+  const body = { action: input.host === false ? 'remove' : 'register', ...input, ...(input.host === false ? { deviceId: input.id } : {}) };
+  const r = await req('/devices', { method: 'POST', body: JSON.stringify(body) }, tokenOrSaved(token));
+  return Array.isArray(r.devices) ? (r.devices as AccountDevice[]) : [];
+}
+
+/** Получить данные для подключения к своему компьютеру: P2P-адрес и токен владельца. */
+export async function connectAccountDevice(
+  deviceId: string,
+  token?: string
+): Promise<{ device: AccountDevice; hostId: string; token: string }> {
+  const r = await req('/devices', { method: 'POST', body: JSON.stringify({ action: 'connect', deviceId }) }, tokenOrSaved(token));
+  const hostId = String(r.hostId || '');
+  const tok = String(r.token || '');
+  if (!hostId || !tok) throw new Error('Сервер аккаунта не выдал данные подключения');
+  return { device: r.device as AccountDevice, hostId, token: tok };
+}
+
+/** Убрать устройство из списка аккаунта. */
+export async function removeAccountDevice(deviceId: string, token?: string): Promise<AccountDevice[]> {
+  const r = await req('/devices', { method: 'POST', body: JSON.stringify({ action: 'remove', deviceId }) }, tokenOrSaved(token));
+  return Array.isArray(r.devices) ? (r.devices as AccountDevice[]) : [];
+}
+
 interface AccountStore {
   ready: boolean;
   token: string;

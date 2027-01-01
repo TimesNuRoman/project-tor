@@ -276,3 +276,177 @@
   line-height: 1.5;
   color: var(--muted, var(--muted));
 }
+
+/* ===== Устройства аккаунта: подключение к своему компьютеру без QR и кода ===== */
+.acc-dev {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line, var(--line));
+  background: var(--panel-2, var(--panel-2));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--ink, var(--text));
+}
+.acc-dev.is-compact {
+  margin-top: 0;
+}
+.acc-dev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.acc-dev-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--ink, var(--text));
+}
+.acc-dev-title svg {
+  color: var(--muted, var(--muted));
+}
+.acc-dev-refresh {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, var(--muted));
+  cursor: pointer;
+}
+.acc-dev-refresh:hover {
+  background: var(--line);
+  color: var(--ink, var(--text));
+}
+.acc-dev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.acc-dev-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  border: 1px solid var(--line, var(--line));
+  background: var(--panel, var(--panel));
+}
+.acc-dev-row.is-offline {
+  opacity: 0.62;
+}
+.acc-dev-ico {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--panel-2, var(--panel-2));
+  color: var(--ink, var(--text));
+  position: relative;
+}
+.acc-dev-row.is-online .acc-dev-ico::after {
+  content: '';
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #2fa36b;
+  border: 1.5px solid var(--panel, #fff);
+}
+.acc-dev-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.acc-dev-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink, var(--text));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acc-dev-sub {
+  font-size: 11.5px;
+  color: var(--muted, var(--muted));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acc-dev-btn {
+  flex: none;
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 9px;
+  background: var(--ink-bg, #12161c);
+  color: #fff;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.acc-dev-btn:hover {
+  background: var(--accent, #ff4d2e);
+}
+.acc-dev-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.acc-dev-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--muted, var(--muted));
+}
+.acc-dev-note.is-ok {
+  color: #2fa36b;
+}
+.acc-dev-note.is-err {
+  color: #d92d20;
+}
+.acc-dev-login {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.acc-dev-login-btn {
+  width: 100%;
+}
+
+
+.join-account {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.join-or {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--muted, var(--muted));
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.join-or::before,
+.join-or::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--line, var(--line));
+}
+

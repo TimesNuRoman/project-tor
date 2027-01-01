@@ -18,6 +18,7 @@ import { startIgNotifier } from './lib/igNotifier';
 import { setServerUrl } from './lib/api';
 import { getP2PCfg, installP2PTransport, isP2PServer } from './lib/p2p';
 import { startP2PHostWatch } from './lib/p2pHost';
+import { startAccountDeviceWatch } from './lib/accountDevices';
 import { isDesktopShell, isMobileShell } from './lib/desktopWin';
 import { installViewportSync } from './lib/viewportSync';
 import { installExternalLinks } from './lib/externalLinks';
@@ -151,6 +152,8 @@ if (isLive) {
   void desktopBootstrap().then(() => {
     // На компьютере держим P2P-пир для подключения телефона (если доступ включён).
     if (!isP2PServer()) startP2PHostWatch();
+    // Компьютер с включённым доступом публикуется в аккаунте — другие устройства подключаются по аккаунту.
+    startAccountDeviceWatch();
     // На компьютере держим проекты синхронными с личным сервером (их видит телефон).
     if (isDesktopShell()) startHostSync();
     // Файлы хранилища сами уходят в облако при входе в аккаунт (если автосинхронизация включена).

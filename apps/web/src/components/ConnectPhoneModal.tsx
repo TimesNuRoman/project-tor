@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import Icon from './Icon';
 import QrCode from './QrCode';
 import QrScanner from './QrScanner';
+import AccountDevices from './AccountDevices';
 import { isDesktopShell } from '../lib/desktopWin';
 import {
   claimPair,
@@ -585,9 +586,12 @@ export default function ConnectPhoneModal({ onClose }: { onClose: () => void }) 
 
           {mode === 'client' ? (
             <>
+              <AccountDevices compact />
               <p className="cp-note">
-                На компьютере открой Project Tor → «Подключить телефон» (или Настройки → Аккаунт → Связь с компьютером) и
-                включи доступ. Затем отсканируй QR камерой или вставь ссылку/код сюда.
+                Быстрее всего — если на компьютере и этом устройстве выполнен вход в один аккаунт Project Tor: выбери
+                компьютер выше и нажми «Подключиться». Либо на компьютере открой Project Tor → «Подключить телефон»
+                (или Настройки → Аккаунт → Связь с компьютером), включи доступ и отсканируй QR камерой или вставь
+                ссылку/код сюда.
               </p>
               <div className="cp-row">
                 {canScanQr ? (

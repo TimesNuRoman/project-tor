@@ -8,6 +8,7 @@
  *   запоминаются надгробиями, чтобы не «воскресать» при следующей синхронизации.
  */
 import { spawn } from 'node:child_process';
+import { hostname } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { hashPassword, signToken, verifyToken } from './auth.js';
 import { mapServerPort, unmapServerPort } from './upnp.js';
@@ -290,7 +291,7 @@ export function registerHost(app: any, db: any): void {
       if (st.state === 'error') internet = { state: 'error', kind: internet.kind, error: st.error || 'SSH-туннель оборвался' };
       else if (st.state === 'on' && st.url) internet = { state: 'on', kind: internet.kind, url: st.url };
     }
-    return { hostMode: true, remoteAccess, internet, port: serverPort(), ssh: sshStatus() };
+    return { hostMode: true, remoteAccess, internet, port: serverPort(), ssh: sshStatus(), hostName: hostname() };
   });
 
   // Настройки SSH-туннеля на свой сервер (сохраняются в файл рядом с базой).

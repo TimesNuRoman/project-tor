@@ -63,6 +63,8 @@ export interface HostState {
   internet?: HostInternet;
   port?: number;
   ssh?: HostSshStatus;
+  /** Имя компьютера в сети (для списка устройств аккаунта). */
+  hostName?: string;
 }
 
 /** Повторить проброс порта на роутере (UPnP) — если роутер поднялся позже. */
@@ -126,6 +128,14 @@ export async function fetchHostState(): Promise<HostState | null> {
   } catch {
     return null;
   }
+}
+
+/** Токен владельца этого компьютера (только на самом компьютере, loopback). */
+export async function fetchHostSession(): Promise<{ token: string; user: { id: string; email: string } }> {
+  return hostReq<{ token: string; user: { id: string; email: string } }>(hostBase(), '/api/host/session', {
+    method: 'POST',
+    body: '{}'
+  });
 }
 
 /** Включить или выключить доступ с других устройств. */

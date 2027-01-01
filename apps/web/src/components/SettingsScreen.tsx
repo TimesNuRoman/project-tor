@@ -6,6 +6,7 @@ import { BrandMark } from './ModelBrand';
 import { localApi } from '../lib/localModel';
 import { isDesktopShell } from '../lib/desktopWin';
 import { useAccount } from '../lib/account';
+import AccountDevices from './AccountDevices';
 import {
   desktopPrefs,
   openMiniChat,
@@ -1794,6 +1795,7 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                   </div>
                 </>
               )}
+              {acc.user ? <AccountDevices /> : null}
               {acc.note ? (
                 <p className={'st-note ' + (acc.note.ok ? 'st-note-ok' : 'st-note-err')} data-account="note">
                   {acc.note.text}
@@ -1837,8 +1839,9 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
                 <>
                   <p className="st-note">
                     Это компьютер: открой камеру на телефоне и наведи её на QR-код ниже — или введи одноразовый
-                    код в «Настройки → Аккаунт → Связь с компьютером» на телефоне. Так телефон получит проекты
-                    и локальные модели с этого ПК.
+                    код в «Настройки → Аккаунт → Связь с компьютером» на телефоне. А если на телефоне и компьютере
+                    выполнен вход в один аккаунт Project Tor, компьютер появится в списке «Мои устройства» —
+                    подключение в один клик, без QR и кода. Так телефон получит проекты и локальные модели с этого ПК.
                   </p>
                   {remoteAvailable ? (
                     <div className="st-row">
