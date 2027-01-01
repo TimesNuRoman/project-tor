@@ -27,7 +27,8 @@ import { PERSONAS, personaColor } from '../lib/agents';
 import { captureDiff, captureSheet } from '../lib/canvasCapture';
 import { REASONING_OPTIONS, type ReasoningLevel } from '../lib/reasoning';
 import { activeSheetOf, codeSummary, normalizeCode, pluralCalls, setSheetCode, storageKindOf, storageKindOne, TOOL_LABELS } from '@panel/core';
-import { currentChatScope, onChatScopeChange, updateChatsInScope, useChats, type ChatEvent } from '../lib/chat';
+import { currentChatScope, onChatScopeChange, updateChatsInScope, useChats, type ChatAsk, type ChatEvent } from '../lib/chat';
+import AskCard from './AskCard';
 import ContextMenu, { type ContextAction } from './ContextMenu';
 import { openFontGen } from '../lib/designUi';
 import ContextDrawer, { type Attachment, type DrawerKind } from './ContextDrawer';
@@ -401,6 +402,12 @@ export default function AgentPanel({
   const lastPromptRef = useRef('');
   /** id сообщения агента для текущего хода — ключ: chatId + agent */
   const turnMsgIds = useRef<Record<string, string>>({});
+  /** Ожидающие ответа вопросы агента: id вопроса → функция ответа. */
+  const askHandlers = useRef<Map<string, (answer: string) => void>>(new Map());
+  const answerAsk = (askId: string, text: string): void => {
+    const h = askHandlers.current.get(askId);
+    if (h) h(text);
+  };
   const [codeTab, setCodeTab] = useState<'html' | 'css' | 'js'>('html');
   const [codeDraft, setCodeDraft] = useState<{ html: string; css: string; js: string }>({
     html: '',
@@ -821,6 +828,83 @@ export default function AgentPanel({
           );
           setNote('Фоновый мини-агент закончил — результат в чате');
         },
+        // Уточняющий вопрос пользователю: карточка в чате, ход ждёт ответ (или отмену).
+        onAsk: (agentName, ask) =>
+          new Promise<string>((resolve) => {
+            if (abortedBySwitchRef.current[chatId] || controller.signal.aborted || stopRef.current[chatId]) {
+              resolve('');
+              return;
+            }
+            const id = 'ask-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+            const item: ChatAsk = {
+              id,
+              question: String(ask.question || '').slice(0, 600),
+              ...(ask.options && ask.options.length ? { options: ask.options.slice(0, 6) } : {}),
+              ...(ask.multiple ? { multiple: true } : {}),
+              at: Date.now()
+            };
+            const targetId = turnMsgIds.current[chatId + ':' + agentName];
+            inRun((list) =>
+              list.map((c) => {
+                if (c.id !== chatId) return c;
+                const msgs = c.messages.slice();
+                let idx = targetId ? msgs.findIndex((m) => m.id === targetId) : -1;
+                if (idx < 0) {
+                  for (let i = msgs.length - 1; i >= 0; i--) {
+                    if (msgs[i].role === 'agent' && msgs[i].error === undefined && msgs[i].at >= started && !msgs[i].ops) {
+                      idx = i;
+                      break;
+                    }
+                  }
+                }
+                if (idx >= 0) {
+                  msgs[idx] = { ...msgs[idx], asks: [...(msgs[idx].asks ?? []), item] };
+                } else {
+                  msgs.push({
+                    id: 'msg_' + id,
+                    role: 'agent' as const,
+                    agent: agentName,
+                    text: '',
+                    at: Date.now(),
+                    status: 'working' as const,
+                    asks: [item]
+                  });
+                }
+                return { ...c, messages: msgs };
+              })
+            );
+            setNote('Агент задаёт вопрос — ответьте в чате');
+            let done = false;
+            const finish = (answer: string) => {
+              if (done) return;
+              done = true;
+              askHandlers.current.delete(id);
+              const clean = String(answer ?? '').trim();
+              const shown = clean && clean !== '(пропущено)' ? clean : undefined;
+              inRun((list) =>
+                list.map((c) =>
+                  c.id !== chatId
+                    ? c
+                    : {
+                        ...c,
+                        messages: c.messages.map((m) =>
+                          m.asks && m.asks.some((a) => a.id === id)
+                            ? {
+                                ...m,
+                                asks: (m.asks ?? []).map((a) =>
+                                  a.id === id ? { ...a, answer: shown, ...(shown ? { cancelled: false } : { cancelled: true }) } : a
+                                )
+                              }
+                            : m
+                        )
+                      }
+                )
+              );
+              resolve(clean);
+            };
+            askHandlers.current.set(id, finish);
+            controller.signal.addEventListener('abort', () => finish(''), { once: true });
+          }),
         onAgentDone: (name) => {
           if (abortedBySwitchRef.current[chatId]) return;
           setRosterMap((m) => ({
@@ -2434,6 +2518,14 @@ export default function AgentPanel({
                   </details>
                 );
               })()}
+
+              {m.asks && m.asks.length ? (
+                <div className="agent-asks">
+                  {m.asks.map((a) => (
+                    <AskCard key={a.id} ask={a} active={askHandlers.current.has(a.id)} onAnswer={(t) => answerAsk(a.id, t)} />
+                  ))}
+                </div>
+              ) : null}
 
               {(!m.status || m.status === 'done' || m.error) && (
                 <>

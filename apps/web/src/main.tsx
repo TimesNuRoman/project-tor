@@ -43,6 +43,7 @@ import './styles/vm.css';
 import './styles/map.css';
 import './styles/dev.css';
 import './styles/titlebar.css';
+import './styles/ask.css';
 import './styles/mini.css';
 import './styles/remote.css';
 import './styles/cloud.css';

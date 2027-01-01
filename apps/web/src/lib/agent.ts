@@ -208,6 +208,13 @@ export interface AgentNotifyPayload {
   title?: string;
 }
 
+/** Уточняющий вопрос агента пользователю (инструмент ask). */
+export interface AgentAsk {
+  question: string;
+  options?: string[];
+  multiple?: boolean;
+}
+
 /** Идёт голосовой звонок: ответы озвучиваются, значит стиль и род — под выбранный голос. */
 let voiceCallActive = false;
 export function setVoiceCallActive(on: boolean): void {
@@ -312,6 +319,8 @@ export interface AgentRunOptions {
   onShow?: (agent: string, item: ShownFile) => void;
   /** Агент позвал пользователя (инструмент notify): звонок или уведомление в браузере. */
   onNotify?: (agent: string, payload: AgentNotifyPayload) => void;
+  /** Агент спрашивает пользователя и ждёт ответ (инструмент ask). Нет функции — спросит текстом. */
+  onAsk?: (agent: string, ask: AgentAsk) => Promise<string>;
   shouldStop?: () => boolean;
   /** Отмена текущего запроса к модели (кнопка «Остановить», «Выполнить сейчас»). */
   signal?: AbortSignal;
@@ -655,7 +664,7 @@ export const MINI_AGENT_SYSTEM =
   'Сам холст не рисуй: правки проекта — только через app или project_agent. Если просят открыть проект, раздел или нажать кнопку — это app, не computer. ' +
   'Инструменты: computer (экран, мышь, клавиатура, launch, exec; фоновый режим iso_browser и iso_*), dev (файлы, терминал), sandbox, web_search, read_page, weather, quick_search (быстрый поиск мини-агентом: батч запросов и выжимка) и quick_console (консольный мини-агент: батч команд и выжимка вывода) — оба по умолчанию в фоне, результат придёт сообщением, можно продолжать работу; show, notify, ' +
   'replay (save/run повторяемых действий), hosting, telegram и боты (bots, bot_create, bot_add, bot_info, bot_set, bot_commands, bot_webhook, bot_send, bot_updates, bot_remove; входящие ботам отвечай bot_send), instagram, drive, planner, schedule, ' +
-  'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, quick_search, quick_console, github (репозитории, дерево и чтение файлов, поиск code/repos/issues/commits/users, ишью, PR, коммиты, ветки, релизы, Actions, уведомления, api), worker, branch, batch, subagent. ' +
+  'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, ask (уточняющий вопрос пользователю: question, options, multiple — карточка в чате, ход ждёт ответ), quick_search, quick_console, github (репозитории, дерево и чтение файлов, поиск code/repos/issues/commits/users, ишью, PR, коммиты, ветки, релизы, Actions, уведомления, api), worker, branch, batch, subagent. ' +
   'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть её и войти): ' +
   'github — status, repo, repos, tree, files, read, search (code/repos/issues/commits/users), issues, issue, issue_create, issue_comment, issue_update, prs, pr, pr_create, pr_merge, commits, commit, branches, branch_create, releases, release, workflows, runs, run, dispatch, notifications, api; ' +
   'google — Gmail (gmail_search/gmail_get/gmail_send/gmail_labels), Google Drive (drive_search/drive_read/drive_upload/drive_mkdir), Google Поиск (search: query, site), Search Console (seo_sites/seo_query/seo_inspect), Analytics 4 (analytics_properties/analytics_report), PageSpeed (pagespeed); ' +
@@ -697,6 +706,7 @@ const MINI_AGENT_TOOLS = new Set([
   'quick_console',
   'show',
   'notify',
+  'ask',
   'branch',
   'subagent',
   'batch',
@@ -715,6 +725,8 @@ export interface MiniAgentHooks {
   onShow?: (item: ShownFile) => void;
   onImage?: (dataUrl: string) => void;
   onNotify?: (payload: AgentNotifyPayload) => void;
+  /** Уточняющий вопрос пользователю из мини-чата (инструмент ask). */
+  onAsk?: (ask: AgentAsk) => Promise<string>;
   onIssue?: (text: string) => void;
   signal?: AbortSignal;
   multitask?: boolean;
@@ -850,6 +862,7 @@ export async function miniAgentReply(
     onShow: (_agent, item) => hooks.onShow?.(item),
     onImage: (_agent, url) => hooks.onImage?.(url),
     onNotify: (_agent, payload) => hooks.onNotify?.(payload),
+    onAsk: hooks.onAsk ? (_agent, ask) => hooks.onAsk!(ask) : undefined,
     onBranch: (ev) => hooks.onBranch?.(ev),
     onIssue: (text) => hooks.onIssue?.(text),
     takeUserMessages: hooks.takeUserMessages,
@@ -882,7 +895,7 @@ async function runToolStep(
   persona: Persona,
   name: string,
   args: Record<string, unknown>,
-  opts: Pick<AgentRunOptions, 'model' | 'branching' | 'forkDepth' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'runSubagent' | 'runBranch' | 'runWorker' | 'quickHub' | 'signal' | 'reasoning' | 'windowTokens'>,
+  opts: Pick<AgentRunOptions, 'model' | 'branching' | 'forkDepth' | 'getDoc' | 'onTool' | 'onShow' | 'captureShot' | 'onNotify' | 'onAsk' | 'runSubagent' | 'runBranch' | 'runWorker' | 'quickHub' | 'signal' | 'reasoning' | 'windowTokens'>,
   steps: AgentStep[],
   autoLayout: boolean,
   stepArgs: Record<string, unknown> = args,
@@ -898,6 +911,7 @@ async function runToolStep(
       branch: opts.runBranch,
       worker: opts.runWorker,
       noDirectResearch: strictBranching(opts.branching, opts.model, opts.forkDepth ?? 0),
+      ask: opts.onAsk ? (q) => opts.onAsk!(persona.name, q) : undefined,
       quickSearch: (inp) =>
         runQuickSearchTool(inp, {
           model: opts.model,
@@ -1167,6 +1181,7 @@ function makeWorkerRunner(
       onAgentDone: undefined,
       onNotice: undefined,
       onBranch: undefined,
+      onAsk: undefined,
       runSubagent: undefined,
       runBranch: undefined,
       runWorker: undefined,
@@ -1420,6 +1435,7 @@ const AGENT_ROLE =
   'Нужно быстро найти или выяснить (интернет, память, файлы, проект, поиск по приложению) — запусти quick_search question=…: мини-агент сам разошлёт запросы батчем и вернёт выжимку с ответом и источниками. ' +
   'Нужна рутина или диагностика в консоли (порты, процессы, диски, версии, поиск файлов, тесты, git) — запусти quick_console task=…: мини-агент выполнит команды батчем и пришлёт выжимку вывода. Оба работают в фоне по умолчанию — продолжай работу, результат придёт отдельным сообщением (нужен сразу — wait:true или action=wait id=…). ' +
   'Не мешай пользователю за компьютером: сайты открывай и читай в фоновом изолированном браузере (computer iso_browser — без окна на экране), а окна Windows смотри и правь в фоне (iso_windows, iso_tree, iso_shot, iso_invoke, iso_set). Глобальные screenshot/click/type/move двигают его мышь и трогают активное окно — только если фоновый режим не подходит или пользователь сам попросил видимое управление. ' +
+  'Неясно, что хочет пользователь, или есть несколько равноправных вариантов — не угадывай, а спроси инструментом ask (question, options 2–5, multiple) — в чате появится карточка, ход подождёт ответ и продолжит с ним. ' +
   'Всегда проверяй результат: ошибка или пусто — не «готово», а честно сказать и попробовать иначе.';
 
 /** Что агенту нужно знать про ветвление контекста (добавляется, только когда инструмент branch доступен). */
@@ -1499,6 +1515,24 @@ export function systemPromptFor(persona: Persona, doc: Document, toolNames: stri
   const branchHint = toolNames.includes('branch') ? BRANCH_ROLE_HINT + (strict ? STRICT_BRANCH_HINT : '') : '';
   return AGENT_ROLE + branchHint + ' ' + persona.brief + envFacts(doc, toolNames) + LIVE_PAGE_HINT + prevReport + localHint + callHint() + memoryLayerBlock();
 }
+
+/** Инструмент ask: уточняющий вопрос пользователю с вариантами — ход ждёт ответ. */
+const ASK_TOOL_SCHEMA: ToolSchema = {
+  name: 'ask',
+  description:
+    'Спроси пользователя, не угадывая: уточни цель, вкус, формат, важный выбор. Показывает в чате карточку с вариантами и полем своего ответа; ход ждёт ответ и продолжает с ним. ' +
+    'Зови, когда без ответа можно сделать не то (несколько равноправных вариантов, факты известны только пользователю). Не спрашивай по мелочам и то, что уже есть в переписке или можно узнать самому (файлы, инструменты, интернет). ' +
+    'question — короткий конкретный вопрос; options — 2–5 готовых вариантов (по умолчанию один выбор), multiple:true — можно выбрать несколько; пользователь может вписать и свой ответ.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      question: { type: 'string', description: 'Вопрос пользователю: коротко и по делу' },
+      options: { type: 'array', items: { type: 'string' }, description: 'Готовые варианты ответа (2–5, необязательно)' },
+      multiple: { type: 'boolean', description: 'true — можно выбрать несколько вариантов' }
+    },
+    required: ['question']
+  }
+};
 
 /** Инструмент batch: несколько вызовов инструментов за один шаг, ответы — разом. */
 const BATCH_TOOL_SCHEMA: ToolSchema = {
@@ -1920,6 +1954,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(WEATHER_TOOL_SCHEMA, 200, 36),
     ...(includeBranch ? [compactSchema(BRANCH_TOOL_SCHEMA, 460, 46)] : []),
     compactSchema(WORKER_TOOL_SCHEMA, 300, 44),
+    compactSchema(ASK_TOOL_SCHEMA, 460, 46),
     compactSchema(BATCH_TOOL_SCHEMA, 420, 40),
     compactIntegrationSchema(QUICK_SEARCH_TOOL_SCHEMA, 900, 90),
     compactIntegrationSchema(QUICK_CONSOLE_TOOL_SCHEMA, 900, 90),
@@ -1934,7 +1969,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  */
 const AGENT_CORE_TOOLS = [
   'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport', 'vmemory', 'projectmap',
-  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'worker', 'batch', 'quick_search', 'quick_console'
+  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'worker', 'batch', 'ask', 'quick_search', 'quick_console'
 ];
 
 /**
@@ -2300,6 +2335,8 @@ interface ShowHooks {
   quickSearch?: (input: Record<string, unknown>) => Promise<string>;
   /** Консольный мини-агент (quick_console): задача → выжимка/идентификатор фоновой задачи. */
   quickConsole?: (input: Record<string, unknown>) => Promise<string>;
+  /** Уточняющий вопрос пользователю (ask): показывает карточку в чате и ждёт ответ. */
+  ask?: (q: AgentAsk) => Promise<string>;
 }
 
 /**
@@ -2598,6 +2635,29 @@ async function applyCallRaw(
   // Пакет вызовов: несколько инструментов за один шаг, ответы — одним сообщением.
   if (name === 'batch') {
     return runBatchCalls(base, input ?? {}, persona, model, hooks);
+  }
+  // Уточняющий вопрос пользователю: карточка в чате, ход ждёт ответ.
+  if (name === 'ask') {
+    const question = String(input?.question ?? input?.q ?? input?.text ?? '').trim().slice(0, 600);
+    if (!question) return { doc: base, summary: 'Инструменту ask нужен question — что спросить у пользователя.' };
+    const options = (Array.isArray(input?.options) ? (input.options as unknown[]) : [])
+      .map((x) => String(x ?? '').trim())
+      .filter(Boolean)
+      .slice(0, 6);
+    if (!hooks?.ask) {
+      return { doc: base, summary: 'Спросить пользователя сейчас не получится (интерфейс не на связи) — задай вопрос в ответе текстом.' };
+    }
+    let answer = '';
+    try {
+      answer = await hooks.ask({ question, ...(options.length ? { options } : {}), multiple: input?.multiple === true });
+    } catch {
+      answer = '';
+    }
+    const a = String(answer ?? '').trim();
+    if (!a || a === '(пропущено)') {
+      return { doc: base, summary: 'Пользователь пропустил вопрос — реши сам наиболее разумным образом и коротко скажи, что выбрал.' };
+    }
+    return { doc: base, summary: 'Ответ пользователя: ' + a.slice(0, 1200) };
   }
   // Быстрый поиск мини-агентом: батч запросов и выжимка; по умолчанию в фоне.
   if (name === 'quick_search') {
@@ -3207,6 +3267,7 @@ async function runOneNative(
           schemasOverride: runSchemas,
           onDelta: undefined,
           onReasoning: undefined,
+          onAsk: undefined,
           runSubagent: undefined
         };
         const res = await runPersonaLadder(
@@ -3590,6 +3651,7 @@ async function runOneNativeOpenAI(
           schemasOverride: runSchemasA,
           onDelta: undefined,
           onReasoning: undefined,
+          onAsk: undefined,
           runSubagent: undefined
         };
         const res = await runPersonaLadder(

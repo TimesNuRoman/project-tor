@@ -18,6 +18,19 @@ export interface ChatEvent {
   status?: 'run' | 'done';
 }
 
+/** Уточняющий вопрос агента пользователю: карточка с вариантами и ответом. */
+export interface ChatAsk {
+  id: string;
+  question: string;
+  options?: string[];
+  multiple?: boolean;
+  /** Ответ пользователя (пусто — ещё не ответил или пропущено). */
+  answer?: string;
+  /** Вопрос снят: пропущен или ход остановлен. */
+  cancelled?: boolean;
+  at: number;
+}
+
 export interface ChatMessage {
   /** Уникальный id — чтобы поток ответа писал в своё сообщение, а не в чужое. */
   id?: string;
@@ -45,6 +58,8 @@ export interface ChatMessage {
   /** Хронология шагов: размышления и вызовы инструментов по порядку. */
   events?: ChatEvent[];
   status?: 'thinking' | 'working' | 'done' | 'error';
+  /** Уточняющие вопросы агента пользователю (инструмент ask). */
+  asks?: ChatAsk[];
 }
 
 export interface Chat {

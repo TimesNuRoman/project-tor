@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Icon from './Icon';
+import AskCard from './AskCard';
+import type { ChatAsk } from '../lib/chat';
 import MarkdownText from '../lib/md';
 import { useCloud } from '../lib/cloud';
 import { miniAgentReply } from '../lib/agent';
@@ -65,6 +67,8 @@ interface MiniMsg {
   /** Сообщение отправлено, пока агент работает: ждёт передачи на следующем шаге. */
   queued?: boolean;
   qid?: string;
+  /** Уточняющие вопросы агента пользователю (инструмент ask). */
+  asks?: ChatAsk[];
 }
 
 /** Токены числом с разрядкой: 12 345. */
@@ -203,6 +207,20 @@ function loadMsgs(): MiniMsg[] {
                 at: Number(it.at) || Number(m.at) || Date.now()
               }))
           : [];
+        const asks = Array.isArray((m as { asks?: unknown }).asks)
+          ? ((m as { asks: ChatAsk[] }).asks)
+              .filter((a) => !!a && typeof a === 'object' && typeof a.question === 'string')
+              .slice(-6)
+              .map((a) => ({
+                id: String(a.id ?? ''),
+                question: String(a.question).slice(0, 600),
+                ...(Array.isArray(a.options) && a.options.length ? { options: a.options.slice(0, 6).map(String) } : {}),
+                ...(a.multiple ? { multiple: true } : {}),
+                ...(a.answer ? { answer: String(a.answer).slice(0, 800) } : {}),
+                ...(a.cancelled ? { cancelled: true } : {}),
+                at: Number(a.at) || Date.now()
+              }))
+          : [];
         return {
           role: m.role,
           text: m.text,
@@ -212,6 +230,7 @@ function loadMsgs(): MiniMsg[] {
           ...(timeline.length ? { timeline } : {}),
           ...(steps.length ? { steps } : {}),
           ...(branches.length ? { branches } : {}),
+          ...(asks.length ? { asks } : {}),
           ...(usage ? { usage } : {})
         };
       })
@@ -237,6 +256,7 @@ function saveMsgs(list: MiniMsg[]): void {
       ...(m.branches && m.branches.length
         ? { branches: m.branches.slice(-12).map((b) => ({ ...b, log: (b.log ?? '').slice(0, 8000) })) }
         : {}),
+      ...(m.asks && m.asks.length ? { asks: m.asks.slice(-6) } : {}),
       ...(m.usage ? { usage: m.usage } : {})
     }));
     localStorage.setItem(STORE, JSON.stringify(light));
@@ -274,6 +294,12 @@ export default function MiniChat() {
   const voiceOpenRef = useRef(false);
   voiceOpenRef.current = voiceOpen;
   const abortRef = useRef<AbortController | null>(null);
+  /** Ожидающие ответа вопросы агента: id вопроса → функция ответа. */
+  const askHandlersRef = useRef<Map<string, (answer: string) => void>>(new Map());
+  const answerAsk = (askId: string, text: string): void => {
+    const h = askHandlersRef.current.get(askId);
+    if (h) h(text);
+  };
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const busyRef = useRef(false);
@@ -580,6 +606,45 @@ export default function MiniChat() {
           }));
           pushTimeline({ kind: 'step', tool: step.tool, label, text: summary });
         },
+        // Уточняющий вопрос пользователю: карточка в ленте, ход ждёт ответ (или отмену).
+        onAsk: (ask) =>
+          new Promise<string>((resolve) => {
+            if (ctrl.signal.aborted) {
+              resolve('');
+              return;
+            }
+            const id = 'ask-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 6);
+            const item: ChatAsk = {
+              id,
+              question: String(ask.question || '').slice(0, 600),
+              ...(ask.options && ask.options.length ? { options: ask.options.slice(0, 6) } : {}),
+              ...(ask.multiple ? { multiple: true } : {}),
+              at: Date.now()
+            };
+            patchLast((last) => ({ ...last, asks: [...(last.asks ?? []), item] }));
+            let done = false;
+            const finish = (answer: string) => {
+              if (done) return;
+              done = true;
+              askHandlersRef.current.delete(id);
+              const clean = String(answer ?? '').trim();
+              const shown = clean && clean !== '(пропущено)' ? clean : undefined;
+              const next = messagesRef.current.map((m) =>
+                m.asks && m.asks.some((a) => a.id === id)
+                  ? {
+                      ...m,
+                      asks: (m.asks ?? []).map((a) =>
+                        a.id === id ? { ...a, answer: shown, ...(shown ? { cancelled: false } : { cancelled: true }) } : a
+                      )
+                    }
+                  : m
+              );
+              applyMsgs(next);
+              resolve(clean);
+            };
+            askHandlersRef.current.set(id, finish);
+            ctrl.signal.addEventListener('abort', () => finish(''), { once: true });
+          }),
         // Фоновый мини-агент закончил уже после ответа — показываем отдельным сообщением.
         onQuickResult: (text) => {
           const msg = { role: 'assistant' as const, text, at: Date.now() };
@@ -948,6 +1013,13 @@ export default function MiniChat() {
                       {model}
                     </span>
                   </div>
+                  {m.asks && m.asks.length ? (
+                    <div className="mc-asks">
+                      {m.asks.map((a) => (
+                        <AskCard key={a.id} ask={a} active={askHandlersRef.current.has(a.id)} onAnswer={(t) => answerAsk(a.id, t)} />
+                      ))}
+                    </div>
+                  ) : null}
                   {m.show && m.show.length ? (
                     <div className="mc-show" data-mini-show={m.show.length}>
                       {m.show
