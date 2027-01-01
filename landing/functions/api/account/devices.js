@@ -1,12 +1,15 @@
 // /api/account/devices — устройства одного аккаунта Project Tor.
-// Компьютер с включённым доступом с других устройств («личный сервер») публикует
-// свой постоянный P2P-адрес (peerId) и токен владельца; остальные устройства того же
-// аккаунта видят список и подключаются по кнопке — без QR и одноразовых кодов.
+// Каждое устройство, вошедшее в аккаунт (компьютер, телефон, браузер), публикует
+// себя: имя, платформу и время пульса — поэтому список устройств одинаков на всех
+// устройствах и синхронизируется. Компьютер с включённым доступом с других устройств
+// дополнительно публикует постоянный P2P-адрес (peerId) и токен владельца — к нему
+// можно подключиться из списка в один клик, без QR и одноразовых кодов.
 // Хранилище — KV META_TOKENS (ключ acct:devices:<uid>), запись живёт 15 минут без
-// пульса (компьютер-хост шлёт пульс раз в 4 минуты, чтобы не тратить лимит записей KV).
+// пульса (устройства шлют пульс раз в 4 минуты, чтобы не тратить лимит записей KV).
 import { getUserByToken, json, kv, sessionToken } from '../../_lib/account.js';
 
 const TTL_MS = 15 * 60 * 1000;
+const ONLINE_MS = 6 * 60 * 1000;
 const MAX_DEVICES = 20;
 const PEER_RE = /^torhost-[a-z0-9]{16,32}$/;
 const ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
@@ -18,19 +21,22 @@ function keyOf(uid) {
 function publicDevice(d, now) {
   const out = {
     id: d.id,
-    name: d.name || 'Устройство',
+    name: d.hostName || d.name || 'Устройство',
     kind: d.kind || 'web',
     ...(d.platform ? { platform: d.platform } : {}),
     updatedAt: d.updatedAt || 0,
-    online: now - (d.updatedAt || 0) < 6 * 60 * 1000,
-    /** Это компьютер, к которому можно подключиться (доступ с других устройств включён). */
+    online: now - (d.updatedAt || 0) < ONLINE_MS,
+    /** Компьютер с включённым доступом — к нему можно подключиться по P2P. */
     host: !!(d.host && d.peerId && d.token)
   };
-  if (out.host) {
-    out.peerId = d.peerId;
-    if (d.hostName) out.name = d.hostName;
-  }
+  if (out.host) out.peerId = d.peerId;
   return out;
+}
+
+function sortDevices(devices) {
+  return devices.sort(
+    (a, b) => Number(b.host) - Number(a.host) || Number(b.online) - Number(a.online) || b.updatedAt - a.updatedAt
+  );
 }
 
 async function readDevices(env, uid) {
@@ -54,15 +60,21 @@ async function writeDevices(env, uid, list) {
   return keep;
 }
 
+function cleanName(v, kind) {
+  const fallback = kind === 'desktop' ? 'Компьютер' : kind === 'mobile' ? 'Телефон' : 'Браузер';
+  return String(v || fallback)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 60) || fallback;
+}
+
 export async function onRequestGet({ request, env }) {
   const user = await getUserByToken(env, sessionToken(request));
   if (!user) return json({ ok: false, error: 'unauthorized' }, 401);
   const now = Date.now();
   const list = (await readDevices(env, user.id)).filter((d) => now - (Number(d.updatedAt) || 0) < TTL_MS);
-  const devices = list
-    .map((d) => publicDevice(d, now))
-    .sort((a, b) => Number(b.host) - Number(a.host) || b.updatedAt - a.updatedAt);
-  return json({ ok: true, devices, ttlMs: TTL_MS });
+  const devices = sortDevices(list.map((d) => publicDevice(d, now)));
+  return json({ ok: true, devices, ttlMs: TTL_MS, onlineMs: ONLINE_MS });
 }
 
 export async function onRequestPost({ request, env }) {
@@ -82,36 +94,26 @@ export async function onRequestPost({ request, env }) {
   if (action === 'register') {
     const id = String(body.id ?? body.deviceId ?? '').trim();
     if (!ID_RE.test(id)) return json({ ok: false, error: 'некорректный id устройства' }, 400);
-    if (body.host === false) {
-      // Доступ с других устройств выключен — снимаем компьютер с публикации.
-      list = list.filter((d) => d.id !== id);
-      const keep = await writeDevices(env, uid, list);
-      return json({
-        ok: true,
-        removed: id,
-        devices: keep.map((d) => publicDevice(d, now)).sort((a, b) => Number(b.host) - Number(a.host) || b.updatedAt - a.updatedAt)
-      });
-    }
     const kindRaw = String(body.kind || 'web').trim().toLowerCase();
     const kind = kindRaw === 'desktop' ? 'desktop' : kindRaw === 'mobile' ? 'mobile' : 'web';
-    const name = String(body.name || (kind === 'desktop' ? 'Компьютер' : kind === 'mobile' ? 'Телефон' : 'Браузер'))
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 60);
+    const name = cleanName(body.name, kind);
     const platform = String(body.platform || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+
+    // Компьютер с включённым доступом публикует P2P-адрес и токен — к нему можно подключиться.
     let peerId = '';
     let token = '';
     let host = false;
-    if (kind === 'desktop' && body.host !== false) {
+    if (kind === 'desktop' && body.host !== false && (body.peerId || body.token)) {
       peerId = String(body.peerId || '').trim();
       token = String(body.token || '').trim();
       if (!PEER_RE.test(peerId)) return json({ ok: false, error: 'некорректный P2P-адрес компьютера' }, 400);
       if (!token || token.length > 800) return json({ ok: false, error: 'нужен токен доступа компьютера' }, 400);
       host = true;
     }
+
     const rec = {
       id,
-      name: name || 'Устройство',
+      name,
       kind,
       ...(platform ? { platform } : {}),
       ...(host ? { host: true, peerId, token } : {}),
@@ -123,7 +125,7 @@ export async function onRequestPost({ request, env }) {
     return json({
       ok: true,
       device: publicDevice(rec, now),
-      devices: keep.map((d) => publicDevice(d, now)).sort((a, b) => Number(b.host) - Number(a.host) || b.updatedAt - a.updatedAt)
+      devices: sortDevices(keep.map((d) => publicDevice(d, now)))
     });
   }
 
@@ -146,12 +148,12 @@ export async function onRequestPost({ request, env }) {
     });
   }
 
-  if (action === 'remove' || action === 'delete') {
+  if (action === 'remove' || action === 'delete' || action === 'unregister') {
     const id = String(body.deviceId ?? body.id ?? '').trim();
     if (!ID_RE.test(id)) return json({ ok: false, error: 'некорректный id устройства' }, 400);
     list = list.filter((d) => d.id !== id);
     const keep = await writeDevices(env, uid, list);
-    return json({ ok: true, devices: keep.map((d) => publicDevice(d, now)), removed: id });
+    return json({ ok: true, devices: sortDevices(keep.map((d) => publicDevice(d, now))), removed: id });
   }
 
   return json({ ok: false, error: 'неизвестное действие: ' + action }, 400);

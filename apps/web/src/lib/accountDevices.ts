@@ -95,17 +95,18 @@ export async function connectAccountComputer(deviceIdTo: string): Promise<Connec
 let watchStarted = false;
 
 /**
- * Фоновая публикация этого компьютера в аккаунте, пока включён доступ с других устройств.
- * Пульс — раз в 4 минуты (запись в Cloudflare KV живёт 15 минут); при выключении доступа
- * компьютер снимается со списка сразу. Телефоны и браузеры себя не публикуют, чтобы
- * не тратить лимит записей KV.
+ * Фоновая синхронизация списка устройств аккаунта: каждое вошедшее в аккаунт
+ * устройство (компьютер, телефон, браузер) публикует себя — имя, платформу и пульс,
+ * поэтому список одинаков на всех устройствах. Компьютер с включённым доступом с других
+ * устройств дополнительно публикует P2P-адрес и токен — к нему можно подключиться
+ * из списка. Пульс — раз в 4 минуты (запись в Cloudflare KV живёт 15 минут);
+ * при смене входа или доступа запись обновляется сразу.
  */
 export function startAccountDeviceWatch(): void {
   if (typeof window === 'undefined' || watchStarted) return;
   watchStarted = true;
   let lastRegAt = 0;
-  let lastToken = '';
-  let lastHost = false;
+  let lastSignature = '';
   let busy = false;
 
   const tick = async () => {
@@ -116,71 +117,67 @@ export function startAccountDeviceWatch(): void {
       const token = String(acc.token || '').trim();
       if (!token) {
         lastRegAt = 0;
-        lastToken = '';
-        lastHost = false;
+        lastSignature = '';
         return;
       }
-      // Публикуем только настоящий компьютер (десктоп-приложение): телефоны и браузеры
-      // себя не публикуют и не тратят лимит записей Cloudflare KV.
-      if (!isDesktopShell()) {
-        if (lastHost) {
-          lastHost = false;
-          lastRegAt = 0;
+      const desktop = isDesktopShell();
+      const kind: 'desktop' | 'mobile' | 'web' = desktop ? 'desktop' : isMobileShell() ? 'mobile' : 'web';
+
+      let hostName = '';
+      let hostActive = false;
+      if (desktop) {
+        let host: Awaited<ReturnType<typeof fetchHostState>> = null;
+        try {
+          host = await fetchHostState();
+        } catch {
+          host = null;
         }
-        return;
-      }
-      let host: Awaited<ReturnType<typeof fetchHostState>> = null;
-      try {
-        host = await fetchHostState();
-      } catch {
-        host = null;
-      }
-      if (!host?.hostMode) {
-        if (lastHost) {
-          lastHost = false;
-          lastRegAt = 0;
-        }
-        return;
-      }
-      if (!host.remoteAccess) {
-        if (lastHost) {
-          try {
-            await removeAccountDevice(deviceId(), token);
-          } catch {
-            /* запись истечёт сама */
+        hostName = (host?.hostName || '').trim();
+        if (host?.hostMode && host.remoteAccess) {
+          if (!hostP2PStatus().stable) {
+            try {
+              await ensureStableHostPeer();
+            } catch {
+              /* пир поднимется на следующем тике */
+            }
           }
-          lastHost = false;
-          lastRegAt = 0;
+          hostActive = hostP2PStatus().stable;
         }
-        return;
       }
-      const same = lastToken === token;
+
+      const signature = [token, kind, hostName, hostActive ? 'host' : 'plain'].join('|');
       const now = Date.now();
-      if (same && lastHost && now - lastRegAt < HEARTBEAT_MS) return;
+      if (signature === lastSignature && now - lastRegAt < HEARTBEAT_MS) return;
+
       try {
-        if (!hostP2PStatus().stable) {
-          try {
-            await ensureStableHostPeer();
-          } catch {
-            /* пир поднимется на следующем тике */
-          }
+        if (desktop && hostActive) {
+          const ses = await fetchHostSession();
+          await registerAccountDevice(
+            {
+              id: deviceId(),
+              name: hostName || defaultDeviceName(),
+              kind,
+              platform: platformLabel(),
+              peerId: peerHostId(),
+              token: ses.token,
+              host: true
+            },
+            token
+          );
+        } else {
+          await registerAccountDevice(
+            {
+              id: deviceId(),
+              name: hostName || defaultDeviceName(),
+              kind,
+              platform: platformLabel(),
+              host: false
+            },
+            token
+          );
         }
-        const ses = await fetchHostSession();
-        await registerAccountDevice(
-          {
-            id: deviceId(),
-            name: host.hostName || defaultDeviceName(),
-            kind: 'desktop',
-            platform: platformLabel(),
-            peerId: peerHostId(),
-            token: ses.token,
-            host: true
-          },
-          token
-        );
         lastRegAt = now;
-        lastToken = token;
-        lastHost = true;
+        lastSignature = signature;
       } catch (e) {
         const status = (e as { status?: number })?.status;
         if (status === 401) void useAccount.getState().refresh();
@@ -195,4 +192,14 @@ export function startAccountDeviceWatch(): void {
   window.setInterval(() => {
     void tick();
   }, TICK_MS);
+  window.addEventListener('online', () => {
+    lastRegAt = 0;
+    void tick();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      lastRegAt = 0;
+      void tick();
+    }
+  });
 }

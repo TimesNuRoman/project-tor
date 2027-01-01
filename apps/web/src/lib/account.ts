@@ -120,7 +120,12 @@ export async function fetchAccountDevices(token?: string): Promise<AccountDevice
   return Array.isArray(r.devices) ? (r.devices as AccountDevice[]) : [];
 }
 
-/** Опубликовать компьютер в аккаунте: P2P-адрес и токен доступа (или снять с публикации). */
+/**
+ * Опубликовать это устройство в аккаунте: имя, вид, платформа и пульс.
+ * Компьютер с включённым доступом с других устройств дополнительно передаёт
+ * P2P-адрес (peerId) и токен доступа; при host: false запись остаётся в списке,
+ * но без данных для подключения.
+ */
 export async function registerAccountDevice(
   input: {
     id: string;
@@ -129,12 +134,12 @@ export async function registerAccountDevice(
     platform?: string;
     peerId?: string;
     token?: string;
-    /** false — снять устройство с публикации (например, доступ выключен). */
+    /** true — компьютер принимает подключения; false — только присутствие в списке. */
     host?: boolean;
   },
   token?: string
 ): Promise<AccountDevice[]> {
-  const body = { action: input.host === false ? 'remove' : 'register', ...input, ...(input.host === false ? { deviceId: input.id } : {}) };
+  const body = { action: 'register', ...input };
   const r = await req('/devices', { method: 'POST', body: JSON.stringify(body) }, tokenOrSaved(token));
   return Array.isArray(r.devices) ? (r.devices as AccountDevice[]) : [];
 }

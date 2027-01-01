@@ -10,10 +10,32 @@ interface Props {
   onConnected?: (name: string) => void;
 }
 
+function iconOf(kind: string): string {
+  if (kind === 'desktop') return 'monitor';
+  if (kind === 'mobile') return 'phone';
+  return 'window';
+}
+
+function kindLabel(kind: string): string {
+  if (kind === 'desktop') return 'Компьютер';
+  if (kind === 'mobile') return 'Телефон';
+  return 'Браузер';
+}
+
+function timeLabel(ts: number): string {
+  if (!ts) return '';
+  try {
+    return new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
 /**
- * «Мои устройства»: компьютеры того же аккаунта Project Tor с включённым доступом.
- * Подключение — один клик: устройство получает P2P-адрес и токен компьютера и
- * переключается на него (как после сканирования QR, но без кода).
+ * «Устройства аккаунта»: все устройства, вошедшие в один аккаунт Project Tor
+ * (компьютеры, телефоны, браузеры). Список синхронизируется между устройствами:
+ * каждое публикует себя и пульс, поэтому видно, кто в сети. К компьютеру с
+ * включённым доступом с других устройств можно подключиться в один клик.
  */
 export default function AccountDevices({ showLogin = false, compact = false, onConnected }: Props) {
   const token = useAccount((s) => s.token);
@@ -24,6 +46,7 @@ export default function AccountDevices({ showLogin = false, compact = false, onC
   const [devices, setDevices] = useState<AccountDevice[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState('');
+  const [syncedAt, setSyncedAt] = useState(0);
   const [note, setNote] = useState<{ ok: boolean; text: string } | null>(null);
   const aliveRef = useRef(true);
   const localId = deviceId();
@@ -39,6 +62,7 @@ export default function AccountDevices({ showLogin = false, compact = false, onC
     async (quiet = false) => {
       if (!token) {
         setDevices([]);
+        setSyncedAt(0);
         return;
       }
       if (!quiet) setLoading(true);
@@ -46,6 +70,7 @@ export default function AccountDevices({ showLogin = false, compact = false, onC
         const list = await fetchAccountDevices(token);
         if (!aliveRef.current) return;
         setDevices(list);
+        setSyncedAt(Date.now());
         if (!quiet) setNote(null);
       } catch (e) {
         if (!aliveRef.current) return;
@@ -62,7 +87,7 @@ export default function AccountDevices({ showLogin = false, compact = false, onC
   useEffect(() => {
     void load();
     if (!token) return;
-    const timer = window.setInterval(() => void load(true), 15000);
+    const timer = window.setInterval(() => void load(true), 10000);
     return () => window.clearInterval(timer);
   }, [token, load]);
 
@@ -84,14 +109,12 @@ export default function AccountDevices({ showLogin = false, compact = false, onC
     }
   };
 
-  const hosts = devices.filter((d) => d.host);
-
   return (
     <div className={'acc-dev' + (compact ? ' is-compact' : '')} data-devices="1">
       <div className="acc-dev-head">
         <span className="acc-dev-title">
           <Icon name="agents" size={14} />
-          Мои устройства
+          Устройства аккаунта
         </span>
         {token ? (
           <button
@@ -111,7 +134,8 @@ export default function AccountDevices({ showLogin = false, compact = false, onC
         showLogin ? (
           <div className="acc-dev-login">
             <p className="acc-dev-note">
-              Войдите в аккаунт Project Tor — компьютеры, где включён доступ с других устройств, появятся здесь и подключатся в один клик.
+              Войдите в аккаунт Project Tor на всех своих устройствах — они появятся в одном списке и будут
+              синхронизироваться: видно, кто в сети, а к компьютеру можно подключиться в один клик.
             </p>
             <button
               type="button"
@@ -136,55 +160,66 @@ export default function AccountDevices({ showLogin = false, compact = false, onC
             ) : null}
           </div>
         ) : (
-          <p className="acc-dev-note">Войдите в аккаунт Project Tor — компьютеры аккаунта появятся здесь.</p>
+          <p className="acc-dev-note">Войдите в аккаунт Project Tor — устройства аккаунта появятся здесь.</p>
         )
       ) : loading && !devices.length ? (
-        <p className="acc-dev-note">Ищем компьютеры аккаунта…</p>
-      ) : hosts.length ? (
-        <div className="acc-dev-list">
-          {hosts.map((d) => {
-            const self = d.id === localId;
-            return (
-              <div
-                key={d.id}
-                className={'acc-dev-row' + (d.online ? ' is-online' : ' is-offline')}
-                data-device-id={d.id}
-                data-device-host="1"
-                data-device-self={self ? '1' : '0'}
-              >
-                <span className="acc-dev-ico" aria-hidden="true">
-                  <Icon name="monitor" size={16} />
-                </span>
-                <span className="acc-dev-info">
-                  <span className="acc-dev-name">
-                    {d.name}
-                    {self ? ' · этот компьютер' : ''}
+        <p className="acc-dev-note">Ищем устройства аккаунта…</p>
+      ) : devices.length ? (
+        <>
+          <div className="acc-dev-list">
+            {devices.map((d) => {
+              const self = d.id === localId;
+              const canConnect = !self && d.host;
+              return (
+                <div
+                  key={d.id}
+                  className={'acc-dev-row' + (d.online ? ' is-online' : ' is-offline')}
+                  data-device-id={d.id}
+                  data-device-kind={d.kind}
+                  data-device-host={d.host ? '1' : '0'}
+                  data-device-self={self ? '1' : '0'}
+                >
+                  <span className="acc-dev-ico" aria-hidden="true">
+                    <Icon name={iconOf(d.kind)} size={16} />
                   </span>
-                  <span className="acc-dev-sub">
-                    {d.platform ? d.platform + ' · ' : ''}
-                    {d.online ? 'в сети' : 'офлайн'}
+                  <span className="acc-dev-info">
+                    <span className="acc-dev-name">
+                      {d.name}
+                      {self ? ' · это устройство' : ''}
+                    </span>
+                    <span className="acc-dev-sub">
+                      {[kindLabel(d.kind), d.platform, d.online ? 'в сети' : 'офлайн'].filter(Boolean).join(' · ')}
+                      {d.host && !self ? ' · доступ с других устройств' : ''}
+                    </span>
                   </span>
-                </span>
-                {self ? null : (
-                  <button
-                    type="button"
-                    className="acc-dev-btn"
-                    data-devices="connect"
-                    disabled={!!busyId || !d.online}
-                    title={d.online ? 'Подключиться к компьютеру «' + d.name + '»' : 'Компьютер не в сети — включите на нём Project Tor и доступ с других устройств'}
-                    onClick={() => void connect(d)}
-                  >
-                    {busyId === d.id ? 'Подключаемся…' : d.online ? 'Подключиться' : 'Не в сети'}
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                  {canConnect ? (
+                    <button
+                      type="button"
+                      className="acc-dev-btn"
+                      data-devices="connect"
+                      disabled={!!busyId || !d.online}
+                      title={
+                        d.online
+                          ? 'Подключиться к компьютеру «' + d.name + '»'
+                          : 'Компьютер не в сети — включите на нём Project Tor и доступ с других устройств'
+                      }
+                      onClick={() => void connect(d)}
+                    >
+                      {busyId === d.id ? 'Подключаемся…' : d.online ? 'Подключиться' : 'Не в сети'}
+                    </button>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+          <p className="acc-dev-note acc-dev-sync" data-devices="sync">
+            Список синхронизируется на всех устройствах аккаунта{syncedAt ? ' · обновлён в ' + timeLabel(syncedAt) : ''}
+          </p>
+        </>
       ) : (
         <p className="acc-dev-note">
-          Пока нет компьютеров с включённым доступом. На компьютере войдите в этот аккаунт и включите
-          «Доступ с других устройств» — он появится здесь.
+          Пока нет устройств. Войдите в этот же аккаунт на компьютере и телефоне — они появятся здесь и будут
+          синхронизироваться.
         </p>
       )}
       {token && note ? (

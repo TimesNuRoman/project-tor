@@ -292,6 +292,17 @@
 .acc-dev.is-compact {
   margin-top: 0;
 }
+.acc-dev.is-compact .acc-dev-head {
+  justify-content: flex-end;
+  margin-bottom: -4px;
+}
+.acc-dev.is-compact .acc-dev-title {
+  display: none;
+}
+.acc-dev-sync {
+  font-size: 11.5px;
+  opacity: 0.85;
+}
 .acc-dev-head {
   display: flex;
   align-items: center;

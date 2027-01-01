@@ -316,8 +316,8 @@ export default function Landing({
             <Icon name="phone" size={20} />
           </span>
           <span className="hm-connect-text">
-            <b>Подключить телефон</b>
-            <em>Открыть Project Tor с вашего компьютера на телефоне — по ссылке или QR</em>
+            <b>Устройства аккаунта</b>
+            <em>Компьютер, телефон и браузер в одном списке — синхронизация и подключение в один клик</em>
           </span>
           <Icon name="arrowRight" size={18} />
         </button>
