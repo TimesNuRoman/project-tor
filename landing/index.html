@@ -185,9 +185,56 @@
   .step p{margin:0;color:var(--body);font-size:14px;line-height:1.55}
   .scenNote{margin:22px 0 0;color:var(--muted);font-size:13.5px;text-align:center}
 
+  /* ---------- полоса доверия ---------- */
+  .trust{border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:var(--bg-2);padding:22px 0}
+  .trust__lead{margin:0 0 14px;text-align:center;font-family:var(--mono);font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:var(--muted)}
+  .trust__grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+  .trust__item{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+  .trust__item b{display:block;font-family:var(--display);font-weight:700;font-size:13.5px;letter-spacing:-.01em;color:var(--text);margin-bottom:3px}
+  .trust__item span{display:block;font-size:12.5px;line-height:1.45;color:var(--body)}
+
+  /* ---------- агенты: крупные блоки ---------- */
+  .agentRows{display:flex;flex-direction:column;gap:56px}
+  .agentRow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.05fr);gap:36px;align-items:center}
+  .agentRow--flip .agentRow__copy{order:2}
+  .agentRow--flip .agentRow__art{order:1}
+  .agentRow__num{display:inline-block;margin-bottom:10px;font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:var(--accent-2)}
+  .agentRow__copy h3{font-family:var(--display);font-weight:800;font-size:clamp(22px,2.4vw,30px);line-height:1.12;letter-spacing:-.03em;margin:0 0 12px;color:#0f1217}
+  .agentRow__copy p{margin:0 0 16px;color:var(--body);font-size:15.5px;line-height:1.6;max-width:56ch}
+  .agentList{list-style:none;padding:0;margin:0;display:grid;gap:9px;font-size:14px;color:#2f3641}
+  .agentList li{display:flex;gap:10px;align-items:flex-start;line-height:1.5}
+  .agentList li::before{content:"";width:6px;height:6px;border-radius:1px;background:var(--accent);flex:none;margin-top:7px}
+  .agentRow__art{position:relative}
+  .agentFrame{background:var(--panel);border:1px solid var(--line-2);border-radius:12px;overflow:hidden;box-shadow:0 34px 80px -46px rgba(17,21,27,.32)}
+  .agentFrame__bar{display:flex;align-items:center;gap:8px;height:38px;padding:0 14px;background:var(--panel-3);border-bottom:1px solid var(--line)}
+  .agentFrame__bar > span:last-child{font-family:var(--mono);font-size:10.5px;color:var(--muted);letter-spacing:.02em}
+  .agentFrame img{display:block;width:100%;height:auto;background:#f2f1ed}
+
+  /* ---------- столпы «под капотом» ---------- */
+  .pillars{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  .pillar{display:flex;flex-direction:column;background:#fff;border:1px solid var(--line);border-radius:12px;padding:24px;box-shadow:0 14px 40px -34px rgba(17,21,27,.22)}
+  .pillar__num{font-family:var(--mono);font-size:11px;font-weight:600;letter-spacing:.12em;color:var(--accent-2);margin-bottom:14px}
+  .pillar h3{font-family:var(--display);font-weight:800;font-size:19px;line-height:1.2;letter-spacing:-.02em;margin:0 0 9px;color:#0f1217}
+  .pillar p{margin:0;color:var(--body);font-size:14px;line-height:1.6}
+  .pillar .chipRow{display:flex;flex-wrap:wrap;gap:6px;margin-top:16px}
+  .pillar .chip{font-family:var(--mono);font-size:10.5px;color:var(--body);background:var(--panel-2);border:1px solid var(--line);padding:5px 8px;border-radius:5px}
+
+  /* ---------- обновления (changelog) ---------- */
+  .clList{display:flex;flex-direction:column;border-top:1px solid var(--line)}
+  .clItem{display:grid;grid-template-columns:150px minmax(0,1fr) auto;gap:18px;align-items:baseline;padding:18px 4px;border-bottom:1px solid var(--line);text-decoration:none;color:inherit;transition:background .15s ease}
+  .clItem:hover{background:rgba(17,21,27,.025)}
+  .clItem__date{font-family:var(--mono);font-size:11px;letter-spacing:.04em;color:var(--muted);white-space:nowrap}
+  .clItem__title{display:block;font-family:var(--display);font-weight:700;font-size:16.5px;letter-spacing:-.015em;color:var(--text);margin:0 0 4px}
+  .clItem__note{margin:0;color:var(--body);font-size:13.5px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .clItem__arrow{font-family:var(--ui);font-weight:700;color:var(--line-3);transition:color .15s ease,transform .15s ease}
+  .clItem:hover .clItem__arrow{color:var(--accent);transform:translateX(3px)}
+  .clMore{margin-top:18px;display:flex;justify-content:flex-start}
+  .clEmpty{display:none;margin:0;color:var(--body);font-size:14px;line-height:1.55}
+  .clEmpty a{color:var(--accent-2)}
+
   /* ---------- подвал ---------- */
   footer{background:#efeeea;border-top:1px solid var(--line);color:var(--muted);padding:48px 0 28px;font-size:13.5px}
-  .foot{display:grid;grid-template-columns:1.4fr 1fr 1fr;gap:36px}
+  .foot{display:grid;grid-template-columns:1.4fr 1fr 1fr 1fr;gap:32px}
   .foot .fbrand{font-family:var(--display);font-weight:800;font-size:18px;letter-spacing:-.02em;color:var(--text);text-decoration:none;display:inline-block;margin-bottom:10px}
   .foot p{margin:0;max-width:36ch;line-height:1.55;color:var(--muted)}
   .foot h4{margin:4px 0 12px;font-family:var(--mono);font-weight:500;font-size:10.5px;letter-spacing:.12em;text-transform:uppercase;color:#7c838e}
@@ -239,6 +286,14 @@
     .band{padding:64px 16px}
     .req{grid-template-columns:1fr}
     .howto{grid-template-columns:1fr}
+    .trust__grid{grid-template-columns:1fr 1fr}
+    .agentRows{gap:40px}
+    .agentRow{grid-template-columns:1fr;gap:20px}
+    .agentRow--flip .agentRow__copy{order:1}
+    .agentRow--flip .agentRow__art{order:2}
+    .pillars{grid-template-columns:1fr}
+    .clItem{grid-template-columns:1fr;gap:4px}
+    .clItem__arrow{display:none}
     .foot{grid-template-columns:1fr 1fr;gap:28px}
     .foot .fbrand{grid-column:1 / -1}
   }
@@ -250,6 +305,7 @@
     .hero h1{font-size:clamp(34px,10vw,44px)}
     .appWindow__title{display:none}
     .appWindow__tag{font-size:9px}
+    .trust__grid{grid-template-columns:1fr}
     .foot{grid-template-columns:1fr}
     .section{padding:52px 0}
     .mascotSec{padding-top:0}
@@ -266,7 +322,8 @@
     </a>
     <span class="spacer"></span>
     <a class="navlink opt" href="#features">Возможности</a>
-    <a class="navlink opt" href="#shots">Как выглядит</a>
+    <a class="navlink opt" href="#scenarios">Сценарии</a>
+    <a class="navlink opt" href="#changelog">Обновления</a>
     <a class="navlink opt" href="#download">Скачать</a>
     <a class="navlink opt" href="/app/">Веб-версия</a>
     <a class="navlink" href="/login">Войти</a>
@@ -281,8 +338,8 @@
   <div class="navmenu__inner">
     <p class="navmenu__eyebrow">Разделы</p>
     <a class="navmenu__link" href="#features"><span class="navmenu__num">01</span><span>Возможности</span><span class="navmenu__arrow" aria-hidden="true">→</span></a>
-    <a class="navmenu__link" href="#shots"><span class="navmenu__num">02</span><span>Как выглядит</span><span class="navmenu__arrow" aria-hidden="true">→</span></a>
-    <a class="navmenu__link" href="#scenarios"><span class="navmenu__num">03</span><span>Сценарии</span><span class="navmenu__arrow" aria-hidden="true">→</span></a>
+    <a class="navmenu__link" href="#scenarios"><span class="navmenu__num">02</span><span>Сценарии</span><span class="navmenu__arrow" aria-hidden="true">→</span></a>
+    <a class="navmenu__link" href="#changelog"><span class="navmenu__num">03</span><span>Обновления</span><span class="navmenu__arrow" aria-hidden="true">→</span></a>
     <a class="navmenu__link" href="#download"><span class="navmenu__num">04</span><span>Скачать</span><span class="navmenu__arrow" aria-hidden="true">→</span></a>
     <a class="navmenu__card" href="/app/">
       <span class="navmenu__card-t">Открыть веб-версию</span>
@@ -301,9 +358,9 @@
 
   <section class="hero">
     <div class="hero__inner">
-      <p class="eyebrow">ИИ-агент · Windows</p>
-      <h1>Агент, который<br><em>живёт на вашем компьютере</em></h1>
-      <p class="lead">Project Tor работает с окнами и браузером, файлами и терминалом, почтой, мессенджерами, календарём и хостингом. Вы говорите, что нужно сделать — он делает. Всё считается и хранится у вас.</p>
+      <p class="eyebrow">ИИ-агент · Windows · Android · Веб</p>
+      <h1>Project Tor — ваш<br><em>ИИ-агент для работы с компьютером</em></h1>
+      <p class="lead">Ставьте задачи словами — агент работает в окнах, браузере, файлах и терминале, подключает ваши сервисы и доводит дело до результата. Всё считается и хранится у вас.</p>
       <div class="cta">
         <a class="btn btn--primary btn--lg" id="dlBtn" href="/download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>Скачать для Windows</a>
         <a class="btn btn--ghost btn--lg" id="webBtn" href="/app/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>Открыть веб-версию</a>
@@ -313,12 +370,6 @@
       <div class="meta" id="dlMeta">Установщик · Windows 10/11 x64</div>
       <div class="meta" id="dlAndroidMeta">APK для Android 8+ · клиент к компьютеру</div>
       <div class="meta" id="webMeta">Веб-версия — прямо в браузере, без установки</div>
-      <div class="tags">
-        <span class="tag">Локальный сервер внутри</span>
-        <span class="tag">Свои ключи и данные</span>
-        <span class="tag">Обновления из GitHub</span>
-        <span class="tag">Открытый исходный код</span>
-      </div>
     </div>
     <div class="hero__stage">
       <div class="appWindow">
@@ -336,7 +387,115 @@
     </div>
   </section>
 
-  <section class="section" id="features">
+  <section class="trust" aria-label="Почему Project Tor">
+    <div class="wrap">
+      <p class="trust__lead">Работает локально · открытый исходный код · ваши ключи у вас</p>
+      <div class="trust__grid">
+        <div class="trust__item"><b>Локальный сервер внутри</b><span>Установщик поднимает всё сам — движок работает на вашем ПК</span></div>
+        <div class="trust__item"><b>Свои ключи и данные</b><span>Ключ модели и история остаются у вас</span></div>
+        <div class="trust__item"><b>Открытый исходный код</b><span>Код на GitHub — можно проверить и собрать самому</span></div>
+        <div class="trust__item"><b>Обновления из GitHub</b><span>Новые версии — кнопкой в приложении</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="agents">
+    <div class="wrap">
+      <div class="secHead">
+        <p class="eyebrow">Агенты</p>
+        <h2>Агент превращает <em>задачи в результат</em></h2>
+        <p>Передайте Project Tor цель — и занимайтесь решениями, пока он шаг за шагом делает работу.</p>
+      </div>
+      <div class="agentRows">
+        <div class="agentRow">
+          <div class="agentRow__copy">
+            <span class="agentRow__num">01 · Автономность</span>
+            <h3>Работает сам — и не по одной задаче</h3>
+            <p>Агент планирует шаги, открывает программы, проверяет результат и возвращается с готовым. Можно вести несколько чатов и веток сразу, а отложенные дела и расписание отработают без вас.</p>
+            <ul class="agentList">
+              <li>Ветки и параллельные задачи в проектах</li>
+              <li>Расписание и напоминания — в нужный час</li>
+              <li>Память vMemory помнит прошлые задачи и контекст</li>
+            </ul>
+          </div>
+          <div class="agentRow__art">
+            <div class="agentFrame">
+              <div class="agentFrame__bar"><span class="winDots"><i></i><i></i><i></i></span><span>Проекты · задачи</span></div>
+              <img src="media/projects.png" alt="Проекты Project Tor и Давид" loading="lazy">
+            </div>
+          </div>
+        </div>
+        <div class="agentRow agentRow--flip">
+          <div class="agentRow__copy">
+            <span class="agentRow__num">02 · Везде рядом</span>
+            <h3>Везде, где вы работаете</h3>
+            <p>Мини-чат открывается поверх любых окон по Ctrl+Shift+Space, голосовой звонок слышит вас и отвечает вслух. В Telegram агент отвечает в чатах и умеет звонить сам.</p>
+            <ul class="agentList">
+              <li>Мини-чат и голос поверх всех программ</li>
+              <li>Telegram: сообщения, файлы, звонки</li>
+              <li>Телефон — Android-клиент и веб-версия в браузере</li>
+            </ul>
+          </div>
+          <div class="agentRow__art">
+            <div class="agentFrame">
+              <div class="agentFrame__bar"><span class="winDots"><i></i><i></i><i></i></span><span>Мини-чат поверх редактора</span></div>
+              <img src="media/agent-chat.gif" alt="Агент отвечает в мини-чате поверх редактора" loading="lazy">
+            </div>
+          </div>
+        </div>
+        <div class="agentRow">
+          <div class="agentRow__copy">
+            <span class="agentRow__num">03 · Инструменты</span>
+            <h3>Рутину — помощнику</h3>
+            <p>Он открывает сайты и приложения, печатает и нажимает, правит файлы и запускает терминал, работает с GitHub, почтой, соцсетями и хостингом по SSH — а вы проверяете результат.</p>
+            <ul class="agentList">
+              <li>Компьютер целиком: экран, мышь, клавиатура, терминал</li>
+              <li>Браузер и живой поиск со ссылками на источники</li>
+              <li>GitHub, Telegram, почта, хостинг, Cloudflare</li>
+            </ul>
+          </div>
+          <div class="agentRow__art">
+            <div class="agentFrame">
+              <div class="agentFrame__bar"><span class="winDots"><i></i><i></i><i></i></span><span>vMemory · шаги и задачи</span></div>
+              <img src="media/vmemory.png" alt="vMemory: записи, задачи и лента шагов" loading="lazy">
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="power" style="padding-top:0">
+    <div class="wrap">
+      <div class="secHead">
+        <p class="eyebrow">Под капотом</p>
+        <h2>Берите лучшее <em>для каждой задачи</em></h2>
+        <p>Облачные модели, локальный ИИ и полный контроль над тем, где работают ваши данные.</p>
+      </div>
+      <div class="pillars">
+        <article class="pillar">
+          <span class="pillar__num">01</span>
+          <h3>Любая модель на выбор</h3>
+          <p>Облачные модели OpenAI, Anthropic, Google, DeepSeek и Cloudflare — рядом с локальными через Ollama, LM Studio или llama.cpp. Свои ключи и переключение на лету.</p>
+          <div class="chipRow"><span class="chip">OpenAI</span><span class="chip">Anthropic</span><span class="chip">Google</span><span class="chip">DeepSeek</span><span class="chip">Cloudflare</span><span class="chip">Ollama</span><span class="chip">llama.cpp</span></div>
+        </article>
+        <article class="pillar">
+          <span class="pillar__num">02</span>
+          <h3>Автономные агенты и инструменты</h3>
+          <p>Живые страницы и файлы прямо в проекте, правки редактора, терминал, GitHub, хостинг и поиск в интернете — действия, а не советы.</p>
+          <div class="chipRow"><span class="chip">Редактор</span><span class="chip">Терминал</span><span class="chip">GitHub</span><span class="chip">Браузер</span><span class="chip">Хостинг</span><span class="chip">Живые страницы</span></div>
+        </article>
+        <article class="pillar">
+          <span class="pillar__num">03</span>
+          <h3>Данные остаются у вас</h3>
+          <p>Локальный сервер, ключи и история на вашем компьютере. Аккаунты Google, Яндекса, Telegram и соцсетей подключаете сами — и отключаете в любой момент.</p>
+          <div class="chipRow"><span class="chip">Локальный сервер</span><span class="chip">Ключи у вас</span><span class="chip">Открытый код</span></div>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="features" style="padding-top:0">
     <div class="wrap">
       <div class="secHead">
         <p class="eyebrow">Возможности</p>
@@ -414,31 +573,6 @@
     </div>
   </section>
 
-  <section class="band" id="download">
-    <div class="dlCard">
-      <div>
-        <p class="eyebrow">Скачать</p>
-        <h2 style="margin-top:16px">Скачать <em>Project Tor</em></h2>
-        <p>Для Windows — один установщик: внутри приложение, локальный сервер и всё для работы. Для Android — APK-клиент, который подключается к Project Tor на компьютере по коду с ПК или по аккаунту. А если не хотите ничего устанавливать — откройте веб-версию прямо в браузере: редактор, агент, проекты и подключение к своему компьютеру.</p>
-        <div class="cta">
-          <a class="btn btn--primary btn--lg" id="dlBtn2" href="/download"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M7 11l5 5 5-5"/><path d="M4 20h16"/></svg>Скачать установщик</a>
-          <a class="btn btn--ghost btn--lg" id="webBtn2" href="/app/"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a15 15 0 0 1 0 18M12 3a15 15 0 0 0 0 18"/></svg>Открыть веб-версию</a>
-          <a class="btn btn--ghost btn--lg" id="dlAndroid2" href="/download/android"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.5h2"/></svg>Скачать для Android</a>
-          <a class="btn btn--ghost btn--lg" id="relBtn2" href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener">Релизы на GitHub <span class="btn__arrow" aria-hidden="true">→</span></a>
-        </div>
-        <div class="meta" id="dlMeta2">Загружаю сведения о последней версии…</div>
-      </div>
-      <ul class="req">
-        <li>Windows 10/11 x64</li>
-        <li>Android 8+ — APK-клиент к компьютеру (нужен Project Tor на ПК)</li>
-        <li>Веб-версия — в браузере, без установки: projecttor.sparkfly.org/app/</li>
-        <li>~101 МБ установщик, ставится в пользовательскую папку</li>
-        <li>Свой ключ модели (MiniMax) — ключ остаётся на вашем ПК</li>
-        <li>Обновления — кнопкой в приложении, из этого репозитория</li>
-      </ul>
-    </div>
-  </section>
-
   <section class="section scenarios" id="scenarios">
     <div class="wrap">
       <div class="secHead">
@@ -505,6 +639,18 @@
     </div>
   </section>
 
+  <section class="section" id="changelog" style="padding-top:0">
+    <div class="wrap">
+      <div class="secHead">
+        <p class="eyebrow">Обновления</p>
+        <h2>Что нового <em>в Project Tor</em></h2>
+        <p>Каждый релиз — установщик для Windows и APK для Android на GitHub.</p>
+      </div>
+      <div class="clList" id="clList"></div>
+      <p class="clEmpty" id="clEmpty">Список обновлений сейчас недоступен — <a href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener">откройте релизы на GitHub</a>.</p>
+      <div class="clMore"><a class="btn btn--ghost" href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener" id="clAll">Все релизы на GitHub <span class="btn__arrow" aria-hidden="true">→</span></a></div>
+    </div>
+  </section>
 </main>
 
 <footer>
@@ -515,18 +661,24 @@
         <p>ИИ-агент, который живёт на вашем компьютере: окна, браузер, файлы, терминал, мессенджеры и хостинг — под вашим контролем.</p>
       </div>
       <div>
-        <h4>Разделы</h4>
+        <h4>Продукт</h4>
         <a class="flink" href="#features">Возможности</a>
-        <a class="flink" href="#shots">Как выглядит</a>
+        <a class="flink" href="#scenarios">Сценарии</a>
+        <a class="flink" href="#changelog">Обновления</a>
         <a class="flink" href="#download">Скачать</a>
         <a class="flink" href="/app/">Веб-версия</a>
-        <a class="flink" href="#scenarios">Сценарии</a>
       </div>
       <div>
-        <h4>Документы</h4>
+        <h4>Ресурсы</h4>
+        <a class="flink" href="#shots">Как выглядит</a>
+        <a class="flink" href="https://github.com/TimesNuRoman/project-tor" target="_blank" rel="noopener">GitHub</a>
+        <a class="flink" href="https://github.com/TimesNuRoman/project-tor/releases" target="_blank" rel="noopener">Релизы</a>
+        <a class="flink" href="/download/android">Android APK</a>
+      </div>
+      <div>
+        <h4>Правовое</h4>
         <a class="flink" href="/privacy">Политика конфиденциальности</a>
         <a class="flink" href="/data-deletion">Удаление данных</a>
-        <a class="flink" href="https://github.com/TimesNuRoman/project-tor" target="_blank" rel="noopener">GitHub</a>
       </div>
     </div>
     <div class="fbottom">
@@ -597,6 +749,28 @@
       if (m1) m1.textContent = 'Установщик · Windows 10/11 x64 — кнопка ведёт на последний релиз';
       if (m2) m2.textContent = 'Сведения о версии сейчас недоступны — кнопка откроет последний релиз на GitHub.';
     });
+})();
+(function () {
+  var list = document.getElementById('clList');
+  var empty = document.getElementById('clEmpty');
+  if (!list) return;
+  var esc = function (t) { return String(t == null ? '' : t).replace(/[&<>"]/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]; }); };
+  var fmtDate = function (iso) { try { return new Date(iso).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' }); } catch (e) { return ''; } };
+  var clip = function (t) { t = String(t || '').replace(/^\s*[-*•]\s+/, '').replace(/\s+/g, ' ').trim(); if (t.length <= 170) return t; return t.slice(0, 168).replace(/[,.;:]\s*\S*$/, '') + '…'; };
+  fetch('/api/releases', { headers: { accept: 'application/json' } })
+    .then(function (r) { if (!r.ok) throw new Error('http ' + r.status); return r.json(); })
+    .then(function (d) {
+      var rels = (d && d.releases) || [];
+      if (!rels.length) throw new Error('пусто');
+      list.innerHTML = rels.slice(0, 4).map(function (x) {
+        var title = x.name && x.name !== x.tag ? x.name : ('Project Tor ' + String(x.tag || '').replace(/^v/, ''));
+        return '<a class="clItem" href="' + esc(x.page) + '" target="_blank" rel="noopener">'
+          + '<span class="clItem__date">' + esc(fmtDate(x.published_at)) + '</span>'
+          + '<span><span class="clItem__title">' + esc(title) + '</span><p class="clItem__note">' + esc(clip(x.notes)) + '</p></span>'
+          + '<span class="clItem__arrow" aria-hidden="true">→</span></a>';
+      }).join('');
+    })
+    .catch(function () { list.style.display = 'none'; if (empty) empty.style.display = 'block'; });
 })();
 (function () {
   var burger = document.getElementById('navBurger');
