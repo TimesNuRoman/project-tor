@@ -11,7 +11,8 @@ import { openShownInWindow } from '../lib/liveWin';
 import { WAKE_WORD, useWakeWord, type WakeMode } from '../lib/wakeWord';
 import { VoiceCall, useVoiceCall } from './VoiceCall';
 import { VoiceSheet } from './VoiceHex';
-import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, TOOL_LABELS, type ShownFile } from '@panel/core';
+import { formatCostUsd, formatElapsed, isBridgeModel, isLocalModel, storageKindOf, storageKindOne, TOOL_LABELS, type ShownFile } from '@panel/core';
+import { BrandMark, brandOf, shortModel } from './ModelBrand';
 import { registerMiniBridge } from '../lib/miniBridge';
 import { chatCtxRecordSteps } from '../lib/chatContexts';
 import { isDesktopShell } from '../lib/desktopWin';
@@ -40,6 +41,18 @@ interface MiniTimelineItem {
   text: string;
   at: number;
 }
+
+/** Событие ленты ответа в стиле чата агента (как в AgentPanel). */
+type MiniEvent = {
+  kind: 'thinking' | 'tool' | 'note' | 'say' | 'branch';
+  text?: string;
+  label?: string;
+  detail?: string;
+  tool?: string;
+  more?: string;
+  status?: 'run' | 'done';
+  branchId?: string;
+};
 
 /** Карточка ветки контекста в ответе мини-чата: имя, шаги и токены, кнопка остановки, лог. */
 interface MiniBranch {
@@ -74,6 +87,51 @@ interface MiniMsg {
 /** Токены числом с разрядкой: 12 345. */
 function formatTokens(n: number): string {
   return String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, '\u00a0');
+}
+
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  if (m && s) return m + ' мин ' + String(s).padStart(2, '0') + ' с';
+  if (m) return m + ' мин';
+  return s + ' с';
+}
+
+function firstLineText(text: string | undefined, max = 110): string {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!t) return '';
+  return t.length > max ? t.slice(0, max - 1).trimEnd() + '…' : t;
+}
+
+function timeLabel(at: number): string {
+  try {
+    return new Date(at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  } catch {
+    return '';
+  }
+}
+
+function usageLineText(u: TurnUsage): string {
+  const approx = u.estimated > 0 && u.estimated === u.requests ? '≈ ' : '';
+  return (
+    'вход ' +
+    approx +
+    formatTokens(u.promptTokens) +
+    ' → выход ' +
+    formatTokens(u.completionTokens) +
+    ' · кэш-хит ' +
+    Math.round(u.cacheHitRate * 100) +
+    '%' +
+    (u.costUsd > 0 ? ' · ≈ ' + formatCostUsd(u.costUsd) : '')
+  );
+}
+
+function fileSizeText(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n < 1024) return n + ' Б';
+  if (n < 1024 * 1024) return Math.round(n / 102.4) / 10 + ' КБ';
+  return Math.round(n / (1024 * 102.4)) / 10 + ' МБ';
 }
 
 /** Привести сохранённый расход токенов к целому виду (старые записи могут быть без него). */
@@ -906,7 +964,7 @@ export default function MiniChat() {
   }, [messages]);
 
   return (
-    <div className={'mc' + (inCall ? ' is-call' : '')} data-mini-chat="1" data-mini-chat-style="board">
+    <div className={'mc chat' + (inCall ? ' is-call' : '')} data-mini-chat="1" data-mini-chat-style="agent">
       <header className="mc-head">
         {/* Зона перетаскивания — отдельная полоса слева: селект модели и кнопки
             вне её, чтобы в окне Tauri клики по ним не превращались в перетаскивание. */}
@@ -956,24 +1014,24 @@ export default function MiniChat() {
         </div>
       ) : null}
 
-      <div className="mc-body" ref={bodyRef}>
+      <div className="mc-body chat-list" ref={bodyRef} data-mini-chat-list="1">
         {messages.length === 0 ? (
-          <div className="mc-empty">
+          <div className="mc-empty chat-empty">
             <div className="mc-empty-mark">
               <Mark />
             </div>
-            <p className="mc-empty-title">Чем помочь?</p>
+            <p className="chat-empty-title">Чем помочь?</p>
             <p className="mc-empty-sub">
               {isDesktopShell()
                 ? 'Спроси что угодно — окно откроется поверх любых программ по горячей клавише.'
                 : 'Спроси что угодно — Довуд откроет проект, поправит макет или ответит на вопрос.'}
             </p>
-            <div className="mc-tips">
+            <div className="chat-presets mc-tips">
               {TIPS.map((t) => (
                 <button
                   key={t}
                   type="button"
-                  className="mc-tip"
+                  className="preset mc-tip"
                   onClick={() => {
                     setInput(t);
                     inputRef.current?.focus();
@@ -998,272 +1056,398 @@ export default function MiniChat() {
             </button>
           </div>
         ) : (
-          messages.map((m, i) => (
-            <div key={m.at + '-' + i} className={'mc-row ' + m.role}>
-              {m.role === 'user' ? (
-                <div className={'mc-bubble user' + (m.queued ? ' is-queued' : '')}>
-                  {m.text}
-                  {m.queued ? <span className="mc-queued-tag">передам агенту…</span> : null}
-                </div>
-              ) : (
-                <div className={'mc-bubble agent' + (m.error ? ' is-err' : '')}>
-                  <div className="mc-agent-head">
-                    <span className="mc-agent-dot" />
-                    <span className="mc-agent-name">Агент</span>
-                    <span className="mc-agent-model" title={'Модель: ' + model}>
-                      {model}
-                    </span>
+          messages.map((m, i) => {
+            if (m.role === 'user') {
+              return (
+                <div key={m.at + '-' + i} className="bubble-row user">
+                  <div className={'bubble user' + (m.queued ? ' is-queued' : '')}>
+                    {m.text}
+                    {m.queued ? <span className="mc-queued-tag">передам агенту…</span> : null}
                   </div>
-                  {m.asks && m.asks.length ? (
-                    <div className="mc-asks">
-                      {m.asks.map((a) => (
-                        <AskCard key={a.id} ask={a} active={askHandlersRef.current.has(a.id)} onAnswer={(t) => answerAsk(a.id, t)} />
-                      ))}
-                    </div>
+                </div>
+              );
+            }
+            const tlAll: MiniTimelineItem[] =
+              m.timeline && m.timeline.length
+                ? m.timeline
+                : (m.steps ?? []).map((s) => ({
+                    kind: 'step' as const,
+                    tool: s.tool,
+                    label: s.label,
+                    text: s.summary,
+                    at: m.at
+                  }));
+            const isLive = busy && i === lastAssistantIdx;
+            const lastIdx = tlAll.length - 1;
+            let tl = tlAll.slice();
+            let answerText = m.text || '';
+            if (!isLive && tl.length && tl[tl.length - 1].kind === 'text' && tl[tl.length - 1].text.trim()) {
+              if (!answerText.trim()) answerText = tl[tl.length - 1].text;
+              tl = tl.slice(0, -1);
+            }
+            const events: MiniEvent[] = [];
+            for (const b of m.branches ?? []) {
+              events.push({
+                kind: 'branch',
+                label: b.label,
+                detail: b.detail,
+                more: b.log,
+                status: b.status,
+                branchId: b.id
+              });
+            }
+            let stepCount = 0;
+            tl.forEach((it, j) => {
+              const liveHere = isLive && j === lastIdx;
+              if (it.kind === 'think') {
+                events.push({ kind: 'thinking', text: it.text, status: liveHere ? 'run' : 'done' });
+              } else if (it.kind === 'step') {
+                stepCount++;
+                events.push({
+                  kind: 'tool',
+                  label: it.label || it.tool || 'шаг',
+                  detail: it.text,
+                  tool: it.tool,
+                  status: liveHere ? 'run' : 'done'
+                });
+              } else if (it.kind === 'note') {
+                events.push({ kind: 'note', text: it.text, status: 'done' });
+              } else {
+                events.push({ kind: 'say', text: it.text, status: liveHere ? 'run' : 'done' });
+              }
+            });
+            if (isLive && !events.some((ev) => ev.kind === 'say') && m.text.trim()) {
+              events.push({ kind: 'say', text: m.text, status: 'run' });
+            }
+            const running = isLive;
+            const u = m.usage ?? (isLive ? liveUsage : null);
+            const done = !!m.usage;
+            let stepNo = 0;
+            return (
+              <div key={m.at + '-' + i} className={'agent-msg' + (running ? ' working' : '')} data-mini-msg="1">
+                <div className="agent-head">
+                  <span className="agent-dot" />
+                  <span className="agent-name">Агент</span>
+                  <span className="agent-model" title={'Модель: ' + model}>
+                    <BrandMark brand={brandOf(model)} size={14} />
+                    {shortModel(model)}
+                  </span>
+                  {stepCount ? (
+                    <span className="agent-steps-count">
+                      {stepCount} {pluralStep(stepCount)}
+                    </span>
                   ) : null}
-                  {m.show && m.show.length ? (
-                    <div className="mc-show" data-mini-show={m.show.length}>
-                      {m.show
-                        .filter((s) => s.kind === 'image')
-                        .map((s, j) => (
-                          <figure key={'img' + j} className="mc-show-img">
-                            <button
-                              type="button"
-                              className="mc-show-img-open"
-                              data-show-image={j}
-                              title="Открыть картинку в окне"
-                              onClick={() => openShownInWindow(s)}
+                  {running ? <span className="agent-status">работает</span> : null}
+                </div>
+
+                {events.length ? (
+                  <details
+                    className="agent-timeline"
+                    open={running || undefined}
+                    data-mini-timeline={tlAll.length}
+                    data-mini-steps={stepCount}
+                    data-mini-branches={m.branches && m.branches.length ? m.branches.length : undefined}
+                  >
+                    <summary className="agent-timeline-head">
+                      <span className="agent-timeline-chev">
+                        <Icon name="chevronDown" size={13} />
+                      </span>
+                      <span className="agent-timeline-label">{running ? 'Ход работы' : 'Размышления и шаги'}</span>
+                      <span className="agent-timeline-count">
+                        {events.length} {pluralStep(events.length)}
+                      </span>
+                    </summary>
+                    <div className="agent-timeline-list">
+                      {events.map((ev, j) => {
+                        if (ev.kind === 'thinking') {
+                          return (
+                            <details key={'th' + j} className="agent-think" data-tl="think">
+                              <summary className="agent-think-head">
+                                <span className="agent-think-icon">
+                                  <Icon name="sparkles" size={12} />
+                                </span>
+                                <span className="agent-think-label">
+                                  {ev.status === 'run' ? 'Размышляет…' : 'Размышления'}
+                                </span>
+                                {firstLineText(ev.text) ? (
+                                  <span className="agent-think-preview">{firstLineText(ev.text)}</span>
+                                ) : null}
+                                <span className="agent-think-chev">
+                                  <Icon name="chevronDown" size={13} />
+                                </span>
+                              </summary>
+                              <div className="agent-think-text">{ev.text}</div>
+                            </details>
+                          );
+                        }
+                        if (ev.kind === 'branch') {
+                          return (
+                            <details
+                              key={'br' + j}
+                              className={'agent-step agent-step-term agent-branch ' + (ev.status ?? 'done')}
                             >
-                              <img src={s.url} alt={s.caption || s.name} />
-                              <span className="mc-show-win-ic" aria-hidden="true">
-                                <Icon name="window" size={13} />
+                              <summary className="agent-step-head">
+                                <span className="agent-step-dot">
+                                  <Icon name={ev.status === 'run' ? 'sparkles' : 'layers'} size={12} />
+                                </span>
+                                <span className="agent-step-label">Ветка «{ev.label}»</span>
+                                {ev.detail ? <span className="agent-step-detail">{ev.detail}</span> : null}
+                                {ev.status === 'run' && ev.branchId ? (
+                                  <button
+                                    type="button"
+                                    className="agent-branch-stop"
+                                    title="Остановить только эту ветку"
+                                    onClick={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      try {
+                                        if (ev.branchId) branchStops.current[ev.branchId]?.();
+                                      } catch {
+                                        /* ветка уже закончилась */
+                                      }
+                                    }}
+                                  >
+                                    остановить
+                                  </button>
+                                ) : null}
+                                <span className="agent-step-chev">
+                                  <Icon name="chevronDown" size={12} />
+                                </span>
+                              </summary>
+                              <pre className="agent-term-out">
+                                {ev.more || (ev.status === 'run' ? 'Ветка ещё работает…' : 'Ветка завершилась без лога.')}
+                              </pre>
+                            </details>
+                          );
+                        }
+                        if (ev.kind === 'note') {
+                          return (
+                            <div key={'note' + j} className="agent-note" data-tl="note">
+                              <span className="agent-note-icon">
+                                <Icon name="layers" size={12} />
                               </span>
-                            </button>
-                            {s.caption ? <figcaption>{s.caption}</figcaption> : null}
-                          </figure>
-                        ))}
-                      {m.show
-                        .filter((s) => s.kind === 'file')
-                        .map((s, j) => (
-                          <span key={'file' + j} className="mc-show-file-row">
-                            <a className="mc-show-file" href={s.url} download={s.name} title={s.name}>
-                              <Icon name="file" size={14} />
-                              <span>{s.name}</span>
-                            </a>
-                            <button
-                              type="button"
-                              className="mc-show-file-win"
-                              data-show-file={j}
-                              title={s.page ? 'Открыть страницу в окне' : 'Открыть файл в окне'}
-                              aria-label={
-                                (s.page ? 'Открыть страницу ' : 'Открыть файл ') + s.name + ' в окне'
-                              }
-                              onClick={() => openShownInWindow(s)}
-                            >
-                              <Icon name="window" size={13} />
-                            </button>
-                          </span>
-                        ))}
+                              <span className="agent-note-text">{ev.text}</span>
+                            </div>
+                          );
+                        }
+                        if (ev.kind === 'say') {
+                          return (
+                            <div key={'say' + j} className={'agent-say' + (ev.status === 'run' ? ' live' : '')} data-tl="text">
+                              <span className="agent-say-icon">
+                                <Icon name="chat" size={12} />
+                              </span>
+                              <div className="agent-say-text">
+                                <MarkdownText text={ev.text ?? ''} streaming={ev.status === 'run'} />
+                              </div>
+                            </div>
+                          );
+                        }
+                        return (
+                          <div key={'st' + j} className={'agent-step ' + (ev.status ?? 'done')} data-tl="step" data-tool={ev.tool || ''}>
+                            <span className="agent-step-num">{++stepNo}</span>
+                            <span className="agent-step-dot">
+                              <Icon name={ev.status === 'run' ? 'sparkles' : 'check'} size={12} />
+                            </span>
+                            <span className="agent-step-label">{ev.label}</span>
+                            {ev.detail ? <span className="agent-step-detail">{ev.detail}</span> : null}
+                          </div>
+                        );
+                      })}
                     </div>
-                  ) : null}
-                  {m.branches && m.branches.length ? (
-                    <div className="mc-branches" data-mini-branches={m.branches.length}>
-                      {m.branches.map((b) => (
-                        <details key={b.id} className={'mc-branch ' + b.status}>
-                          <summary>
-                            <span className="mc-branch-name">Ветка «{b.label}»</span>
-                            <span className="mc-branch-detail">{b.detail}</span>
-                            {b.status === 'run' ? (
+                  </details>
+                ) : null}
+
+                {m.asks && m.asks.length ? (
+                  <div className="agent-asks">
+                    {m.asks.map((a) => (
+                      <AskCard key={a.id} ask={a} active={askHandlersRef.current.has(a.id)} onAnswer={(t) => answerAsk(a.id, t)} />
+                    ))}
+                  </div>
+                ) : null}
+
+                {!isLive && (answerText || m.error) ? (
+                  <>
+                    {answerText && !m.error ? (
+                      <div className="agent-answer-title">
+                        <Icon name="chat" size={13} />
+                        Ответ
+                      </div>
+                    ) : null}
+                    <div className={'agent-body' + (m.error ? ' error' : '')}>
+                      {answerText ? (
+                        <div className="md-wrap">
+                          <MarkdownText text={answerText} />
+                        </div>
+                      ) : null}
+                    </div>
+                  </>
+                ) : null}
+                {isLive && !events.length && !answerText ? <span className="typing">печатает…</span> : null}
+
+                {m.show && m.show.length ? (
+                  <div className="agent-show" data-mini-show={m.show.length}>
+                    {m.show.some((s) => s.kind === 'image') ? (
+                      <div className="agent-show-photos">
+                        {m.show
+                          .filter((s) => s.kind === 'image')
+                          .map((s, k) => (
+                            <figure key={'ph' + k} className="show-photo">
                               <button
                                 type="button"
-                                className="mc-branch-stop"
-                                title="Остановить только эту ветку"
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  try {
-                                    branchStops.current[b.id]?.();
-                                  } catch {
-                                    /* ветка уже закончилась */
-                                  }
-                                }}
+                                className="show-photo-btn"
+                                title="Открыть картинку в окне"
+                                onClick={() => openShownInWindow(s)}
                               >
-                                остановить
+                                <img src={s.url} alt={s.caption || s.name} />
                               </button>
-                            ) : null}
-                          </summary>
-                          <pre className="mc-branch-log">{b.log || (b.status === 'run' ? 'Ветка ещё работает…' : 'Ветка завершилась без лога.')}</pre>
-                        </details>
-                      ))}
-                    </div>
-                  ) : null}
-                  {(() => {
-                    // Хронологическая лента ответа: думал → выполнил → написал → снова подумал…
-                    // Старые сохранённые сообщения без timeline показываются по шагам и тексту.
-                    const tl: MiniTimelineItem[] =
-                      m.timeline && m.timeline.length
-                        ? m.timeline
-                        : (m.steps ?? []).map((s) => ({
-                            kind: 'step' as const,
-                            tool: s.tool,
-                            label: s.label,
-                            text: s.summary,
-                            at: m.at
-                          }));
-                    const isLive = busy && m.role === 'assistant' && i === lastAssistantIdx;
-                    const lastIdx = tl.length - 1;
-                    const stepCount = tl.filter((it) => it.kind === 'step').length;
-                    const hasText = tl.some((it) => it.kind === 'text' && it.text.trim() !== '');
-                    const lastKind = lastIdx >= 0 ? tl[lastIdx].kind : '';
-                    return (
-                      <>
-                        {tl.length ? (
-                          <div className="mc-steps mc-timeline" data-mini-timeline={tl.length} data-mini-steps={stepCount}>
-                            {tl.map((it, j) => {
-                              if (it.kind === 'think') {
-                                const liveThink = isLive && j === lastIdx;
-                                return (
-                                  <div key={j} className={'mc-tl mc-tl-think' + (liveThink ? ' is-live' : '')} data-tl="think">
-                                    <div className="mc-tl-label">{liveThink ? 'Думает…' : 'Подумал'}</div>
-                                    <div className="mc-tl-think-text">{it.text}</div>
-                                  </div>
-                                );
-                              }
-                              if (it.kind === 'step') {
-                                return (
-                                  <div
-                                    key={j}
-                                    className={'mc-tl mc-tl-step mc-step' + (it.tool === 'computer' ? ' is-computer' : '')}
-                                    data-tl="step"
-                                    data-tool={it.tool || ''}
-                                  >
-                                    <div className="mc-tl-label mc-tl-step-label">Выполнил</div>
-                                    <b>{it.label || it.tool || 'шаг'}</b>
-                                    {it.text ? <span className="mc-tl-step-text">{it.text}</span> : null}
-                                  </div>
-                                );
-                              }
-                              if (it.kind === 'note') {
-                                return (
-                                  <div key={j} className="mc-tl mc-tl-note" data-tl="note">
-                                    <div className="mc-tl-label">Пометка</div>
-                                    <div className="mc-tl-note-text">{it.text}</div>
-                                  </div>
-                                );
-                              }
-                              // Последний текстовый блок — итоговый ответ; предыдущие — фразы по ходу работы.
-                              if (j === lastIdx) {
-                                return (
-                                  <div key={j} className="mc-agent-body mc-tl-answer" data-tl="text">
-                                    <MarkdownText text={it.text} streaming={isLive} />
-                                  </div>
-                                );
-                              }
-                              return (
-                                <div key={j} className="mc-tl mc-tl-text" data-tl="text">
-                                  <div className="mc-tl-label">Написал</div>
-                                  <div className="mc-agent-body mc-tl-text-body">
-                                    <MarkdownText text={it.text} streaming={false} />
-                                  </div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-                        {!hasText && m.text ? (
-                          <div className="mc-agent-body mc-tl-answer" data-tl="text">
-                            <MarkdownText text={m.text} streaming={isLive} />
-                          </div>
-                        ) : null}
-                        {isLive && (tl.length ? lastKind !== 'text' : !m.text.trim()) ? (
-                          <span className="mc-typing" aria-label="Модель печатает">
-                            <i />
-                            <i />
-                            <i />
-                          </span>
-                        ) : null}
-                      </>
-                    );
-                  })()}
-                  {(() => {
-                    const isLast = busy && m.role === 'assistant' && i === lastAssistantIdx;
-                    const u = m.usage ?? (isLast ? liveUsage : null);
-                    if (!u) return null;
-                    const done = !!m.usage;
-                    return (
-                      <div
-                        className={'mc-usage' + (done ? '' : ' is-live')}
-                        data-mini-usage={done ? 'done' : 'live'}
-                        data-mini-cache-hit={Math.round(u.cacheHitRate * 100)}
-                        data-mini-cost={u.costUsd > 0 ? u.costUsd.toFixed(6) : '0'}
-                        data-mini-duration={done && m.durationMs !== undefined ? String(m.durationMs) : ''}
-                        title={usageDetails(u, done ? m.durationMs : undefined)}
-                      >
-                        {done && m.durationMs !== undefined ? (
-                          <span className="mc-usage-time">{formatElapsed(m.durationMs)}</span>
-                        ) : null}
-                        <span className="mc-usage-tokens">{usageSummary(u)}</span>
-                        {u.requests > 1 ? <span className="mc-usage-req">{pluralRequests(u.requests)}</span> : null}
+                              <button
+                                type="button"
+                                className="show-photo-win"
+                                title="Открыть в окне"
+                                aria-label="Открыть фото в окне"
+                                onClick={() => openShownInWindow(s)}
+                              >
+                                <Icon name="window" size={13} />
+                              </button>
+                              {s.caption ? <figcaption>{s.caption}</figcaption> : null}
+                            </figure>
+                          ))}
                       </div>
-                    );
-                  })()}
-                </div>
-              )}
-            </div>
-          ))
+                    ) : null}
+                    {m.show.some((s) => s.kind === 'file') ? (
+                      <div className="agent-show-files">
+                        {m.show
+                          .filter((s) => s.kind === 'file')
+                          .map((s, k) => (
+                            <div key={'sf' + k} className="show-file" data-show-file={s.name}>
+                              <span className="show-file-ico">
+                                <Icon name="file" size={18} />
+                              </span>
+                              <span className="show-file-info">
+                                <span className="show-file-name">{s.name}</span>
+                                <span className="show-file-meta">
+                                  {storageKindOne(storageKindOf(s.name, s.mime))}
+                                  {s.size ? ' · ' + fileSizeText(s.size) : ''}
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                className="show-file-win"
+                                title={s.page ? 'Открыть страницу в окне' : 'Открыть в окне'}
+                                aria-label={(s.page ? 'Открыть страницу ' : 'Открыть файл ') + s.name + ' в окне'}
+                                onClick={() => openShownInWindow(s)}
+                              >
+                                <Icon name="window" size={15} />
+                              </button>
+                              <a className="show-file-dl" href={s.url} download={s.name} title={'Скачать ' + s.name}>
+                                <Icon name="download" size={15} />
+                                <span>Скачать</span>
+                              </a>
+                            </div>
+                          ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {u ? (
+                  <details
+                    className="worked"
+                    data-mini-usage={done ? 'done' : 'live'}
+                    data-mini-cache-hit={Math.round(u.cacheHitRate * 100)}
+                    data-mini-cost={u.costUsd > 0 ? u.costUsd.toFixed(6) : '0'}
+                    data-mini-duration={done && m.durationMs !== undefined ? String(m.durationMs) : ''}
+                    title={usageDetails(u, done ? m.durationMs : undefined)}
+                  >
+                    <summary>
+                      {done && m.durationMs !== undefined ? 'Работал ' + formatDuration(m.durationMs) + ' · ' : ''}
+                      {usageLineText(u)}
+                    </summary>
+                    <div>начато в {timeLabel(m.at)}</div>
+                    {done ? (
+                      <div className="worked-usage">
+                        запросов {u.requests}
+                        {u.cacheReadTokens
+                          ? ' · из кэша ' + formatTokens(u.cacheReadTokens) + ' ток.'
+                          : ' · кэш не использован'}
+                        {u.cacheWriteTokens ? ' · записано в кэш ' + formatTokens(u.cacheWriteTokens) + ' ток.' : ''}
+                        {u.estimated ? ' · оценка по тексту: ' + u.estimated + ' из ' + u.requests : ''}
+                      </div>
+                    ) : (
+                      <div className="worked-usage">запросов {u.requests}</div>
+                    )}
+                    {u.costUsd > 0 ? (
+                      <div className="worked-cost">стоимость ≈ {formatCostUsd(u.costUsd)} по тарифу модели</div>
+                    ) : null}
+                  </details>
+                ) : null}
+              </div>
+            );
+          })
         )}
       </div>
 
-
       <div className="mc-compose">
-        <textarea
-          ref={inputRef}
-          className="mc-input"
-          rows={1}
-          placeholder={busy ? 'Агент работает — пиши, сообщение уйдёт сразу…' : 'Спроси у модели…'}
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void send();
-            }
-          }}
-        />
-        <button
-          type="button"
-          className={'mc-call-start' + (wakeListening ? ' is-wake' : '')}
-          data-mini="call"
-          data-wake-mode={wakePref && !inCall ? wakeMode : undefined}
-          title={
-            wakeListening
-              ? 'Голосовой звонок с агентом · «' + WAKE_WORD + '» слушаю ' + (wakeMode === 'local' ? 'локально' : 'через браузер')
-              : 'Голосовой звонок с агентом'
-          }
-          aria-label="Голосовой звонок с агентом"
-          disabled={busy}
-          onClick={() => {
-            setVoiceOpen(false);
-            void call.startCall();
-          }}
-        >
-          <Icon name="phone" size={16} />
-        </button>
-        {busy ? (
-          <button type="button" className="mc-stop mc-send is-stop" title="Остановить" aria-label="Остановить ответ" onClick={stop}>
-            <Icon name="stop" size={14} />
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="mc-send"
-          title={busy ? 'Отправить агенту (Enter) — сообщение уйдёт сразу' : 'Отправить (Enter)'}
-          aria-label="Отправить"
-          disabled={!input.trim()}
-          onClick={() => void send()}
-        >
-          <Icon name="arrowUp" size={18} />
-        </button>
+        <div className="composer-pill mc-pill">
+          <textarea
+            ref={inputRef}
+            className="mc-input"
+            rows={1}
+            placeholder={busy ? 'Агент работает — пиши, сообщение уйдёт сразу…' : 'Спроси у модели…'}
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault();
+                void send();
+              }
+            }}
+          />
+          <div className="pill-actions">
+            <div className="pill-left">
+              <button
+                type="button"
+                className={'ico-btn mc-call-start' + (wakeListening ? ' is-wake' : '')}
+                data-mini="call"
+                data-wake-mode={wakePref && !inCall ? wakeMode : undefined}
+                title={
+                  wakeListening
+                    ? 'Голосовой звонок с агентом · «' + WAKE_WORD + '» слушаю ' + (wakeMode === 'local' ? 'локально' : 'через браузер')
+                    : 'Голосовой звонок с агентом'
+                }
+                aria-label="Голосовой звонок с агентом"
+                disabled={busy}
+                onClick={() => {
+                  setVoiceOpen(false);
+                  void call.startCall();
+                }}
+              >
+                <Icon name="phone" size={16} />
+              </button>
+            </div>
+            {busy ? (
+              <button
+                type="button"
+                className="ico-btn mc-stop"
+                title="Остановить"
+                aria-label="Остановить ответ"
+                onClick={stop}
+              >
+                <Icon name="stop" size={14} />
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="send-btn mc-send"
+              title={busy ? 'Отправить агенту (Enter) — сообщение уйдёт сразу' : 'Отправить (Enter)'}
+              aria-label="Отправить"
+              disabled={!input.trim()}
+              onClick={() => void send()}
+            >
+              <Icon name="arrowUp" size={18} />
+            </button>
+          </div>
+        </div>
       </div>
       <VoiceCall call={call} model={model} onVoice={() => setVoiceOpen(true)} />
       <VoiceSheet open={voiceOpen} onClose={() => setVoiceOpen(false)} />

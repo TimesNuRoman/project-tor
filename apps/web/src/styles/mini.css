@@ -1685,3 +1685,120 @@ html.davyd-active.davyd-dragging .app {
     transition-duration: 0.01s !important;
   }
 }
+
+/* ===== Мини-чат в дизайне чата агента (AgentPanel): пузыри, лента шагов, «Ответ», композер ===== */
+.mc.chat {
+  background: var(--panel);
+}
+.mc-body.chat-list {
+  padding: 14px 16px 12px;
+  gap: 12px;
+  background: var(--panel);
+}
+.mc .bubble {
+  max-width: 86%;
+}
+.mc .bubble.user.is-queued {
+  border-style: dashed;
+  opacity: 0.82;
+}
+.mc .mc-queued-tag {
+  display: block;
+  margin-top: 4px;
+  font-size: calc(10.5px * var(--ui-fs, 1));
+  color: rgba(255, 255, 255, 0.82);
+}
+.mc .agent-msg {
+  padding: 12px 2px;
+}
+.mc .agent-head {
+  margin-bottom: 6px;
+}
+.mc .agent-timeline {
+  margin: 0 0 8px;
+}
+.mc .agent-answer-title {
+  margin-top: 2px;
+}
+.mc .agent-asks,
+.mc .agent-show {
+  margin-top: 8px;
+}
+.mc .worked {
+  margin-top: 8px;
+}
+.mc .mc-empty.chat-empty {
+  max-width: 340px;
+}
+.mc-compose {
+  display: block;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--line, var(--line));
+  background: var(--panel);
+}
+.mc-compose .composer-pill {
+  width: 100%;
+  border-radius: 22px;
+  padding: 8px 10px;
+  background: var(--panel-2, var(--panel-2));
+}
+.mc-compose .mc-input {
+  min-height: 0;
+  max-height: 160px;
+  padding: 6px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  font-size: calc(13.5px * var(--ui-fs, 1));
+  line-height: 1.5;
+}
+.mc-compose .mc-input:focus {
+  border: 0;
+  background: transparent;
+}
+.mc-compose .pill-actions {
+  width: 100%;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.mc-compose .pill-left {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-right: auto;
+}
+.mc-compose .mc-call-start {
+  width: 40px;
+  height: 40px;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--ink, var(--text));
+}
+.mc-compose .mc-call-start:hover {
+  border: 0;
+  background: color-mix(in srgb, var(--ink, #111) 9%, transparent);
+  color: var(--ink, var(--text));
+}
+.mc-compose .mc-call-start.is-wake::after {
+  top: 6px;
+  right: 6px;
+}
+.mc-compose .mc-stop {
+  width: 40px;
+  height: 40px;
+  margin: 0;
+  border: 0;
+  border-radius: 13px;
+  background: transparent;
+  color: var(--ink, var(--text));
+}
+.mc-compose .mc-stop:hover {
+  background: color-mix(in srgb, var(--ink, #111) 9%, transparent);
+}
+.mc-compose .mc-send {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+
