@@ -1104,51 +1104,89 @@ function makeWorkerRunner(
 function checkpointSummarizer(opts: AgentRunOptions): (prompt: string, system: string) => Promise<string> {
   const provider = providerOfModel(opts.model);
   const key = getProviderKey(provider);
+  const AGENT = 'Контрольная точка';
   return async (prompt, system) => {
-    if (opts.model.startsWith('pollinations/')) return '';
-    if (isLocalModel(opts.model)) {
-      const r = await api.directLocalToolsChat(
-        [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-        opts.model,
-        [],
-        undefined,
-        undefined,
-        { signal: opts.signal, maxTokens: 900, agent: 'Контрольная точка' }
+    const chat = [{ role: 'system', content: system }, { role: 'user', content: prompt }];
+    const tryCall = async (fn: () => Promise<unknown>, name: string): Promise<string> => {
+      try {
+        const text = String((await fn()) ?? '').trim();
+        if (text) return text;
+      } catch (err) {
+        console.warn('[сводка] ' + name + ': ' + String((err as Error)?.message ?? err));
+      }
+      return '';
+    };
+    // Бесплатная модель — ею же сводим (раньше сводка для неё молча пропускалась).
+    if (opts.model.startsWith('pollinations/')) {
+      return tryCall(
+        () => api.directPollinationsChat(chat, opts.model, () => undefined, { signal: opts.signal, agent: AGENT }),
+        'pollinations'
       );
-      return r.text ?? '';
+    }
+    if (isLocalModel(opts.model)) {
+      return tryCall(async () => {
+        const r = await api.directLocalToolsChat(chat, opts.model, [], undefined, undefined, {
+          signal: opts.signal,
+          maxTokens: 900,
+          agent: AGENT
+        });
+        return r.text ?? '';
+      }, 'локальная модель');
     }
     if (isBridgeModel(opts.model)) {
-      const r = await api.directBridgeToolsChat(
-        [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-        opts.model,
-        [],
-        undefined,
-        undefined,
-        { signal: opts.signal, agent: 'Контрольная точка' }
-      );
-      return r.text ?? '';
+      return tryCall(async () => {
+        const r = await api.directBridgeToolsChat(chat, opts.model, [], undefined, undefined, {
+          signal: opts.signal,
+          agent: AGENT
+        });
+        return r.text ?? '';
+      }, 'мост');
     }
     if (provider === 'minimax' || provider === 'anthropic') {
-      const r = await api.directAnthropicChat(
-        [{ role: 'user', content: prompt }],
-        system,
-        opts.model,
-        key,
-        [],
-        undefined,
-        undefined,
-        { signal: opts.signal, agent: 'Контрольная точка' }
+      const first = await tryCall(async () => {
+        const r = await api.directAnthropicChat(
+          [{ role: 'user', content: prompt }],
+          system,
+          opts.model,
+          key,
+          [],
+          undefined,
+          undefined,
+          { signal: opts.signal, agent: AGENT }
+        );
+        return r.text ?? '';
+      }, 'Anthropic-эндпоинт');
+      if (first) return first;
+      // Резерв как у самого агента: MiniMax отвечает и через нативный OpenAI-совместимый эндпоинт.
+      if (provider === 'minimax') {
+        const second = await tryCall(
+          () =>
+            api.directMiniMaxChat(chat, modelNativeName(opts.model), key, () => undefined, () => undefined, {
+              reasoning: 'minimal',
+              signal: opts.signal,
+              agent: AGENT
+            }),
+          'MiniMax native'
+        );
+        if (second) return second;
+      }
+      return tryCall(
+        () => api.directPollinationsChat(chat, 'pollinations/openai-fast', () => undefined, { signal: opts.signal, agent: AGENT }),
+        'pollinations (резерв)'
       );
-      return r.text ?? '';
     }
-    return api.directOpenAICompatChat(
-      provider,
-      [{ role: 'system', content: system }, { role: 'user', content: prompt }],
-      modelNativeName(opts.model),
-      key,
-      undefined,
-      undefined,
-      { signal: opts.signal, agent: 'Контрольная точка' }
+    const main = await tryCall(
+      () =>
+        api.directOpenAICompatChat(provider, chat, modelNativeName(opts.model), key, undefined, undefined, {
+          signal: opts.signal,
+          agent: AGENT
+        }),
+      provider
+    );
+    if (main) return main;
+    return tryCall(
+      () => api.directPollinationsChat(chat, 'pollinations/openai-fast', () => undefined, { signal: opts.signal, agent: AGENT }),
+      'pollinations (резерв)'
     );
   };
 }
