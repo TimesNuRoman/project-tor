@@ -234,10 +234,48 @@ export interface QuickJob {
 export interface QuickHub {
   jobs: Map<string, QuickJob>;
   seq: number;
+  /** Ход агента завершён: готовые результаты уходят пользователю отдельным сообщением. */
+  closed?: boolean;
+  /** Доставка результата в чат, если ход уже закончился. */
+  onDone?: (job: QuickJob) => void;
 }
 
 function createQuickHub(): QuickHub {
   return { jobs: new Map(), seq: 0 };
+}
+
+/** Результат фоновой задачи закончился после завершения хода — отдаём его пользователю. */
+function maybeDeliverQuick(hub: QuickHub, job: QuickJob): void {
+  if (!hub.closed || job.delivered) return;
+  job.delivered = true;
+  const cb = hub.onDone;
+  if (!cb) return;
+  if (job.status === 'error' && /остановлен|abort|отмен/i.test(job.error || '')) return;
+  // После того как ход агента полностью завершён и лента чата обновлена.
+  setTimeout(() => {
+    try {
+      cb(job);
+    } catch {
+      /* доставка не должна ломать чат */
+    }
+  }, 0);
+}
+
+/** Закрыть хаб в конце хода: готовые, но не использованные результаты уйдут в чат сообщением. */
+export function closeQuickHub(hub?: QuickHub): void {
+  if (!hub || hub.closed) return;
+  hub.closed = true;
+  for (const job of hub.jobs.values()) {
+    if (job.status !== 'running') maybeDeliverQuick(hub, job);
+  }
+}
+
+/** Текст результата фонового мини-агента для чата. */
+export function quickJobChatText(job: QuickJob): string {
+  const kind = job.kind === 'console' ? 'Консольный мини-агент' : 'Быстрый поиск';
+  const head = kind + (job.label ? ' · ' + job.label : '') + ' — «' + clipQuick(job.question, 160) + '»';
+  if (job.status === 'error') return head + ': ошибка — ' + (job.error || 'неизвестно');
+  return head + '\n\n' + (job.result || 'Пусто.');
 }
 
 export interface AgentRunOptions {
@@ -311,6 +349,8 @@ export interface AgentRunOptions {
   onBranch?: (ev: BranchEvent) => void;
   /** Фоновые задачи быстрого поиска (создаётся на запуск, общий для шагов). */
   quickHub?: QuickHub;
+  /** Результат фонового мини-агента пришёл уже после конца хода — показать отдельным сообщением. */
+  onQuickResult?: (job: QuickJob) => void;
 }
 
 /** Окно основного агента в режиме мультитаска (разговор) и окно сабагента. */
@@ -685,6 +725,8 @@ export interface MiniAgentHooks {
   takeUserMessages?: () => string[];
   /** События ветки: старт с кнопкой остановки, финиш с итогом и логом. */
   onBranch?: (ev: BranchEvent) => void;
+  /** Результат фонового мини-агента, пришедший после конца хода, — отдельным сообщением. */
+  onQuickResult?: (text: string) => void;
 }
 
 export interface MiniAgentResult {
@@ -806,7 +848,8 @@ export async function miniAgentReply(
     onNotify: (_agent, payload) => hooks.onNotify?.(payload),
     onBranch: (ev) => hooks.onBranch?.(ev),
     onIssue: (text) => hooks.onIssue?.(text),
-    takeUserMessages: hooks.takeUserMessages
+    takeUserMessages: hooks.takeUserMessages,
+    onQuickResult: hooks.onQuickResult ? (job) => hooks.onQuickResult?.(quickJobChatText(job)) : undefined
   });
   const text = res.agents
     .map((a) => (a.text || '').trim())
@@ -1623,6 +1666,7 @@ function startMiniJob(
       job.status = 'error';
     } finally {
       job.endedAt = Date.now();
+      maybeDeliverQuick(hub, job);
     }
   })();
   return job;
@@ -1680,7 +1724,9 @@ async function quickWaitAtFinish(opts: AgentRunOptions): Promise<string[]> {
   const hub = opts.quickHub;
   if (!hub || !hub.jobs.size) return [];
   const running = [...hub.jobs.values()].filter((j) => j.status === 'running' && !j.delivered);
-  if (running.length) await Promise.all(running.map((j) => waitQuickJob(j, 90000)));
+  // Ждём недолго: если мини-агент не успел, ход отвечает, а готовый результат
+  // придёт отдельным сообщением в чат (closeQuickHub → onQuickResult).
+  if (running.length) await Promise.all(running.map((j) => waitQuickJob(j, 45000)));
   return takeQuickResults(opts);
 }
 
@@ -1738,7 +1784,7 @@ async function runMiniJobTool(
     }
     if (!job) return 'Нет такой фоновой задачи. Запуск: ' + toolName + ' ' + taskField + '="…".';
     await waitQuickJob(job);
-    job.delivered = true;
+    if (job.status !== 'running') job.delivered = true;
     return quickJobReport(job);
   }
 
@@ -1747,7 +1793,7 @@ async function runMiniJobTool(
   if (label) job.label = label;
   if (wantWait || action === 'run' || action === 'ask' || action === 'sync') {
     await waitQuickJob(job);
-    job.delivered = true;
+    if (job.status !== 'running') job.delivered = true;
     return quickJobReport(job);
   }
   return (
@@ -3556,7 +3602,7 @@ async function runOneNativeOpenAI(
     // Пользователь написал, пока агент работал: реплика встаёт в переписку до следующего шага.
     for (const t of opts.takeUserMessages?.() ?? []) messages.push({ role: 'user', content: t });
     for (const q of takeQuickResults(opts)) {
-      messages.push({ role: 'user', content: '⚡ ' + q });
+      messages.push({ role: 'user', content: q });
     }
     // Умный контекст (не локальная модель): старую часть не отбрасываем, а сжимаем
     // в контрольную точку — по объёму окна или постепенно по шагам.
@@ -4053,6 +4099,10 @@ export async function runAgent(opts0: AgentRunOptions): Promise<AgentRunResult> 
     forkState: opts0.forkState ?? newBranchState(),
     personas: opts0.personas?.length ? opts0.personas : [PERSONAS[0]]
   };
+  // Фоновые мини-агенты: общий хаб на весь ход; результат, не успевший попасть в ход,
+  // доставляется отдельным сообщением через onQuickResult.
+  if (!opts.quickHub) opts.quickHub = createQuickHub();
+  if (opts0.onQuickResult) opts.quickHub.onDone = opts0.onQuickResult;
   const personas = opts.personas?.length ? opts.personas : [PERSONAS[0]];
   const agents: { name: string; text: string; steps: AgentStep[] }[] = [];
   let doc = opts.doc;
@@ -4070,15 +4120,20 @@ export async function runAgent(opts0: AgentRunOptions): Promise<AgentRunResult> 
     return runChitChat(opts);
   }
 
-  for (const persona of personas) {
-    if (opts.shouldStop?.() || opts.signal?.aborted) break;
-    const prev = agents.map((a) => ({ name: a.name, text: a.text, steps: a.steps.length }));
-    const res = await runPersonaLadder(persona, opts, doc, maxSteps, prev);
-    doc = res.doc;
-    if (res.fallback) fallback = res.fallback;
-    trace = res.trace;
-    agents.push({ name: res.name, text: res.text, steps: res.steps });
-    opts.onAgentDone?.(res.name);
+  try {
+    for (const persona of personas) {
+      if (opts.shouldStop?.() || opts.signal?.aborted) break;
+      const prev = agents.map((a) => ({ name: a.name, text: a.text, steps: a.steps.length }));
+      const res = await runPersonaLadder(persona, opts, doc, maxSteps, prev);
+      doc = res.doc;
+      if (res.fallback) fallback = res.fallback;
+      trace = res.trace;
+      agents.push({ name: res.name, text: res.text, steps: res.steps });
+      opts.onAgentDone?.(res.name);
+    }
+  } finally {
+    // Ход закончен: неиспользованные результаты фоновых мини-агентов уйдут в чат отдельно.
+    closeQuickHub(opts.quickHub);
   }
 
   return { agents, doc, fallback, trace };

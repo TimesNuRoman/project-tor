@@ -580,6 +580,12 @@ export default function MiniChat() {
           }));
           pushTimeline({ kind: 'step', tool: step.tool, label, text: summary });
         },
+        // Фоновый мини-агент закончил уже после ответа — показываем отдельным сообщением.
+        onQuickResult: (text) => {
+          const msg = { role: 'assistant' as const, text, at: Date.now() };
+          if (busyRef.current) deferredFeedRef.current.push(msg);
+          else applyMsgs([...messagesRef.current, msg]);
+        },
         onNotice: (text) => {
           const body = text.slice(0, 400);
           patchLast((last) => ({

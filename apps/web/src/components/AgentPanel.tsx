@@ -22,7 +22,7 @@ import Icon from './Icon';
 import LocalModelsSheet from './LocalModelsSheet';
 import { BrandMark, brandOf, shortModel } from './ModelBrand';
 import { useAgents } from '../lib/agents';
-import { runAgent, type AgentMessage, type AgentStep, type UserPart } from '../lib/agent';
+import { quickJobChatText, runAgent, type AgentMessage, type AgentStep, type UserPart } from '../lib/agent';
 import { PERSONAS, personaColor } from '../lib/agents';
 import { captureDiff, captureSheet } from '../lib/canvasCapture';
 import { REASONING_OPTIONS, type ReasoningLevel } from '../lib/reasoning';
@@ -792,6 +792,35 @@ export default function AgentPanel({
         reasoning,
         signal: controller.signal,
         shouldStop: () => !!stopRef.current[chatId],
+        // Фоновый мини-агент (quick_search / quick_console) закончил уже после хода —
+        // показываем его ответ отдельным сообщением в чате.
+        onQuickResult: (job) => {
+          if (abortedBySwitchRef.current[chatId]) return;
+          const report = quickJobChatText(job);
+          const qAt = Date.now();
+          inRun((list) =>
+            list.map((c) =>
+              c.id === chatId
+                ? {
+                    ...c,
+                    messages: [
+                      ...c.messages,
+                      {
+                        id: 'msg_' + qAt.toString(36) + '_' + job.id,
+                        role: 'agent' as const,
+                        agent: activePersonas[0]?.name,
+                        text: report,
+                        at: qAt,
+                        status: 'done' as const,
+                        events: [{ kind: 'note' as const, text: 'Фоновый мини-агент закончил', status: 'done' as const }]
+                      }
+                    ]
+                  }
+                : c
+            )
+          );
+          setNote('Фоновый мини-агент закончил — результат в чате');
+        },
         onAgentDone: (name) => {
           if (abortedBySwitchRef.current[chatId]) return;
           setRosterMap((m) => ({
