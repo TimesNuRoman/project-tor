@@ -1,78 +1,93 @@
-# Project Tor — десктоп (Tauri 2)
+# Project Tor desktop (Tauri 2)
 
-Окно с тем же редактором, что и на сайте, плюс локальный сервер внутри приложения
-(sidecar на Node). Данные лежат в папке приложения: `panel.db` и `session.secret`.
+A window with the same editor as the web app, plus a local server inside the application
+(a Node sidecar). Data lives in the application data folder: `panel.db` and `session.secret`.
 
-## Как устроено
+## How it works
 
-- `src-tauri/` — оболочка Tauri 2 (Rust): окно, запуск и остановка sidecar, команда `server_info`.
-  Плюс жизнь в трее: значок с меню (открыть редактор, мини-чат, автозапуск, выход), автозапуск при входе
-  в систему (плагин `tauri-plugin-autostart`, старт с `--tray` — сразу в трей), глобальная горячая клавиша
-  мини-чата (плагин `tauri-plugin-global-shortcut`, по умолчанию `Ctrl+Shift+Space`, меняется в настройках)
-  и отдельное окно мини-чата `mini` (`index.html#/mini`, поверх всех окон, без рамки). Крестик закрытия
-  прячет окно в трей; выход — только из меню значка.
-- `resources/server/entry.mjs` + `server.mjs` — сервер одним файлом (собирается esbuild из `server/src`),
-  `better-sqlite3` заменён на встроенный `node:sqlite` (`server-shim/sqlite.cjs`), поэтому нативных
-  модулей у sidecar нет.
-- `binaries/panel-server-<triple>` — бинарник Node, который Tauri кладёт рядом с приложением.
-- Фронт — готовая сборка `apps/web/dist`; при старте окно спрашивает `server_info` и пишет адрес
-  сервера в `panel.serverUrl`.
+- `src-tauri/` — Tauri 2 shell (Rust): window, sidecar start/stop, `server_info` command,
+  tray icon and menu (open editor, mini chat, autostart, quit), autostart at login
+  (`tauri-plugin-autostart`, starts with `--tray`), global mini-chat hotkey
+  (`tauri-plugin-global-shortcut`, default `Ctrl+Shift+Space`, configurable in settings), and a
+  separate `mini` window (`index.html#/mini`, always on top, frameless). Closing the window hides
+  it to tray; quitting happens only from the tray menu.
+- `resources/server/entry.mjs` + `server.mjs` — the server bundled into one file (esbuild from
+  `server/src`); `better-sqlite3` is replaced with the built-in `node:sqlite`
+  (`server-shim/sqlite.cjs`), so the sidecar has no native modules.
+- `binaries/panel-server-<triple>` — the Node binary that Tauri places next to the app.
+- Frontend — the built `apps/web/dist`; on startup the window asks `server_info` and stores the
+  server address in `panel.serverUrl`.
 
-## Сборка
+## Build
 
-Нужны Node 22 и Rust (rustup). `npm install` в `apps/desktop` ставит Tauri CLI.
+Node 22 and Rust (rustup) are required. `npm install` in `apps/desktop` installs the Tauri CLI.
 
 ```bash
 cd apps/desktop
 npm install
-npm run icons            # иконки из favicon.svg
-npm run server           # сервер → src-tauri/resources/server
-npm run sidecar          # node → src-tauri/binaries (своя ОС)
-npm run build            # установщик под свою ОС
+npm run icons            # icons from favicon.svg
+npm run server           # server → src-tauri/resources/server
+npm run sidecar          # node → src-tauri/binaries (current OS)
+npm run build            # installer for the current OS
 ```
 
-### Windows из Linux
+### Windows from Linux
 
 ```bash
 rustup target add x86_64-pc-windows-msvc
-cargo install cargo-xwin --locked      # MSVC SDK без Windows
-# нужны clang-cl, llvm-lib, lld-link (apt: clang lld llvm) и makensis (apt: nsis)
+cargo install cargo-xwin --locked      # MSVC SDK without Windows
+# needs clang-cl, llvm-lib, lld-link (apt: clang lld llvm) and makensis (apt: nsis)
 npm run server
 npm run sidecar -- --target x86_64-pc-windows-msvc
 npx tauri build --target x86_64-pc-windows-msvc --bundles nsis --runner cargo-xwin
 ```
 
-Готовый установщик: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe`.
+Installer output: `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe`.
 
-### Личный сервер и доступ с телефона
+### Android
 
-В десктопе sidecar запускается как личный сервер: слушает все интерфейсы (`HOST=0.0.0.0`),
-отдаёт сам фронт (`PANEL_STATIC_DIR=resources/web`, копируется командой `npm run server`)
-и включает режим хозяина (`PANEL_HOST_MODE=1`). Вход для других устройств закрыт, пока
-в «Настройках → Приложение → Доступ с телефона» не включён доступ: тогда телефон открывает
-страницу с ПК (домашняя сеть по QR или ссылке) либо через интернет-туннель Cloudflare
-(`cloudflared` скачивается в папку данных приложения) и подключается одноразовым кодом
-`#/join?c=КОД` (живёт 10 минут). Код меняется на токен владельца `host@panel.local`.
+The release workflow builds a signed APK with Tauri Android
+(`npx tauri android init --ci`, `npx tauri android build --apk --target aarch64 --ci`) and
+uploads `project-tor-android-<build>.apk` to the GitHub release. The Android client is a thin
+client that connects to Project Tor on the computer through the same account device list.
 
-Проекты ПК (`lp_*` в IndexedDB) фоном синхронизируются с копией на сервере: `GET/POST
-/api/host/projects/:id`, `GET /api/host/deletes`. Удаления записываются надгробиями
-(`project_deletes`), поэтому удалённый на телефоне проект не «воскресает» с ПК; свежая
-локальная правка возвращает проект на сервер. Локальные модели (`/api/local/*`) на личном
-сервере доступны только владельцу.
+### Windows/macOS on the native OS
 
-Управляющие маршруты `/api/host/*` (кроме `state` и `claim`) работают только с localhost
-или по токену владельца; `clientIp` доверяет `cf-connecting-ip` / `x-forwarded-for` только
-от loopback — то есть от туннеля на этом же ПК.
+The same commands without `--target` and `--runner`: `npm run build` (requires WebView2 or
+Xcode CLT).
 
-Проверка без установщика:
+## Personal server and remote access
+
+In the desktop app the sidecar starts as a personal server: it listens on all interfaces
+(`HOST=0.0.0.0`), serves the frontend itself (`PANEL_STATIC_DIR=resources/web`, copied by
+`npm run server`), and enables host mode (`PANEL_HOST_MODE=1`). Access for other devices is
+closed until **Settings → App → Remote access** is enabled.
+
+When remote access is on:
+
+- The computer publishes its persistent P2P id and direct internet address (SSH tunnel, UPnP
+  port mapping, or the quick localhost.run tunnel) to the account device registry
+  (`/api/account/devices`) together with the owner token.
+- Other devices signed into the same account see the computer in the synchronized **Account
+  devices** list and connect in one click: P2P WebRTC (PeerJS with STUN/TURN and retries)
+  first, with an automatic fallback to the direct HTTPS address if P2P signaling fails.
+  Manual QR codes and one-time codes were removed from the UI.
+- Devices refresh their presence with a 4-minute heartbeat (15-minute TTL); the list updates
+  every 10 seconds on every device of the account.
+
+Projects on the computer (`lp_*` in IndexedDB) sync in the background with the server copy
+(`GET/POST /api/host/projects/:id`, `GET /api/host/deletes`). Deletions are recorded as
+tombstones (`project_deletes`) so a project deleted on a phone does not come back from the PC;
+a fresh local edit restores the project on the server. Local models (`/api/local/*`) are
+available only to the owner.
+
+Control routes `/api/host/*` (except `state` and `claim`) work only from localhost or with the
+owner token; `clientIp` trusts `cf-connecting-ip` / `x-forwarded-for` only from loopback — that
+is, from a tunnel running on the same PC.
+
+Check without an installer:
 
 ```bash
 PORT=8987 HOST=0.0.0.0 PANEL_HOST_MODE=1 PANEL_DB=/tmp/tor.db \
-  PANEL_STATIC_DIR=../apps/web/dist npx tsx src/index.ts   # из server/
-node /workspace/tools/test_host_server.mjs /workspace/panel   # серверный E2E
+  PANEL_STATIC_DIR=../apps/web/dist npx tsx src/index.ts   # from server/
 ```
-
-
-### Windows/macOS на своей ОС
-
-Те же команды без `--target` и `--runner`: `npm run build` (нужны WebView2 / Xcode CLT).

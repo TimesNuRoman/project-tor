@@ -1,150 +1,178 @@
 # Project Tor
 
-**Векторный редактор с ИИ-агентом** — веб-приложение и десктоп. Агент не рисует картинки, а
-правит сам документ: возвращает операции над узлами, поэтому результат остаётся векторным,
-редактируемым и откатывается штатным undo.
+**An AI agent that lives on your computer** — a vector design editor plus an autonomous
+assistant available as a Windows desktop app, a web app, and an Android client. The agent
+does not draw pictures: it edits the document itself by returning node operations, so the
+result stays vector, editable, and undoable.
 
-Живая версия: <https://panel-editor.space.mcode.io> · Десктоп: `project-tor-setup-*-x64.exe`
-(Tauri 2 + локальный Node-сервер внутри приложения).
-
----
-
-## Что умеет
-
-- **Холст и слои** — векторные фигуры, текст, картинки, кривые, сетка, направляющие, привязки,
-  автолейаут, история (undo/redo), экспорт в HTML / SVG / JSON и обратно в `.design` / `.pen`.
-- **ИИ-агент** — понимает запрос, смотрит на документ и правит его операциями
-  (`add_node`, `update_node`, `delete_node`, `move_node`, `reorder`, `set_text`, `set_style`,
-  `add_image`). Работает в чате, в **мини-чате** (отдельное окно поверх всех программ) и в
-  **голосовом звонке**: речь → текст (Vosk / Parakeet v3 / Whisper), ответ озвучивается.
-- **Мультитаск** — основной агент (80k) сам запускает сабагентов с окном 200k.
-- **Агент управляет приложением** — через ядро, а не мышью: посмотреть экран и кнопки, нажать,
-  вписать в поле, перейти в раздел, открыть / создать / переименовать / скопировать / удалить
-  проект.
-- **Плагины** — CMS, фото (выбор, тон, арт), векторная анимация, brandbook, композиция,
-  генератор шрифтов, дизайн-код.
-- **Интеграции** (Настройки → Интеграции) — GitHub, Telegram (свой аккаунт: чаты, сообщения,
-  поиск, отправка), хостинг (SSH/SFTP, ISPmanager, Hoster.by API), Cloudflare (DNS, SSL, кэш).
-- **Компьютер пользователя** — снимок экрана, мышь, клавиатура, запуск программ, терминал,
-  поиск установленных приложений.
-- **Память и расписание** — заметки, форум агентов, календарь и дела, отложенные задания
-  (один раз / каждый день / интервал), реплеи типовых действий на компьютере.
-- **Хранилище и облако** — файлы проекта и синхронизация с аккаунтом (раздел «Настройки → Облако»).
-- **Обновления из GitHub** — баннер в приложении, источник в настройках, установка кнопкой.
-- **Доступ с телефона** — личный сервер на ПК отдаёт страницу по QR / ссылке в домашней сети
-  или через туннель Cloudflare; вход одноразовым кодом `#/join?c=КОД`.
+- Web app: <https://panel-editor.space.mcode.io>
+- Landing page and web version: <https://projecttor.sparkfly.org> · <https://projecttor.sparkfly.org/app/>
+- Downloads (Windows installer and Android APK): [Releases](https://github.com/TimesNuRoman/project-tor/releases)
 
 ---
 
-## Что внутри
+## What it can do
 
-| Пакет | Что это |
+- **Canvas and layers** — vector shapes, text, images, curves, grid, guides, snapping,
+  auto-layout, undo/redo history, export to HTML / SVG / JSON and back to `.design` / `.pen`.
+- **AI agent** — understands a request, inspects the document, and edits it with node
+  operations (`add_node`, `update_node`, `delete_node`, `move_node`, `reorder`, `set_text`,
+  `set_style`, `add_image`). Works in the main chat, in the **mini chat** (a separate window
+  above all apps), and in **voice calls**: speech-to-text, spoken replies, and Telegram calls.
+- **Agent tools** — file system and git in the workspace (`dev`), GitHub (`github`), live pages
+  and saved projects (`show` / `live`), question cards (`ask`), batched calls (`batch`),
+  browser and web search, screen/computer control, terminal, installed-app search.
+- **Models** — bring your own keys for cloud providers (OpenAI, Anthropic, Google, DeepSeek,
+  Cloudflare, MiniMax) and run local models via Ollama, LM Studio, or llama.cpp. Streaming is
+  cached with Cloudflare session affinity.
+- **Account and devices** — sign in with GitHub or Google; profile name and photo can be edited
+  and are stored with the account. Every signed-in device (computer, phone, browser) appears in
+  one synchronized device list; a computer with remote access enabled can be connected in one
+  click over P2P WebRTC (with TURN relay and a direct tunnel/UPnP fallback).
+- **Projects and cloud sync** — projects, agent approaches, and templates sync across devices
+  through the account; local projects keep working offline.
+- **Integrations** — GitHub, Telegram (your own account: chats, messages, search, sending,
+  calls), hosting over SSH/SFTP, ISPmanager and Hoster.by APIs, Cloudflare DNS/SSL/cache,
+  Instagram/Threads/Meta, VK, TikTok, Gmail/Yandex mail and calendar.
+- **Memory and scheduling** — notes, vMemory, agent forum, calendar and tasks, scheduled jobs
+  (once / daily / interval), replays of typical desktop actions, project map and tags.
+- **Storage** — project files and cloud files per account.
+- **Updates from GitHub** — in-app update banner and one-click install.
+- **Desktop and mobile shells** — Tauri 2 on Windows, Android client that connects to the
+  computer through the same account (no QR codes or one-time codes needed).
+
+---
+
+## Repository layout
+
+| Package | What it is |
 |---|---|
-| `packages/core` | Ядро на чистом TS: модель документа `.design` / `.pen`, геометрия, операции, история, экспорт, плагины, автолейаут, генератор шрифтов. Тесты — vitest |
-| `packages/mcp-bridge` | CLI `panel-mcp` — MCP-сервер над stdio, через WebSocket правит открытый документ. Тот же контракт операций, что у агента |
-| `apps/web` | React 19 + Vite + Zustand: холст, слои, инспектор, агент, мини-чат, звонок, интеграции, брендбук, форум, хранилище, dev-экран, мобильная раскладка |
-| `apps/desktop` | Tauri 2 (Rust): окно, трей, глобальная горячая клавиша мини-чата, отдельное окно мини-чата, sidecar на Node с локальным сервером |
-| `server` | Node 22 + Fastify + SQLite: аккаунты, проекты, LLM-прокси, интеграции, песочница, планировщик, реплеи, озвучка и распознавание речи, обновления |
-| `tools` | Playwright-проверки живого UI и сервера |
-| `docs/superpowers/specs` | Спеки: ядро редактора, плагины (CMS, фото, контент, генерация), анимация, brandbook, композиция |
-| `deploy` | `panel.service` — юнит для сервера |
+| `packages/core` | Pure-TS core: `.design` / `.pen` document model, geometry, operations, history, export, plugins, auto-layout, font generator. Tests with Vitest |
+| `packages/mcp-bridge` | `panel-mcp` CLI — stdio MCP server that edits the open document over WebSocket using the same operation contract as the agent |
+| `apps/web` | React 19 + Vite + Zustand: canvas, layers, inspector, agent chat, mini chat, voice, settings, account window, integrations, brandbook, forum, storage, dev screen, mobile layout |
+| `apps/desktop` | Tauri 2 (Rust): window, tray, global mini-chat hotkey, separate mini-chat window, Node sidecar with the embedded server; also builds the Android APK |
+| `server` | Node 22 + Fastify + SQLite: auth, projects, LLM proxy, local models, integrations, personal server (host mode), sandbox, planner, replays, TTS/STT, updates |
+| `landing` | Cloudflare Pages landing page and Functions: account API, profile photos, device registry, releases, downloads, Meta/Threads/Instagram OAuth |
+| `scripts` | Build and release helpers (installer collection, `update.json`, staging the web app for the landing) |
+| `tools` | Playwright checks for the live UI and server |
+| `deploy` | `panel.service` systemd unit for a VPS server |
+| `docs` | Specs and release notes (`docs/RELEASE.md`, `docs/superpowers/specs`) |
 
-### Модули сервера (`server/src`)
+### Server modules (`server/src`)
 
-`ai` · `apps` · `auth` · `bridges` · `cloudflare` · `computer` · `db` · `forum` · `github` ·
-`gpu` · `host` · `hosting` · `insta` · `localModel` · `matte` · `planner` · `replays` ·
-`sandbox` · `stt` · `telegram` (`telegramGram` — настоящий Telegram, `telegramFake` — для
-тестов) · `tts` · `update` · `webSearch` · `winHelper` · `workspace`
+`ai` · `aiKeys` · `apps` · `auth` · `bridge` · `bridges` · `cloudflare` · `computer` ·
+`drive` · `forum` · `github` · `google` · `gpu` · `host` · `hosting` · `ig*` · `insta` ·
+`localModel` · `matte` · `planner` · `replays` · `sandbox` · `sshtunnel` · `stt` ·
+`telegram` / `telegramGram` / `telegramCalls` / `telegramFake` · `threadsMeta` · `tiktok` ·
+`tts` · `update` · `upnp` · `voiceOgg` · `webSearch` · `winHelper` · `workspace` · `yandex`
 
 ---
 
-## Быстрый старт
+## Quick start
 
 ```bash
 npm install
-npm run build -w @panel/web      # сборка веб-приложения
-npm run dev   -w @panel/web      # веб-приложение на :5183
+npm run build -w @panel/web      # build the web app
+npm run dev   -w @panel/web      # dev server on :5183
 ```
 
-Сервер отдельно:
+Server standalone:
 
 ```bash
 cd server
 npm install
-cp .env.example .env             # вписать MINIMAX_API_KEY и SESSION_SECRET
-npm start                        # API на :8787
+cp .env.example .env             # set MINIMAX_API_KEY and SESSION_SECRET
+npm start                        # API on :8787
 curl http://127.0.0.1:8787/api/health
 ```
 
-Проверка типов и тесты:
+Type checks and tests:
 
 ```bash
 npm run typecheck
 npm test
 ```
 
-### Десктоп
+### Desktop
 
 ```bash
 cd apps/desktop
 npm install
-npm run icons      # иконки из favicon.svg
-npm run server     # сервер одним файлом → src-tauri/resources/server
-npm run sidecar    # бинарник Node рядом с приложением
-npm run build      # установщик под свою ОС (Windows: build:win)
+npm run icons      # icons from favicon.svg
+npm run server     # bundle server → src-tauri/resources/server
+npm run sidecar    # Node binary next to the app
+npm run build      # installer for the current OS (Windows: build:win)
 ```
 
-Подробнее — [`apps/desktop/README.md`](apps/desktop/README.md).
+More details — [`apps/desktop/README.md`](apps/desktop/README.md).
 
 ---
 
-## Переменные окружения (сервер)
+## Server environment variables
 
-| Переменная | Назначение |
+| Variable | Purpose |
 |---|---|
-| `PORT` / `HOST` | адрес прослушивания (по умолчанию `8787` / `0.0.0.0`) |
-| `SESSION_SECRET` | секрет подписи токенов — обязательно заменить |
-| `PANEL_DB` | путь к файлу SQLite |
-| `MINIMAX_API_KEY` | ключ MiniMax; живёт только на сервере, в браузер не попадает |
-| `MINIMAX_BASE_URL` | база API (по умолчанию `https://api.minimax.io/v1`) |
-| `MINIMAX_MODELS` | список моделей для выбора в чате |
-| `MINIMAX_CHAT_MODEL` / `MINIMAX_IMAGE_MODEL` | модели чата и картинок |
-| `PANEL_ALLOWED_ORIGINS` | источники CORS через запятую |
-| `PANEL_FILES_LIMIT` | лимит облака на аккаунт (по умолчанию 250 МБ) |
-| `GH_TOKEN` / `GITHUB_TOKEN` | токен GitHub для интеграции и работы агента с репозиториями |
+| `PORT` / `HOST` | listen address (default `8787` / `0.0.0.0`) |
+| `SESSION_SECRET` | token signing secret — replace in production |
+| `PANEL_DB` | SQLite database path |
+| `MINIMAX_API_KEY` | MiniMax API key; stays on the server and never reaches the browser |
+| `MINIMAX_BASE_URL` | API base URL (default `https://api.minimax.io/v1`) |
+| `MINIMAX_MODELS` | comma-separated chat model list (the server also refreshes it from the API) |
+| `MINIMAX_CHAT_MODEL` / `MINIMAX_IMAGE_MODEL` | default chat and image models |
+| `POLLINATIONS_MODELS` | free fallback models (used when MiniMax is not configured) |
+| `PANEL_ALLOWED_ORIGINS` | comma-separated CORS origins (`*` allows any) |
+| `PANEL_FILES_LIMIT` | cloud storage limit per account (default 250 MB) |
+| `GH_TOKEN` / `GITHUB_TOKEN` | GitHub token for the GitHub integration and repository tools |
+| `PANEL_HOST_MODE` / `PANEL_STATIC_DIR` | personal server mode on the desktop sidecar (set automatically) |
 
-Провайдер моделей — MiniMax; если ключа нет или кончился баланс, сервер переключается на
-бесплатные модели Pollinations и помечает ответ в чате. Подробности и особенности API —
-[`server/README.md`](server/README.md).
-
----
-
-## Облако и файлы
-
-- API: `GET /api/files`, `GET /api/files/:id`, `PUT /api/files/:id` (JSON с base64 в `data`,
-  до 40 МБ на файл), `DELETE /api/files/:id`.
-- Содержимое — таблица `cloud_files` (SQLite, BLOB), изолировано по пользователю.
-- Клиент: `apps/web/src/lib/cloudFiles.ts`.
-
-## Личный сервер и телефон
-
-Sidecar десктопа слушает все интерфейсы (`HOST=0.0.0.0`), отдаёт собранный фронт и включает
-режим хозяина. Доступ для других устройств закрыт, пока в «Настройках → Приложение → Доступ с
-телефона» не включён: тогда телефон открывает страницу по QR/ссылке (домашняя сеть) или через
-туннель Cloudflare. Проекты ПК (`lp_*` в IndexedDB) синхронизируются с копией на сервере,
-удаления — через надгробия, чтобы проект не «воскресал» с ПК.
+The built-in model provider is MiniMax; if the key is missing or the balance is empty, the
+server falls back to free Pollinations models and marks the reply in chat. Details and API
+quirks — [`server/README.md`](server/README.md).
 
 ---
 
-## Документы
+## Cloud files
 
-- `docs/superpowers/specs/2026-12-22-s1-core-editor-design.md` — ядро редактора
-- `docs/superpowers/specs/2026-12-22-s2-s6-plan.md` — план этапов
-- `docs/superpowers/specs/` — плагины (CMS, фото, контент, генерация), анимация, brandbook, композиция
-- `server/README.md` — сервер, модели, переменные
-- `apps/desktop/README.md` — сборка десктопа, личный сервер, доступ с телефона
+- API: `GET /api/files`, `GET /api/files/:id`, `PUT /api/files/:id` (JSON with base64 in `data`,
+  up to 40 MB per file), `DELETE /api/files/:id`.
+- Storage: `cloud_files` table (SQLite, BLOB), isolated per user.
+- Client: `apps/web/src/lib/cloudFiles.ts`.
 
-## История версий
+## Personal server, account devices, and phones
 
-Релизы и установщики — в разделе
-[Releases](https://github.com/TimesNuRoman/project-tor/releases).
+The desktop sidecar listens on all interfaces (`HOST=0.0.0.0`), serves the built frontend, and
+enables host mode. Access from other devices is closed until **Settings → App → Remote access**
+is turned on: the computer then publishes its P2P id and direct internet address (SSH tunnel,
+UPnP, or the quick tunnel) to the account device registry (`/api/account/devices`), and other
+devices signed in to the same account see it in the synchronized list and connect in one click.
+
+Connections prefer P2P WebRTC (PeerJS with STUN/TURN and retries) and automatically fall back
+to the computer's direct HTTPS address if P2P signaling is unavailable. Projects on the
+computer (`lp_*` in IndexedDB) sync with the copy on the server, deletions use tombstones so
+a project does not come back from the PC, and local models (`/api/local/*`) are available only
+to the owner. Account profile names and uploaded photos live in Cloudflare KV, and manual
+pairing codes/QR flows are no longer required.
+
+---
+
+## Versioning and releases
+
+- App version: **0.1.0** (`package.json`).
+- The [Release](.github/workflows/release.yml) workflow builds the Windows installer, stages
+  the web app into `landing/app` for the web version, deploys the landing and account
+  functions to Cloudflare Pages, and builds the signed Android APK.
+- Each release is tagged `v0.1.0-<build>` (for example `v0.1.0-myd879s8`) and ships:
+  `project-tor-setup-0.1.0-<build>-x64.exe` and `project-tor-android-<build>.apk`.
+- `update.json` on `https://panel-editor.space.mcode.io` always points to the latest installer;
+  the landing `/api/latest` and `/api/releases` endpoints read GitHub Releases directly.
+- Changelog and downloads: [Releases](https://github.com/TimesNuRoman/project-tor/releases).
+
+---
+
+## Documentation
+
+- [`landing/README.md`](landing/README.md) — landing page, Cloudflare Pages Functions, account API
+- [`server/README.md`](server/README.md) — server, models, environment, API
+- [`apps/desktop/README.md`](apps/desktop/README.md) — desktop build, personal server, remote access
+- `docs/RELEASE.md` — release process notes
+- `docs/superpowers/specs/` — core editor, plugins (CMS, photo, content, generation), animation, brandbook, composition
