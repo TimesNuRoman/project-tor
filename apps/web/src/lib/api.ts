@@ -1093,8 +1093,9 @@ export const api = {
     if (provider === 'anthropic') {
       // Официальный Anthropic принимает thinking только включённым; выключенный просто не передаём.
       if (budget) bodyObj.thinking = { type: 'enabled', budget_tokens: Math.min(budget, 24000) };
-    } else if (budget === 0) bodyObj.thinking = { type: 'disabled' };
-    else if (budget) bodyObj.thinking = { type: 'enabled', budget_tokens: budget };
+    } else if (budget) bodyObj.thinking = { type: 'enabled', budget_tokens: budget };
+    // MiniMax при thinking: disabled перестаёт возвращать вызовы инструментов и размышления,
+    // поэтому при «минимальном» уровне параметр просто не отправляем — решает провайдер.
     const url =
       provider === 'anthropic'
         ? providerBaseUrl('anthropic') + '/messages'
@@ -1250,9 +1251,13 @@ export const api = {
             };
           }
           if (ev.type === 'content_block_start' && ev.content_block) {
-            const cb = ev.content_block;
+            const cb = ev.content_block as { type?: string; id?: string; name?: string; input?: unknown };
             if (cb.type === 'tool_use') {
-              pending.set(ev.index ?? 0, { id: cb.id ?? '', name: cb.name ?? '', json: '' });
+              // Некоторые провайдеры присылают аргументы целиком в content_block_start.
+              const inline = cb.input && typeof cb.input === 'object' && Object.keys(cb.input as object).length
+                ? JSON.stringify(cb.input)
+                : '';
+              pending.set(ev.index ?? 0, { id: cb.id ?? '', name: cb.name ?? '', json: inline });
             }
           } else if (ev.type === 'content_block_delta' && ev.delta) {
             const d = ev.delta;

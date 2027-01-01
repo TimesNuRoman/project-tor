@@ -1989,6 +1989,12 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  * Инструменты, которые у агента есть всегда. Остальные схемы подбираются под задачу:
  * полный список из 80+ инструментов занимает ~14 тыс. токенов на каждом шаге.
  */
+/**
+ * Провайдеры, у которых Anthropic-совместимый эндпоинт не отдаёт вызовы инструментов:
+ * для них сразу берём нативный эндпоинт с function calling (MiniMax).
+ */
+const MINIMAX_NATIVE_TOOLS = new Set<string>();
+
 const AGENT_CORE_TOOLS = [
   'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport', 'vmemory', 'projectmap',
   'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'worker', 'batch', 'ask', 'quick_search', 'quick_console'
@@ -3513,6 +3519,46 @@ async function runOneNative(
     const stepSchemas = runSchemas;
 
     let reply: Awaited<ReturnType<typeof api.directAnthropicChat>>;
+    // Нативный MiniMax с function calling: используется, когда Anthropic-эндпоинт
+    // не отдаёт вызовы инструментов (модель отвечает текстом).
+    const nativeMiniMaxReply = async (): Promise<Awaited<ReturnType<typeof api.directAnthropicChat>>> => {
+      const openAITools = stepSchemas.map((s) => ({
+        type: 'function' as const,
+        function: { name: s.name, description: s.description, parameters: s.input_schema }
+      }));
+      const openAIMessages = messages.map((m) => ({
+        role: m.role,
+        content:
+          typeof m.content === 'string'
+            ? m.content
+            : (
+                m.content as unknown as { type?: string; text?: string; name?: string }[]
+              )
+                .map((b) => (b.type === 'text' ? String(b.text ?? '') : b.type === 'tool_use' ? '[вызов ' + (b.name ?? '') + ']' : ''))
+                .filter(Boolean)
+                .join('\n')
+      }));
+      const native = await api.directMiniMaxToolsChat(
+        openAIMessages as unknown as { role: string; content: string | null | unknown[] }[],
+        modelNativeName(opts.model),
+        key,
+        openAITools as unknown as {
+          type?: string;
+          name?: string;
+          description?: string;
+          parameters?: unknown;
+          function?: { name: string; description: string; parameters: unknown };
+        }[],
+        (d) => opts.onDelta?.(persona.name, d),
+        (r) => opts.onReasoning?.(persona.name, r),
+        { reasoning: opts.reasoning, signal: opts.signal, agent: persona.name }
+      );
+      return { text: native.text, thinking: native.thinking, toolCalls: native.toolCalls, content: [] };
+    };
+    const useNativeTools = provider === 'minimax' && !!key && MINIMAX_NATIVE_TOOLS.has(provider);
+    if (useNativeTools) {
+      reply = await nativeMiniMaxReply();
+    } else {
     try {
       reply = await api.directAnthropicChat(
         messages,
@@ -3551,9 +3597,41 @@ async function runOneNative(
         throw err;
       }
     }
+    }
     if (opts.shouldStop?.() || opts.signal?.aborted) break;
 
     let calls = reply.toolCalls;
+    // Спасение: Anthropic-совместимый эндпоинт MiniMax иногда отвечает текстом и не вызывает
+    // инструменты. Пробуем нативный MiniMax-эндпоинт с function calling — там вызовы приходят.
+    // Проверяем это на первом шаге хода, чтобы не тратить лишний запрос зря.
+    if (
+      !calls.length &&
+      provider === 'minimax' &&
+      !!key &&
+      !opts.signal?.aborted &&
+      (steps.length === 0 || MINIMAX_NATIVE_TOOLS.has(provider))
+    ) {
+      try {
+        const native = await nativeMiniMaxReply();
+        if (native.toolCalls.length) {
+          // Провайдер не отдаёт вызовы в Anthropic-протоколе — дальше идём нативным путём.
+          MINIMAX_NATIVE_TOOLS.add(provider);
+          reply = {
+            ...reply,
+            text: reply.text || native.text,
+            thinking: reply.thinking || native.thinking,
+            toolCalls: native.toolCalls
+          };
+          calls = reply.toolCalls;
+        }
+      } catch (err) {
+        captureAgentError({
+          source: 'model',
+          model: opts.model,
+          message: 'Запасной вызов MiniMax не удался: ' + String((err as Error)?.message || err)
+        });
+      }
+    }
     if (!calls.length) {
       // модель написала вызовы текстом (или в размышлениях) — разбираем и исполняем
       const parsed = parseToolCalls(reply.text).length
