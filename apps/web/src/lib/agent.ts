@@ -218,6 +218,7 @@ function callHint(tools = true): string {
 /** Фоновая задача быстрого поиска. */
 export interface QuickJob {
   id: string;
+  kind?: 'search' | 'console';
   question: string;
   label?: string;
   status: 'running' | 'done' | 'error';
@@ -610,9 +611,9 @@ export const MINI_AGENT_SYSTEM =
   'app action=editor — op=state или tool=<инструмент редактора> с args (read_canvas, list_nodes, get_node, list_sheets, switch_sheet, add_sheet, add_text, add_rect, add_frame, update_node, delete_node, move_node, apply_ops, set_layout, code, html, css, part); ' +
   'app action=nav — перейти в раздел. Крупную задачу по проекту поручай project_agent (task, project, model). ' +
   'Сам холст не рисуй: правки проекта — только через app или project_agent. Если просят открыть проект, раздел или нажать кнопку — это app, не computer. ' +
-  'Инструменты: computer (экран, мышь, клавиатура, launch, exec; фоновый режим iso_browser и iso_*), dev (файлы, терминал), sandbox, web_search, read_page, weather, quick_search (быстрый поиск мини-агентом: батч запросов и выжимка; по умолчанию в фоне — результат придёт сообщением, можно продолжать работу), show, notify, ' +
+  'Инструменты: computer (экран, мышь, клавиатура, launch, exec; фоновый режим iso_browser и iso_*), dev (файлы, терминал), sandbox, web_search, read_page, weather, quick_search (быстрый поиск мини-агентом: батч запросов и выжимка) и quick_console (консольный мини-агент: батч команд и выжимка вывода) — оба по умолчанию в фоне, результат придёт сообщением, можно продолжать работу; show, notify, ' +
   'replay (save/run повторяемых действий), hosting, telegram и боты (bots, bot_create, bot_add, bot_info, bot_set, bot_commands, bot_webhook, bot_send, bot_updates, bot_remove; входящие ботам отвечай bot_send), instagram, drive, planner, schedule, ' +
-  'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, quick_search, worker, branch, batch, subagent. ' +
+  'tasks (plan, step, done, list, progress), projectmap, bugreport, vmemory, quick_search, quick_console, worker, branch, batch, subagent. ' +
   'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть её и войти): ' +
   'google — Gmail (gmail_search/gmail_get/gmail_send/gmail_labels), Google Drive (drive_search/drive_read/drive_upload/drive_mkdir), Google Поиск (search: query, site), Search Console (seo_sites/seo_query/seo_inspect), Analytics 4 (analytics_properties/analytics_report), PageSpeed (pagespeed); ' +
   'yandex — Почта (mail_search/mail_get/mail_send/mail_folders), Диск (disk_list/disk_search/disk_read/disk_upload/disk_mkdir), Яндекс Поиск (search), Вебмастер (webmaster_hosts/webmaster_summary/webmaster_queries/webmaster_index), Метрика (metrika_counters/metrika_report); ' +
@@ -649,6 +650,7 @@ const MINI_AGENT_TOOLS = new Set([
   'vk',
   'tiktok',
   'quick_search',
+  'quick_console',
   'show',
   'notify',
   'branch',
@@ -851,6 +853,14 @@ async function runToolStep(
       noDirectResearch: strictBranching(opts.branching, opts.model, opts.forkDepth ?? 0),
       quickSearch: (inp) =>
         runQuickSearchTool(inp, {
+          model: opts.model,
+          signal: opts.signal,
+          quickHub: opts.quickHub,
+          reasoning: opts.reasoning,
+          windowTokens: opts.windowTokens
+        }),
+      quickConsole: (inp) =>
+        runQuickConsoleTool(inp, {
           model: opts.model,
           signal: opts.signal,
           quickHub: opts.quickHub,
@@ -1317,6 +1327,7 @@ function canFanOutCalls(calls: { name: string; input?: unknown }[], model: strin
  */
 export const PARALLEL_READ_TOOLS: ReadonlySet<string> = new Set([
   'quick_search',
+  'quick_console',
   'search',
   'web_search',
   'read_page',
@@ -1359,7 +1370,8 @@ const AGENT_ROLE =
   'Каждый вызов помечай label (3–8 слов) — он пишется в журнал шагов. Тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker. ' +
   'GitHub — через консоль (computer exec / dev exec): токен в GH_TOKEN и GITHUB_TOKEN, https://github.com/… авторизуется сам; в песочнице токенов нет. ' +
   'Интеграции пользователя (Интеграции → сервис; не подключена — скажи открыть и войти): google — Gmail, Google Drive, Google Поиск, Search Console, Analytics 4, PageSpeed; yandex — Почта, Диск, Яндекс Поиск, Вебмастер, Метрика; drive — облачные диски; telegram, instagram, threads; vk — профиль и стена; tiktok — профиль и видео; hosting — SSH/SFTP, ISPmanager, Hoster.by, Cloudflare. ' +
-  'Нужно быстро найти или выяснить (интернет, память, файлы, проект, поиск по приложению) — запусти quick_search question=…: мини-агент сам разошлёт запросы батчем и вернёт выжимку с ответом и источниками; по умолчанию он работает в фоне — продолжай работу, а результат придёт отдельным сообщением (нужен сразу — wait:true или action=wait id=…). ' +
+  'Нужно быстро найти или выяснить (интернет, память, файлы, проект, поиск по приложению) — запусти quick_search question=…: мини-агент сам разошлёт запросы батчем и вернёт выжимку с ответом и источниками. ' +
+  'Нужна рутина или диагностика в консоли (порты, процессы, диски, версии, поиск файлов, тесты, git) — запусти quick_console task=…: мини-агент выполнит команды батчем и пришлёт выжимку вывода. Оба работают в фоне по умолчанию — продолжай работу, результат придёт отдельным сообщением (нужен сразу — wait:true или action=wait id=…). ' +
   'Не мешай пользователю за компьютером: сайты открывай и читай в фоновом изолированном браузере (computer iso_browser — без окна на экране), а окна Windows смотри и правь в фоне (iso_windows, iso_tree, iso_shot, iso_invoke, iso_set). Глобальные screenshot/click/type/move двигают его мышь и трогают активное окно — только если фоновый режим не подходит или пользователь сам попросил видимое управление. ' +
   'Всегда проверяй результат: ошибка или пусто — не «готово», а честно сказать и попробовать иначе.';
 
@@ -1484,9 +1496,32 @@ const QUICK_SEARCH_TOOL_SCHEMA: ToolSchema = {
   }
 };
 
+/** Инструмент консольного мини-агента: батч команд и выжимка вывода; по умолчанию в фоне. */
+const QUICK_CONSOLE_TOOL_SCHEMA: ToolSchema = {
+  name: 'quick_console',
+  description:
+    'Консольный мини-агент: дай ему задачу (task) — он сам выполнит нужные команды батчем (computer exec/batch, dev exec/search, sandbox) и вернёт выжимку: что выяснил, ключевые строки вывода, ошибки и что делать дальше. ' +
+    'По умолчанию работает в фоне: вызов сразу возвращает id, а готовый результат приходит отдельным сообщением — продолжай работу. ' +
+    'wait:true (или action=wait id=…) — дождаться сразу; action=status — проверить фоновые задачи. ' +
+    'Зови для диагностики и рутины в консоли (посмотреть порты/процессы/диски/версии, найти файлы, прогнать тесты, проверить git), чтобы не тратить свои шаги.',
+  input_schema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', description: 'start (по умолчанию) | wait | status' },
+      task: { type: 'string', description: 'Что сделать или проверить в консоли (полная задача с путями/условиями)' },
+      commands: { type: 'array', items: { type: 'string' }, description: 'Готовые команды (необязательно; мини-агент составит сам)' },
+      wait: { type: 'boolean', description: 'true — дождаться результата сразу (по умолчанию фон)' },
+      id: { type: 'string', description: 'id фоновой задачи (action=wait или status)' },
+      limit: { type: 'number', description: 'Сколько результатов учитывать (необязательно)' }
+    },
+    required: []
+  }
+};
+
 const QUICK_MINI_TOOLS = new Set([
   'web_search', 'read_page', 'weather', 'vmemory', 'search', 'projectmap', 'project', 'dev', 'computer', 'google', 'yandex', 'drive'
 ]);
+const QUICK_CONSOLE_TOOLS = new Set(['computer', 'dev', 'sandbox', 'projectmap', 'project']);
 
 const QUICK_SEARCH_SYSTEM =
   'Ты — быстрый поисковый мини-агент Project Tor. Ты получаешь вопрос от основного агента и должен за 1–3 шага найти ответ и вернуть короткую выжимку. ' +
@@ -1500,32 +1535,46 @@ const QUICK_SEARCH_SYSTEM =
   'Финальный ответ — обычным текстом без вызовов инструментов, по-русски, до ~1200 знаков: ' +
   'ОТВЕТ: 2–5 строк по существу; ФАКТЫ: пункты с числами, путями и id; ИСТОЧНИКИ: ссылки/файлы/id; ПРОБЕЛЫ: чего не хватило (если есть).';
 
+const QUICK_CONSOLE_SYSTEM =
+  'Ты — быстрый консольный мини-агент Project Tor. Ты получаешь задачу от основного агента и выполняешь её командами, возвращая короткую выжимку. ' +
+  'Инструменты: computer (action=exec — команда оболочки Windows; action=batch — несколько шагов подряд: steps:[{action:"exec",cmd:"…"},…]; iso_windows/iso_tree — окна; launch — открыть программу), ' +
+  'dev (exec — терминал в папке проекта, search/read/files/map/lint/git status — файлы и код проекта), sandbox (exec — изолированная песочница, если нужна отдельная среда), projectmap (поиск файлов), project. ' +
+  'Работай батчем: независимые команды объединяй в один шаг (несколько вызовов в одном ответе или computer action=batch со steps). Сначала осматривайся (whoami, dir, Get-ChildItem, tasklist, systeminfo, ipconfig, node -v, git status), затем уточняй. ' +
+  'Если задача не про изменение — выполняй только читающие/диагностические команды; ничего не удаляй и не меняй без явной просьбы. Не задавай вопросов пользователю. ' +
+  'Финальный ответ — обычным текстом без вызовов инструментов, по-русски, до ~1200 знаков: ' +
+  'ОТВЕТ/ЧТО СДЕЛАНО: 2–5 строк; ВЫВОДЫ: ключевые строки вывода, числа, пути; ОШИБКИ: если есть; ДАЛЬШЕ: что сделать или какая команда следующая.';
+
 function clipQuick(s: string, n: number): string {
   const t = String(s ?? '').trim();
   return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t;
 }
 
 function quickJobReport(job: QuickJob): string {
-  const head = 'Быстрый поиск ' + job.id + (job.label ? ' (' + job.label + ')' : '') + ' — «' + clipQuick(job.question, 160) + '»';
+  const kindLabel = job.kind === 'console' ? 'Консольный мини-агент' : 'Быстрый поиск';
+  const head = kindLabel + ' ' + job.id + (job.label ? ' (' + job.label + ')' : '') + ' — «' + clipQuick(job.question, 160) + '»';
   if (job.status === 'running') {
-    return head + ': ещё ищем. Продолжай работу; если результат нужен сейчас — quick_search action=wait id="' + job.id + '".';
+    return head + ': ещё работаем. Продолжай работу; если результат нужен сейчас — ' + (job.kind === 'console' ? 'quick_console' : 'quick_search') + ' action=wait id="' + job.id + '".';
   }
   if (job.status === 'error') return head + ': ошибка — ' + (job.error || 'неизвестно');
   const secs = Math.max(0, Math.round(((job.endedAt || Date.now()) - job.startedAt) / 1000));
   return head + ' (готово за ' + secs + ' с):\n' + job.result;
 }
 
-function startQuickJob(
+function startMiniJob(
+  kind: 'search' | 'console',
   question: string,
-  queries: string[],
-  sources: string,
+  prompt: string,
+  system: string,
+  tools: Set<string>,
+  maxSteps: number,
   qc: Pick<AgentRunOptions, 'model' | 'signal' | 'quickHub' | 'reasoning' | 'windowTokens'>
 ): QuickJob {
   if (!qc.quickHub) qc.quickHub = createQuickHub();
   const hub = qc.quickHub;
-  const id = 'qs-' + ++hub.seq;
+  const id = (kind === 'console' ? 'qc-' : 'qs-') + ++hub.seq;
   const job: QuickJob = {
     id,
+    kind,
     question,
     status: 'running',
     result: '',
@@ -1535,25 +1584,20 @@ function startQuickJob(
   hub.jobs.set(id, job);
   job.promise = (async () => {
     try {
-      const miniSchemas = agentToolSchemas(false, false).filter((s) => QUICK_MINI_TOOLS.has(fitToolName(s)));
-      const prompt =
-        'Вопрос основного агента: ' + question +
-        (queries.length ? '\n\nГотовые запросы для поиска: ' + queries.join('; ') : '') +
-        (sources ? '\n\nГде искать (подсказка): ' + sources : '') +
-        '\n\nСобери ответ за 1–3 шага: батч запросов → при необходимости дочитай источники → выдай выжимку.';
+      const miniSchemas = agentToolSchemas(false, false).filter((s) => tools.has(fitToolName(s)));
       const res = await runAgent({
         messages: [{ role: 'user', content: prompt }] as AgentMessage[],
         model: qc.model,
         doc: { version: 1, size: { w: 1200, h: 800 }, background: '#FFFFFF', nodes: [] },
-        personas: [{ name: 'Быстрый поиск', brief: '' }],
+        personas: [{ name: kind === 'console' ? 'Консольный мини-агент' : 'Быстрый поиск', brief: '' }],
         multitask: false,
         branching: 'off',
         reasoning: 'minimal',
-        maxSteps: 4,
+        maxSteps,
         windowTokens: 30000,
         finalSummary: true,
         noChitChat: true,
-        systemOverride: QUICK_SEARCH_SYSTEM,
+        systemOverride: system,
         schemasOverride: miniSchemas,
         signal: qc.signal,
         quickHub: createQuickHub(),
@@ -1572,16 +1616,42 @@ function startQuickJob(
         .join('\n\n')
         .trim();
       const steps = res.agents.flatMap((a) => a.steps);
-      job.result = clipQuick(text || (steps.length ? 'Итог не написан, шаги:\n' + stepsDigest(steps, 3000) : 'Ничего не нашлось.'), 4500);
+      job.result = clipQuick(text || (steps.length ? 'Итог не написан, шаги:\n' + stepsDigest(steps, 3000) : 'Ничего не получилось.'), 4500);
       job.status = 'done';
     } catch (err) {
-      job.error = String((err as Error)?.message || err || 'ошибка поиска');
+      job.error = String((err as Error)?.message || err || 'ошибка');
       job.status = 'error';
     } finally {
       job.endedAt = Date.now();
     }
   })();
   return job;
+}
+
+function startQuickJob(
+  question: string,
+  queries: string[],
+  sources: string,
+  qc: Pick<AgentRunOptions, 'model' | 'signal' | 'quickHub' | 'reasoning' | 'windowTokens'>
+): QuickJob {
+  const prompt =
+    'Вопрос основного агента: ' + question +
+    (queries.length ? '\n\nГотовые запросы для поиска: ' + queries.join('; ') : '') +
+    (sources ? '\n\nГде искать (подсказка): ' + sources : '') +
+    '\n\nСобери ответ за 1–3 шага: батч запросов → при необходимости дочитай источники → выдай выжимку.';
+  return startMiniJob('search', question, prompt, QUICK_SEARCH_SYSTEM, QUICK_MINI_TOOLS, 4, qc);
+}
+
+function startConsoleJob(
+  task: string,
+  commands: string[],
+  qc: Pick<AgentRunOptions, 'model' | 'signal' | 'quickHub' | 'reasoning' | 'windowTokens'>
+): QuickJob {
+  const prompt =
+    'Задача основного агента: ' + task +
+    (commands.length ? '\n\nГотовые команды: ' + commands.join(' ; ') : '') +
+    '\n\nВыполни за 1–3 шага (команды объединяй батчем) и верни выжимку: ОТВЕТ/ЧТО СДЕЛАНО, ВЫВОДЫ, ОШИБКИ, ДАЛЬШЕ.';
+  return startMiniJob('console', task, prompt, QUICK_CONSOLE_SYSTEM, QUICK_CONSOLE_TOOLS, 5, qc);
 }
 
 async function waitQuickJob(job: QuickJob, timeoutMs = 110000): Promise<QuickJob> {
@@ -1591,7 +1661,7 @@ async function waitQuickJob(job: QuickJob, timeoutMs = 110000): Promise<QuickJob
   return job;
 }
 
-/** Собрать готовые результаты фоновых поисков и пометить их доставленными. */
+/** Собрать готовые результаты фоновых мини-агентов и пометить их доставленными. */
 function takeQuickResults(opts: AgentRunOptions): string[] {
   const hub = opts.quickHub;
   if (!hub) return [];
@@ -1605,7 +1675,7 @@ function takeQuickResults(opts: AgentRunOptions): string[] {
   return out;
 }
 
-/** Перед финальным ответом: если есть фоновые быстрые поиски — дождаться и отдать их результат агенту. */
+/** Перед финальным ответом: если есть фоновые задачи мини-агентов — дождаться и отдать их результат агенту. */
 async function quickWaitAtFinish(opts: AgentRunOptions): Promise<string[]> {
   const hub = opts.quickHub;
   if (!hub || !hub.jobs.size) return [];
@@ -1614,8 +1684,9 @@ async function quickWaitAtFinish(opts: AgentRunOptions): Promise<string[]> {
   return takeQuickResults(opts);
 }
 
-/** Обработчик инструмента quick_search. */
-export async function runQuickSearchTool(
+/** Общий обработчик фоновых мини-агентов (поиск и консоль). */
+async function runMiniJobTool(
+  kind: 'search' | 'console',
   input: Record<string, unknown>,
   qc: Pick<AgentRunOptions, 'model' | 'signal' | 'quickHub' | 'reasoning' | 'windowTokens'>
 ): Promise<string> {
@@ -1623,24 +1694,32 @@ export async function runQuickSearchTool(
   const hub = qc.quickHub;
   const action = String(input?.action ?? '').trim().toLowerCase();
   const wantWait = input?.wait === true || input?.wait === 1 || input?.background === false;
-  const queries = Array.isArray(input?.queries)
-    ? (input.queries as unknown[]).map((x) => String(x ?? '').trim()).filter(Boolean)
-    : [];
+  const toolName = kind === 'console' ? 'quick_console' : 'quick_search';
+  const kindLabel = kind === 'console' ? 'Консольный мини-агент' : 'Быстрый поиск';
+  const taskField = kind === 'console' ? 'task' : 'question';
+  const task = String(input?.task ?? input?.question ?? input?.query ?? input?.goal ?? '').trim();
+  const listRaw = Array.isArray(input?.queries)
+    ? (input.queries as unknown[])
+    : Array.isArray(input?.commands)
+      ? (input.commands as unknown[])
+      : Array.isArray(input?.steps)
+        ? (input.steps as unknown[])
+        : [];
+  const list = listRaw.map((x) => String(x ?? '').trim()).filter(Boolean);
   const sources = String(input?.sources ?? '').trim();
   const label = String(input?.label ?? '').trim();
-  const question = String(input?.question ?? input?.query ?? input?.task ?? input?.goal ?? '').trim();
 
   if (action === 'status' || action === 'list') {
-    const list = [...hub.jobs.values()];
-    if (!list.length) return 'Фоновых поисков нет. Запуск: quick_search question="…".';
+    const listJobs = [...hub.jobs.values()].filter((j) => (j.kind || 'search') === kind);
+    if (!listJobs.length) return 'Фоновых задач ' + toolName + ' нет. Запуск: ' + toolName + ' ' + taskField + '="…".';
     const id = String(input?.id ?? '').trim();
     if (id) {
       const job = hub.jobs.get(id);
-      return job ? quickJobReport(job) : 'Поиск ' + id + ' не найден.';
+      return job ? quickJobReport(job) : 'Задача ' + id + ' не найдена.';
     }
     return (
-      'Фоновые поиски (' + list.length + '):\n' +
-      list.map((j) => '• ' + j.id + ' · ' + (j.status === 'running' ? 'идёт' : j.status === 'done' ? 'готово' : 'ошибка') + ' — «' + clipQuick(j.question, 100) + '»').join('\n')
+      'Фоновые задачи (' + listJobs.length + '):\n' +
+      listJobs.map((j) => '• ' + j.id + ' · ' + (j.status === 'running' ? 'идёт' : j.status === 'done' ? 'готово' : 'ошибка') + ' — «' + clipQuick(j.question, 100) + '»').join('\n')
     );
   }
 
@@ -1648,25 +1727,23 @@ export async function runQuickSearchTool(
     const id = String(input?.id ?? '').trim();
     let job = id ? hub.jobs.get(id) : undefined;
     if (!job) {
-      if (question) {
-        job = startQuickJob(question, queries, sources, qc);
+      if (task) {
+        job = kind === 'console' ? startConsoleJob(task, list, qc) : startQuickJob(task, list, sources, qc);
         if (label) job.label = label;
       } else if (!id) {
-        const pending = [...hub.jobs.values()].filter((j) => j.status === 'running' && !j.delivered);
-        const latest = pending.sort((a, b) => b.startedAt - a.startedAt)[0] || [...hub.jobs.values()].sort((a, b) => b.startedAt - a.startedAt)[0];
+        const pending = [...hub.jobs.values()].filter((j) => (j.kind || 'search') === kind && !j.delivered);
+        const latest = pending.sort((a, b) => b.startedAt - a.startedAt)[0];
         if (latest) job = latest;
       }
-    } else if (!question && id && job.question) {
-      // уже запущен
     }
-    if (!job) return 'Нет такого фонового поиска. Запуск: quick_search question="…".';
+    if (!job) return 'Нет такой фоновой задачи. Запуск: ' + toolName + ' ' + taskField + '="…".';
     await waitQuickJob(job);
     job.delivered = true;
     return quickJobReport(job);
   }
 
-  if (!question) return 'Напиши question — что нужно быстро найти или выяснить (или action=status / action=wait id="…").';
-  const job = startQuickJob(question, queries, sources, qc);
+  if (!task) return 'Напиши ' + taskField + ' — что нужно ' + (kind === 'console' ? 'сделать или проверить в консоли' : 'найти или выяснить') + ' (или action=status / action=wait id="…").';
+  const job = kind === 'console' ? startConsoleJob(task, list, qc) : startQuickJob(task, list, sources, qc);
   if (label) job.label = label;
   if (wantWait || action === 'run' || action === 'ask' || action === 'sync') {
     await waitQuickJob(job);
@@ -1674,12 +1751,29 @@ export async function runQuickSearchTool(
     return quickJobReport(job);
   }
   return (
-    '⚡ Быстрый поиск ' + job.id + ' запущен: «' + clipQuick(question, 140) + '». ' +
+    '⚡ ' + kindLabel + ' ' + job.id + ' запущен: «' + clipQuick(task, 140) + '». ' +
     'Работай дальше — готовый результат придёт отдельным сообщением. ' +
-    'Если это твоя единственная задача или результат нужен сейчас: quick_search action=wait id="' + job.id + '".'
+    'Если это твоя единственная задача или результат нужен сейчас: ' + toolName + ' action=wait id="' + job.id + '".'
   );
 }
 
+/** Обработчик инструмента quick_search. */
+export async function runQuickSearchTool(
+  input: Record<string, unknown>,
+  qc: Pick<AgentRunOptions, 'model' | 'signal' | 'quickHub' | 'reasoning' | 'windowTokens'>
+): Promise<string> {
+  return runMiniJobTool('search', input, qc);
+}
+
+/** Обработчик инструмента quick_console. */
+export async function runQuickConsoleTool(
+  input: Record<string, unknown>,
+  qc: Pick<AgentRunOptions, 'model' | 'signal' | 'quickHub' | 'reasoning' | 'windowTokens'>
+): Promise<string> {
+  return runMiniJobTool('console', input, qc);
+}
+
+/** Инструмент ветки контекста: отдельная короткая сессия с брифом вместо копии переписки. */
 /** Инструмент ветки контекста: отдельная короткая сессия с брифом вместо копии переписки. */
 const BRANCH_TOOL_SCHEMA: ToolSchema = {
   name: 'branch',
@@ -1776,6 +1870,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
     compactSchema(WORKER_TOOL_SCHEMA, 300, 44),
     compactSchema(BATCH_TOOL_SCHEMA, 420, 40),
     compactIntegrationSchema(QUICK_SEARCH_TOOL_SCHEMA, 900, 90),
+    compactIntegrationSchema(QUICK_CONSOLE_TOOL_SCHEMA, 900, 90),
     ...(includeSubagent ? [compactSchema(SUBAGENT_TOOL_SCHEMA, 200, 56)] : [])
   ];
   return all.map((s) => withStepLabel(s));
@@ -1787,7 +1882,7 @@ function agentToolSchemas(includeSubagent = true, includeBranch = true) {
  */
 const AGENT_CORE_TOOLS = [
   'code', 'part', 'html', 'css', 'add_image', 'replace_image', 'notify', 'bugreport', 'vmemory', 'projectmap',
-  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'worker', 'batch', 'quick_search'
+  'read_canvas', 'view_canvas', 'render_preview', 'inspect_layout', 'take_screenshot', 'branch', 'subagent', 'worker', 'batch', 'quick_search', 'quick_console'
 ];
 
 /**
@@ -2151,6 +2246,8 @@ interface ShowHooks {
   noDirectResearch?: boolean;
   /** Быстрый поиск мини-агентом (quick_search): запрос → ответ/идентификатор фоновой задачи. */
   quickSearch?: (input: Record<string, unknown>) => Promise<string>;
+  /** Консольный мини-агент (quick_console): задача → выжимка/идентификатор фоновой задачи. */
+  quickConsole?: (input: Record<string, unknown>) => Promise<string>;
 }
 
 /**
@@ -2441,6 +2538,11 @@ async function applyCallRaw(
   if (name === 'quick_search') {
     if (!hooks?.quickSearch) return { doc: base, summary: 'Быстрый поиск недоступен в этом режиме — ищи сам.' };
     return { doc: base, summary: await hooks.quickSearch(input ?? {}) };
+  }
+  // Консольный мини-агент: батч команд и выжимка вывода; по умолчанию в фоне.
+  if (name === 'quick_console') {
+    if (!hooks?.quickConsole) return { doc: base, summary: 'Консольный мини-агент недоступен в этом режиме — работай в консоли сам.' };
+    return { doc: base, summary: await hooks.quickConsole(input ?? {}) };
   }
   // Свой инструмент движка: агент дописал его сам — выполняем его шаги.
   const custom = findCustomTool(name);
