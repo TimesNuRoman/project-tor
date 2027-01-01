@@ -5,6 +5,7 @@ import LocalModels from './LocalModels';
 import { BrandMark } from './ModelBrand';
 import { localApi } from '../lib/localModel';
 import { isDesktopShell } from '../lib/desktopWin';
+import { useAccount } from '../lib/account';
 import {
   desktopPrefs,
   openMiniChat,
@@ -224,6 +225,9 @@ function humanSize(bytes: number): string {
  */
 export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, onOpenLibrary, onOpenForum, onOpenStorage, onOpenIntegrations }: Props) {
   const cloud = useCloud();
+  const acc = useAccount();
+  const [accName, setAccName] = useState(acc.user?.name || '');
+  const [accDelAsk, setAccDelAsk] = useState(false);
   const [page, setPage] = useState<Page>('list');
   const [serverOpen, setServerOpen] = useState(false);
   const [serverUrl, setServerUrl] = useState(cloud.serverUrl);
@@ -829,6 +833,16 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
     }
   };
   const setHostP2pPairOff = () => setHostPairCode(null);
+
+  useEffect(() => {
+    if (page === 'account') void acc.load();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page]);
+
+  useEffect(() => {
+    setAccName(acc.user?.name || '');
+    setAccDelAsk(false);
+  }, [acc.user?.id]);
 
   useEffect(() => {
     // Доступ с телефона нужен и в «Аккаунте» (на ПК там QR для телефона), и в «Приложении».
@@ -1660,6 +1674,133 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
 
         {page === 'account' ? (
           <>
+            <section className="st-card" data-account="cloud">
+              <div className="st-row-between">
+                <span className="st-label">Аккаунт Project Tor</span>
+                <span className={'st-badge' + (acc.user ? ' is-on' : '')}>{acc.user ? 'вы вошли' : 'не выполнен вход'}</span>
+              </div>
+              {acc.user ? (
+                <>
+                  <div className="st-row" style={{ gap: 12, marginTop: 10 }}>
+                    {acc.user.avatar ? <img className="gh-avatar" src={acc.user.avatar} alt="" /> : null}
+                    <div style={{ minWidth: 0 }}>
+                      <div className="gh-login" data-account="name">{acc.user.name || 'Пользователь'}</div>
+                      <div className="st-note">{acc.user.email || acc.user.id}</div>
+                    </div>
+                  </div>
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <input
+                      className="st-input"
+                      data-account="name-input"
+                      placeholder="Имя профиля"
+                      value={accName}
+                      maxLength={80}
+                      onChange={(e) => setAccName(e.target.value)}
+                    />
+                    <button
+                      className="st-btn"
+                      data-account="save-name"
+                      disabled={acc.busy || !accName.trim()}
+                      onClick={() => void acc.saveName(accName)}
+                    >
+                      Сохранить имя
+                    </button>
+                  </div>
+                  <div className="st-note" style={{ marginTop: 12 }}>Способы входа</div>
+                  {(['github', 'google'] as const).map((p) => {
+                    const linked = !!acc.user?.providers?.[p];
+                    return (
+                      <div key={p} className="st-row" style={{ marginTop: 6 }}>
+                        <span className="st-note">
+                          {p === 'github' ? 'GitHub' : 'Google'} — {linked ? acc.user!.providers[p].label || 'привязан' : 'не привязан'}
+                        </span>
+                        {linked ? (
+                          <button
+                            className="st-btn ghost"
+                            data-account={'unlink-' + p}
+                            disabled={acc.busy}
+                            onClick={() => void acc.unlink(p)}
+                          >
+                            Отвязать
+                          </button>
+                        ) : (
+                          <button
+                            className="st-btn"
+                            data-account={'link-' + p}
+                            disabled={acc.busy}
+                            onClick={() => void acc.link(p)}
+                          >
+                            Привязать
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <button className="st-btn ghost" data-account="logout" disabled={acc.busy} onClick={() => void acc.logout()}>
+                      Выйти
+                    </button>
+                    {accDelAsk ? (
+                      <>
+                        <button
+                          className="st-btn ghost st-btn-danger"
+                          data-account="delete-confirm"
+                          disabled={acc.busy}
+                          onClick={() => {
+                            setAccDelAsk(false);
+                            void acc.remove();
+                          }}
+                        >
+                          Удалить навсегда
+                        </button>
+                        <button className="st-btn ghost" onClick={() => setAccDelAsk(false)}>
+                          Отмена
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="st-btn ghost st-btn-danger"
+                        data-account="delete"
+                        disabled={acc.busy}
+                        onClick={() => setAccDelAsk(true)}
+                      >
+                        Удалить аккаунт
+                      </button>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="st-note" style={{ marginTop: 8 }}>
+                    Один аккаунт для сайта и приложений: быстрый вход через GitHub или Google.
+                  </p>
+                  <div className="st-row" style={{ marginTop: 10 }}>
+                    <button
+                      className="st-btn"
+                      data-account="login-github"
+                      disabled={acc.busy}
+                      onClick={() => void acc.login('github')}
+                    >
+                      Войти через GitHub
+                    </button>
+                    <button
+                      className="st-btn"
+                      data-account="login-google"
+                      disabled={acc.busy}
+                      onClick={() => void acc.login('google')}
+                    >
+                      Войти через Google
+                    </button>
+                  </div>
+                </>
+              )}
+              {acc.note ? (
+                <p className={'st-note ' + (acc.note.ok ? 'st-note-ok' : 'st-note-err')} data-account="note">
+                  {acc.note.text}
+                </p>
+              ) : null}
+            </section>
+
             <section className="st-card st-profile">
               <span className="st-ava">{(cloud.user?.email ? cloud.user.email[0] : 'T').toUpperCase()}</span>
               <div className="st-profile-text">

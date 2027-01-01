@@ -1,0 +1,265 @@
+/**
+ * Облачный аккаунт Project Tor (Cloudflare Pages: projecttor.sparkfly.org/api/account).
+ * Один аккаунт для сайта и приложений: вход через GitHub и Google, профиль,
+ * привязанные способы входа, выход и удаление аккаунта.
+ * Токен сессии хранится только в localStorage устройства.
+ */
+import { create } from 'zustand';
+import { openExternal } from './externalLinks';
+
+export interface AccountProvider {
+  id: string;
+  label: string;
+  login?: string;
+  email?: string;
+}
+
+export interface AccountUser {
+  id: string;
+  name: string;
+  email: string;
+  avatar: string;
+  createdAt: number;
+  providers: Record<string, AccountProvider>;
+}
+
+const KEY = 'panel.account.v1';
+const DEFAULT_BASE = 'https://projecttor.sparkfly.org';
+
+function baseUrl(): string {
+  try {
+    return (localStorage.getItem('panel.accountApi') || DEFAULT_BASE).replace(/\/+$/, '');
+  } catch {
+    return DEFAULT_BASE;
+  }
+}
+
+interface Saved {
+  token: string;
+  user: AccountUser | null;
+}
+
+function loadSaved(): Saved {
+  try {
+    const raw = localStorage.getItem(KEY);
+    if (!raw) return { token: '', user: null };
+    const o = JSON.parse(raw) as Partial<Saved>;
+    return { token: String(o.token || ''), user: (o.user as AccountUser | null) || null };
+  } catch {
+    return { token: '', user: null };
+  }
+}
+
+function saveSaved(s: Saved): void {
+  try {
+    if (!s.token) localStorage.removeItem(KEY);
+    else localStorage.setItem(KEY, JSON.stringify(s));
+  } catch {
+    /* нет доступа к localStorage */
+  }
+}
+
+async function req(path: string, init: RequestInit = {}, token = ''): Promise<Record<string, unknown>> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 25000);
+  try {
+    const res = await fetch(baseUrl() + '/api/account' + path, {
+      ...init,
+      signal: ctrl.signal,
+      headers: {
+        accept: 'application/json',
+        ...(init.body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(token ? { authorization: 'Bearer ' + token } : {}),
+        ...(init.headers ?? {})
+      }
+    });
+    const text = await res.text();
+    let data: Record<string, unknown> = {};
+    try {
+      data = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+    } catch {
+      data = { error: text.slice(0, 200) };
+    }
+    if (!res.ok || data.ok === false) {
+      const err = new Error(String(data.error || 'Сервер аккаунтов ответил ' + res.status)) as Error & { status?: number };
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  } catch (e) {
+    if ((e as { name?: string })?.name === 'AbortError') throw new Error('Сервер аккаунтов не отвечает');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+interface AccountStore {
+  ready: boolean;
+  token: string;
+  user: AccountUser | null;
+  busy: boolean;
+  note: { ok: boolean; text: string } | null;
+  load: () => Promise<void>;
+  refresh: () => Promise<void>;
+  login: (provider: 'github' | 'google') => Promise<void>;
+  link: (provider: 'github' | 'google') => Promise<void>;
+  unlink: (provider: 'github' | 'google') => Promise<void>;
+  saveName: (name: string) => Promise<void>;
+  logout: () => Promise<void>;
+  remove: () => Promise<void>;
+  clearNote: () => void;
+}
+
+function labelOf(provider: string): string {
+  return provider === 'github' ? 'GitHub' : provider === 'google' ? 'Google' : provider;
+}
+
+/** Пройти flow входа/привязки: открыть браузер и ждать подтверждения. */
+async function runFlow(
+  provider: 'github' | 'google',
+  opts: { link?: boolean; token?: string } = {}
+): Promise<{ token: string; user: AccountUser | null }> {
+  const started = await req(
+    '/flow/start',
+    { method: 'POST', body: JSON.stringify({ provider, ...(opts.link ? { link: true } : {}) }) },
+    opts.link ? opts.token || '' : ''
+  );
+  const flowId = String(started.flowId || '');
+  const secret = String(started.secret || '');
+  const url = String(started.url || '');
+  if (!flowId || !secret || !url) throw new Error('Сервер не выдал ссылку входа');
+  if (!openExternal(url)) throw new Error('Не удалось открыть браузер для входа');
+  const t0 = Date.now();
+  for (;;) {
+    await sleep(1600);
+    if (Date.now() - t0 > 5 * 60 * 1000) throw new Error('Время на вход истекло — попробуйте снова');
+    let r: Record<string, unknown>;
+    try {
+      r = await req('/flow/check', { method: 'POST', body: JSON.stringify({ flowId, secret }) });
+    } catch (e) {
+      const status = (e as { status?: number })?.status;
+      if (status === 404 || status === 403) throw e;
+      continue; // сеть моргнула — пробуем ещё
+    }
+    if (String(r.status) === 'done') {
+      return { token: String(r.token || ''), user: (r.user as AccountUser | null) || null };
+    }
+  }
+}
+
+export const useAccount = create<AccountStore>((set, get) => {
+  const saved = loadSaved();
+  const persist = (token: string, user: AccountUser | null) => {
+    saveSaved({ token, user });
+    set({ token, user });
+  };
+  return {
+    ready: false,
+    token: saved.token,
+    user: saved.user,
+    busy: false,
+    note: null,
+    clearNote: () => set({ note: null }),
+    load: async () => {
+      await get().refresh();
+      set({ ready: true });
+    },
+    refresh: async () => {
+      const token = get().token;
+      if (!token) {
+        set({ user: null });
+        return;
+      }
+      try {
+        const r = await req('/me', {}, token);
+        set({ user: (r.user as AccountUser | null) || null });
+      } catch (e) {
+        const status = (e as { status?: number })?.status;
+        if (status === 401) {
+          persist('', null);
+        }
+      }
+    },
+    login: async (provider) => {
+      if (get().busy) return;
+      set({ busy: true, note: { ok: true, text: 'Открыли ' + labelOf(provider) + ' в браузере — подтвердите вход. Ждём…' } });
+      try {
+        const r = await runFlow(provider, {});
+        if (!r.token) throw new Error('Сервер не вернул токен сессии');
+        persist(r.token, r.user);
+        try {
+          const me = await req('/me', {}, r.token);
+          persist(r.token, (me.user as AccountUser | null) || r.user);
+        } catch {
+          /* профиль подтянется позже */
+        }
+        set({ busy: false, note: { ok: true, text: 'Вход выполнен' + (get().user?.name ? ': ' + get().user!.name : '') } });
+      } catch (e) {
+        set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось войти') } });
+      }
+    },
+    link: async (provider) => {
+      if (get().busy || !get().token) return;
+      set({ busy: true, note: { ok: true, text: 'Открыли ' + labelOf(provider) + ' в браузере — подтвердите привязку. Ждём…' } });
+      try {
+        await runFlow(provider, { link: true, token: get().token });
+        await get().refresh();
+        set({ busy: false, note: { ok: true, text: labelOf(provider) + ' привязан' } });
+      } catch (e) {
+        set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось привязать') } });
+      }
+    },
+    unlink: async (provider) => {
+      if (get().busy) return;
+      set({ busy: true, note: null });
+      try {
+        const r = await req('/unlink', { method: 'POST', body: JSON.stringify({ provider }) }, get().token);
+        persist(get().token, (r.user as AccountUser | null) || get().user);
+        set({ busy: false, note: { ok: true, text: labelOf(provider) + ' отвязан' } });
+      } catch (e) {
+        set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось отвязать') } });
+      }
+    },
+    saveName: async (name) => {
+      const clean = String(name || '').trim();
+      if (!clean) {
+        set({ note: { ok: false, text: 'Имя не может быть пустым' } });
+        return;
+      }
+      set({ busy: true, note: null });
+      try {
+        const r = await req('/profile', { method: 'POST', body: JSON.stringify({ name: clean }) }, get().token);
+        persist(get().token, (r.user as AccountUser | null) || get().user);
+        set({ busy: false, note: { ok: true, text: 'Имя сохранено' } });
+      } catch (e) {
+        set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось сохранить') } });
+      }
+    },
+    logout: async () => {
+      const token = get().token;
+      set({ busy: true });
+      try {
+        if (token) await req('/logout', { method: 'POST', body: '{}' }, token);
+      } catch {
+        /* даже если сервер не ответил, локально выходим */
+      }
+      persist('', null);
+      set({ busy: false, note: { ok: true, text: 'Вы вышли из аккаунта' } });
+    },
+    remove: async () => {
+      const token = get().token;
+      if (!token) return;
+      set({ busy: true, note: null });
+      try {
+        await req('/delete', { method: 'POST', body: '{}' }, token);
+        persist('', null);
+        set({ busy: false, note: { ok: true, text: 'Аккаунт удалён' } });
+      } catch (e) {
+        set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось удалить аккаунт') } });
+      }
+    }
+  };
+});

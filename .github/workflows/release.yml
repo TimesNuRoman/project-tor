@@ -117,6 +117,25 @@ jobs:
         if: ${{ inputs.mode != 'build' }}
         run: node scripts/stage-landing-app.mjs
 
+      - name: Секреты аккаунтов в Cloudflare Pages
+        if: ${{ env.CLOUDFLARE_API_TOKEN != '' && inputs.mode != 'build' }}
+        working-directory: landing
+        env:
+          ACCOUNT_GITHUB_CLIENT_ID: ${{ secrets.PANEL_SITE_GH_CLIENT_ID }}
+          ACCOUNT_GITHUB_CLIENT_SECRET: ${{ secrets.PANEL_SITE_GH_CLIENT_SECRET }}
+          ACCOUNT_GOOGLE_CLIENT_ID: ${{ secrets.PANEL_GOOGLE_CLIENT_ID }}
+          ACCOUNT_GOOGLE_CLIENT_SECRET: ${{ secrets.PANEL_GOOGLE_CLIENT_SECRET }}
+        run: |
+          put() {
+            if [ -n "$2" ]; then
+              printf '%s' "$2" | WRANGLER_SEND_METRICS=false npx --yes wrangler pages secret put "$1" --project-name=projecttor
+            fi
+          }
+          put ACCOUNT_GITHUB_CLIENT_ID "$ACCOUNT_GITHUB_CLIENT_ID"
+          put ACCOUNT_GITHUB_CLIENT_SECRET "$ACCOUNT_GITHUB_CLIENT_SECRET"
+          put ACCOUNT_GOOGLE_CLIENT_ID "$ACCOUNT_GOOGLE_CLIENT_ID"
+          put ACCOUNT_GOOGLE_CLIENT_SECRET "$ACCOUNT_GOOGLE_CLIENT_SECRET"
+
       - name: Лендинг на Cloudflare Pages
         if: ${{ env.CLOUDFLARE_API_TOKEN != '' && inputs.mode != 'build' }}
         # Важно: запускать из папки landing — Wrangler ищет functions/ и wrangler.toml (KV META_TOKENS)

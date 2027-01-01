@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Вход — Project Tor</title>
+<style>
+  :root{color-scheme:dark}
+  *{box-sizing:border-box}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:#08090b;color:#f1f3f6;line-height:1.55}
+  .wrap{max-width:480px;margin:0 auto;padding:64px 22px 90px}
+  .logo{display:flex;align-items:center;gap:10px;margin-bottom:26px;font-weight:800;font-size:18px;letter-spacing:-.02em;text-decoration:none;color:#f1f3f6}
+  .logo img{width:28px;height:28px}
+  .card{background:#111318;border:1px solid #23262f;border-radius:16px;padding:26px 26px 24px}
+  h1{font-size:24px;line-height:1.2;margin:0 0 8px;letter-spacing:-.02em}
+  p{color:#9aa1ad;margin:0 0 12px;font-size:15px}
+  .btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:13px 16px;border-radius:10px;border:1px solid #2c303a;background:#171a21;color:#f1f3f6;font-weight:700;font-size:14.5px;text-decoration:none;cursor:pointer;margin-top:10px}
+  .btn:hover{background:#1d212a;border-color:#3a3f4c}
+  .btn.primary{background:#f4f5f7;color:#08090b;border-color:#f4f5f7}
+  .btn svg{width:18px;height:18px;flex:none}
+  .muted{color:#7d8291;font-size:13px;margin-top:18px}
+  .err{color:#ff6b6b;font-size:14px;margin-top:12px}
+  .ok{color:#54d38a}
+  a.back{color:#ff7d5c;text-decoration:none;font-size:14px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <a class="logo" href="/"><img src="/brand/mark-inverse.svg" alt="">Project Tor</a>
+  <div class="card">
+    <h1 id="title">Вход в Project Tor</h1>
+    <p id="lead">Быстрый вход через GitHub или Google — один аккаунт для сайта и приложений.</p>
+    <div id="err" class="err" hidden></div>
+    <div id="buttons">
+      <a class="btn primary" id="ghBtn" href="/api/account/oauth/github/start">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.16 19.49c.5.09.68-.22.68-.48v-1.7c-2.78.6-3.37-1.34-3.37-1.34-.45-1.16-1.11-1.47-1.11-1.47-.91-.62.07-.61.07-.61 1 .07 1.53 1.03 1.53 1.03.9 1.53 2.35 1.09 2.92.83.09-.65.35-1.09.63-1.34-2.22-.25-4.56-1.11-4.56-4.95 0-1.09.39-1.99 1.03-2.69-.1-.25-.45-1.27.1-2.65 0 0 .84-.27 2.75 1.03a9.5 9.5 0 0 1 5 0c1.91-1.3 2.75-1.03 2.75-1.03.55 1.38.2 2.4.1 2.65.64.7 1.03 1.6 1.03 2.69 0 3.85-2.34 4.7-4.57 4.94.36.31.68.92.68 1.85v2.74c0 .26.18.58.69.48A10 10 0 0 0 12 2z"/></svg>
+        Войти через GitHub
+      </a>
+      <a class="btn" id="ggBtn" href="/api/account/oauth/google/start">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M21.6 12.23c0-.71-.06-1.4-.18-2.05H12v3.88h5.38a4.6 4.6 0 0 1-2 3.02v2.5h3.24c1.9-1.75 2.98-4.32 2.98-7.35z"/><path fill="#34A853" d="M12 22c2.7 0 4.97-.9 6.62-2.42l-3.24-2.5c-.9.6-2.05.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.06v2.58A10 10 0 0 0 12 22z"/><path fill="#FBBC05" d="M6.41 13.92A6 6 0 0 1 6.1 12c0-.67.11-1.32.31-1.92V7.5H3.06A10 10 0 0 0 2 12c0 1.61.39 3.14 1.06 4.5l3.35-2.58z"/><path fill="#EA4335" d="M12 6.04c1.47 0 2.79.51 3.83 1.5l2.86-2.86A9.6 9.6 0 0 0 12 2a10 10 0 0 0-8.94 5.5l3.35 2.58C7.2 7.8 9.4 6.04 12 6.04z"/></svg>
+        Войти через Google
+      </a>
+    </div>
+    <p class="muted">Нажимая «Войти», вы соглашаетесь с <a class="back" href="/privacy.html">Политикой конфиденциальности</a>.</p>
+  </div>
+</div>
+<script>
+(function () {
+  var q = new URLSearchParams(location.search);
+  var flow = q.get('flow') || '';
+  var provider = (q.get('provider') || '').toLowerCase();
+  var link = q.get('link') === '1';
+  var err = q.get('error') || '';
+  var gh = document.getElementById('ghBtn');
+  var gg = document.getElementById('ggBtn');
+  var errEl = document.getElementById('err');
+  if (err) { errEl.textContent = err; errEl.hidden = false; }
+  function withFlow(base) {
+    var u = new URL(base, location.origin);
+    if (flow) u.searchParams.set('flow', flow);
+    if (link) u.searchParams.set('link', '1');
+    return u.pathname + u.search;
+  }
+  gh.href = withFlow('/api/account/oauth/github/start');
+  gg.href = withFlow('/api/account/oauth/google/start');
+  if (flow) {
+    document.getElementById('title').textContent = link ? 'Привязка способа входа' : 'Вход в приложение Project Tor';
+    document.getElementById('lead').textContent = 'Войдите через GitHub или Google — приложение уже ждёт подтверждения.';
+    if (provider === 'github' || provider === 'google') {
+      location.replace(withFlow('/api/account/oauth/' + provider + '/start'));
+      return;
+    }
+  }
+  fetch('/api/account/me', { headers: { accept: 'application/json' }, credentials: 'same-origin' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (d) {
+      if (!d && !err) return null;
+      if (d && d.ok && d.user) {
+        if (flow) return null;
+        document.getElementById('title').textContent = 'Вы вошли как ' + (d.user.name || d.user.email || 'Project Tor');
+        document.getElementById('lead').textContent = 'Аккаунт уже подключён.';
+        var box = document.getElementById('buttons');
+        box.innerHTML = '<a class="btn primary" href="/account">Открыть аккаунт</a><a class="btn" href="/api/account/oauth/github/start?link=1">Привязать GitHub</a><a class="btn" href="/api/account/oauth/google/start?link=1">Привязать Google</a>';
+      }
+    }).catch(function () {});
+})();
+</script>
+</body>
+</html>
