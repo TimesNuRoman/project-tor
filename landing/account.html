@@ -59,6 +59,23 @@
     });
   }
   function initials(u) { return ((u.name || u.email || 'P').trim()[0] || 'P').toUpperCase(); }
+  function resizeAvatar(file) {
+    return new Promise(function (resolve, reject) {
+      var img = new Image();
+      var url = URL.createObjectURL(file);
+      img.onload = function () {
+        var s = Math.min(img.width, img.height);
+        var out = 256;
+        var c = document.createElement('canvas');
+        c.width = out; c.height = out;
+        c.getContext('2d').drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, out, out);
+        URL.revokeObjectURL(url);
+        resolve(c.toDataURL('image/jpeg', 0.86));
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('Не удалось прочитать картинку')); };
+      img.src = url;
+    });
+  }
   function providerRow(u, id, title) {
     var p = u.providers && u.providers[id];
     if (p) {
@@ -80,6 +97,11 @@
       (linked ? '<div class="ok">Способ входа ' + esc(linked) + ' привязан.</div>' : '') +
       '</div>';
     html += '<div class="card"><h2>Профиль</h2>' +
+      '<div class="actions" style="margin-bottom:8px">' +
+      '<label class="btn" for="avaInput" style="margin-top:0;cursor:pointer">Сменить фото</label>' +
+      '<input type="file" id="avaInput" accept="image/jpeg,image/png,image/webp,image/*" style="display:none">' +
+      (u.avatarCustom ? '<button class="btn" id="avaReset" style="margin-top:0">Удалить фото</button>' : '') +
+      '</div><div id="avaMsg"></div>' +
       '<input id="nameInput" maxlength="80" placeholder="Имя" value="' + esc(u.name || '') + '">' +
       '<button class="btn primary" id="saveName">Сохранить имя</button>' +
       '<div id="profileMsg"></div></div>';
@@ -98,6 +120,27 @@
         msg.className = 'ok'; msg.textContent = 'Сохранено';
         render(d.user);
       }).catch(function (e) { msg.className = 'err'; msg.textContent = e.message; });
+    };
+    var avaInput = document.getElementById('avaInput');
+    var avaMsg = document.getElementById('avaMsg');
+    avaInput.onchange = function () {
+      var f = avaInput.files && avaInput.files[0];
+      if (!f) return;
+      avaMsg.className = 'muted'; avaMsg.textContent = 'Готовим фото…';
+      avatarResizeUpload(f);
+    };
+    function avatarResizeUpload(f) {
+      resizeAvatar(f).then(function (data) {
+        return api('/avatar', { method: 'POST', body: JSON.stringify({ data: data }) });
+      }).then(function (d) { render(d.user); })
+        .catch(function (e) { avaMsg.className = 'err'; avaMsg.textContent = e.message; });
+    }
+    var avaReset = document.getElementById('avaReset');
+    if (avaReset) avaReset.onclick = function () {
+      avaReset.disabled = true;
+      api('/avatar', { method: 'POST', body: JSON.stringify({ reset: true }) })
+        .then(function (d) { render(d.user); })
+        .catch(function (e) { avaReset.disabled = false; avaMsg.className = 'err'; avaMsg.textContent = e.message; });
     };
     Array.prototype.forEach.call(document.querySelectorAll('[data-unlink]'), function (b) {
       b.onclick = function () {

@@ -19,6 +19,8 @@ export interface AccountUser {
   name: string;
   email: string;
   avatar: string;
+  /** Фото загружено пользователем (можно сбросить к фото провайдера). */
+  avatarCustom?: boolean;
   createdAt: number;
   providers: Record<string, AccountProvider>;
 }
@@ -174,9 +176,45 @@ interface AccountStore {
   link: (provider: 'github' | 'google') => Promise<void>;
   unlink: (provider: 'github' | 'google') => Promise<void>;
   saveName: (name: string) => Promise<void>;
+  saveAvatar: (file: File) => Promise<void>;
+  removeAvatar: () => Promise<void>;
   logout: () => Promise<void>;
   remove: () => Promise<void>;
   clearNote: () => void;
+}
+
+/** Уменьшить фото профиля до квадрата size×size и вернуть data URL (JPEG). */
+export async function avatarDataUrl(file: File, size = 256): Promise<string> {
+  if (!file || !/^image\//i.test(file.type || '')) throw new Error('Выберите картинку JPEG, PNG или WebP');
+  let source: ImageBitmap | HTMLImageElement;
+  try {
+    source = await createImageBitmap(file);
+  } catch {
+    source = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const img = new Image();
+      const url = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error('Не удалось прочитать картинку'));
+      };
+      img.src = url;
+    });
+  }
+  const w = 'width' in source ? source.width : 0;
+  const h = 'height' in source ? source.height : 0;
+  if (!w || !h) throw new Error('Не удалось прочитать картинку');
+  const side = Math.min(w, h);
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Холст недоступен');
+  ctx.drawImage(source, (w - side) / 2, (h - side) / 2, side, side, 0, 0, size, size);
+  return canvas.toDataURL('image/jpeg', 0.86);
 }
 
 function labelOf(provider: string): string {
@@ -302,6 +340,33 @@ export const useAccount = create<AccountStore>((set, get) => {
         set({ busy: false, note: { ok: true, text: 'Имя сохранено' } });
       } catch (e) {
         set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось сохранить') } });
+      }
+    },
+    saveAvatar: async (file) => {
+      if (!get().token) {
+        set({ note: { ok: false, text: 'Войдите в аккаунт, чтобы изменить фото' } });
+        return;
+      }
+      set({ busy: true, note: null });
+      try {
+        const data = await avatarDataUrl(file, 256);
+        const r = await req('/avatar', { method: 'POST', body: JSON.stringify({ data }) }, get().token);
+        persist(get().token, (r.user as AccountUser | null) || get().user);
+        set({ busy: false, note: { ok: true, text: 'Фото профиля обновлено' } });
+      } catch (e) {
+        set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось сохранить фото') } });
+      }
+    },
+    removeAvatar: async () => {
+      const token = get().token;
+      if (!token) return;
+      set({ busy: true, note: null });
+      try {
+        const r = await req('/avatar', { method: 'POST', body: JSON.stringify({ reset: true }) }, token);
+        persist(token, (r.user as AccountUser | null) || get().user);
+        set({ busy: false, note: { ok: true, text: 'Фото профиля удалено' } });
+      } catch (e) {
+        set({ busy: false, note: { ok: false, text: String((e as Error)?.message || e || 'Не удалось удалить фото') } });
       }
     },
     logout: async () => {

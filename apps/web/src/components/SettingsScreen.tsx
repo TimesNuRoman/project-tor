@@ -1591,11 +1591,44 @@ export default function SettingsScreen({ onBack, onOpenProjects, onOpenEditor, o
               {acc.user ? (
                 <>
                   <div className="st-row" style={{ gap: 12, marginTop: 10 }}>
-                    {acc.user.avatar ? <img className="gh-avatar" src={acc.user.avatar} alt="" /> : null}
-                    <div style={{ minWidth: 0 }}>
+                    {acc.user.avatar ? (
+                      <img className="gh-avatar" data-account="avatar" src={acc.user.avatar} alt="" />
+                    ) : (
+                      <span className="gh-avatar gh-avatar-ini" data-account="avatar" aria-hidden="true">
+                        {(acc.user.name || acc.user.email || 'P').trim().charAt(0).toUpperCase()}
+                      </span>
+                    )}
+                    <div style={{ minWidth: 0, flex: 1 }}>
                       <div className="gh-login" data-account="name">{acc.user.name || 'Пользователь'}</div>
                       <div className="st-note">{acc.user.email || acc.user.id}</div>
                     </div>
+                  </div>
+                  <div className="st-row" style={{ marginTop: 8 }}>
+                    <label className="st-btn ghost acc-photo-btn" data-account="avatar-pick">
+                      <Icon name="image" size={16} />
+                      Сменить фото
+                      <input
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/*"
+                        data-account="avatar-input"
+                        disabled={acc.busy}
+                        onChange={(e) => {
+                          const f = e.target.files && e.target.files[0];
+                          e.currentTarget.value = '';
+                          if (f) void acc.saveAvatar(f);
+                        }}
+                      />
+                    </label>
+                    {acc.user.avatarCustom ? (
+                      <button
+                        className="st-btn ghost"
+                        data-account="avatar-remove"
+                        disabled={acc.busy}
+                        onClick={() => void acc.removeAvatar()}
+                      >
+                        Удалить фото
+                      </button>
+                    ) : null}
                   </div>
                   <div className="st-row" style={{ marginTop: 10 }}>
                     <input

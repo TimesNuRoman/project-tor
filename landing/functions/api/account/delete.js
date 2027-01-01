@@ -24,6 +24,7 @@ export async function onRequestPost({ request, env }) {
   }
   if (user.email) { try { await k.delete('acct:email:' + String(user.email).toLowerCase()); } catch { /* ignore */ } }
   try { await k.delete('acct:devices:' + uid); } catch { /* ignore */ }
+  try { await k.delete('acct:avatar:' + uid); } catch { /* ignore */ }
   try { await k.delete('acct:user:' + uid); } catch { /* ignore */ }
   return new Response(JSON.stringify({ ok: true }), {
     status: 200,

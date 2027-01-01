@@ -19,7 +19,11 @@ async function attachProvider(user, provider, profile) {
   };
   if (!user.name && (profile.name || profile.login)) user.name = profile.name || profile.login;
   if (!user.email && profile.email) user.email = profile.email;
-  if (!user.avatar && profile.avatar) user.avatar = profile.avatar;
+  // Пользовательское фото (загруженное в аккаунт) не перезаписываем фото провайдера.
+  if (!user.avatarCustom && profile.avatar) {
+    user.avatar = profile.avatar;
+    user.avatarSource = profile.avatar;
+  }
 }
 
 async function findOrCreateUser(env, provider, profile, linkUid) {
@@ -59,6 +63,8 @@ async function findOrCreateUser(env, provider, profile, linkUid) {
       name: profile.name || profile.login || profile.email || 'Пользователь',
       email: profile.email || '',
       avatar: profile.avatar || '',
+      avatarSource: profile.avatar || '',
+      avatarCustom: false,
       createdAt: Date.now(),
       providers: {}
     };
