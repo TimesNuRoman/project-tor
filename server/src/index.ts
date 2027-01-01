@@ -1101,7 +1101,9 @@ const CF_API_BASE = (process.env.PANEL_CF_API_BASE || 'https://api.cloudflare.co
 const CF_OAUTH_AUTH_URL = process.env.PANEL_CF_OAUTH_AUTH_URL || 'https://dash.cloudflare.com/oauth2/auth';
 const CF_OAUTH_TOKEN_URL = process.env.PANEL_CF_OAUTH_TOKEN_URL || 'https://dash.cloudflare.com/oauth2/token';
 const CF_OAUTH_REDIRECT = process.env.PANEL_CF_OAUTH_REDIRECT || 'http://localhost:8976/oauth/callback';
-const CF_OAUTH_SCOPES = 'account-settings.read ai.read ai.write account-analytics.read offline_access';
+// Без offline_access: OAuth-клиент Cloudflare (Private/PKCE) не может его запросить,
+// а с ним Cloudflare отклоняет весь вход с invalid_scope.
+const CF_OAUTH_SCOPES = 'account-settings.read ai.read ai.write account-analytics.read';
 const CF_OAUTH_TTL_MS = 10 * 60 * 1000;
 
 interface CfOAuthPending {
