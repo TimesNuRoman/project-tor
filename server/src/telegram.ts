@@ -349,6 +349,9 @@ export function tgErrorText(e: unknown): string {
   if (/API_HASH_INVALID|API_ID_HASH/.test(raw)) return 'Неверный api_hash — скопируй его из my.telegram.org → API development tools';
   if (/PHONE_NUMBER_INVALID/.test(raw)) return 'Неверный номер телефона — укажи номер с кодом страны, например +375291112233';
   if (/PHONE_NUMBER_BANNED/.test(raw)) return 'Номер заблокирован Telegram';
+  if (/Connection cannot be initialized more than once/i.test(raw)) {
+    return 'Аудиосоединение звонка уже занято (ntgcalls) — заверши активный звонок (call_hangup) и повтори; если не помогло, перезапусти сервер Project Tor';
+  }
   if (/AUTH_KEY_UNREGISTERED|SESSION_REVOKED|AUTH_KEY_INVALID|USER_DEACTIVATED|SESSION_EXPIRED/.test(raw)) {
     return 'Сессия Telegram недействительна — войди в аккаунт заново в Интеграции → Телеграм';
   }
@@ -1637,19 +1640,61 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
     if (action === 'call_hangup') {
       if (typeof be.callHangup !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
       const rh = await be.callHangup();
+      if (rh && rh.call) return { account: tag, ok: rh.ok !== false, ...rh };
+      // Активного звонка у выбранного аккаунта нет — проверяем другие подключённые аккаунты.
+      for (const [aid, ent] of pool) {
+        if (aid === acct.id) continue;
+        const st = ent.be.callStatus?.();
+        if (st && st.active) {
+          const other = await ent.be.callHangup?.();
+          const acc = cfg.accounts[aid];
+          return { ...(other || {}), account: acc ? accountTag(acc) : { id: aid }, ok: other?.ok !== false };
+        }
+      }
       return { account: tag, ok: rh.ok !== false, ...rh };
     }
     if (action === 'call_say') {
       if (typeof be.callSay !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
       const text = String(input.text ?? input.message ?? '').trim();
       if (!text) return { ok: false, error: 'Укажи что сказать: text' };
-      const rs = await be.callSay(text);
+      let rs = await be.callSay(text);
+      if (!rs || rs.ok === false) {
+        for (const [aid, ent] of pool) {
+          if (aid === acct.id) continue;
+          const st = ent.be.callStatus?.();
+          const act = st && st.active && typeof st.active === 'object' ? (st.active as Record<string, unknown>) : null;
+          if (act && act.phase === 'connected') {
+            const other = await ent.be.callSay?.(text);
+            if (other && other.ok !== false) {
+              const acc = cfg.accounts[aid];
+              return { ...other, account: acc ? accountTag(acc) : { id: aid }, ok: true };
+            }
+          }
+        }
+      }
       return { account: tag, ok: rs.ok !== false, ...rs };
     }
     if (action === 'call_status') {
       if (typeof be.callStatus !== 'function') return { ok: false, error: 'Звонки не поддерживаются этим подключением Telegram' };
       const rc = be.callStatus();
-      return { account: tag, ok: rc.ok !== false, ...rc };
+      const out = { account: tag, ok: rc.ok !== false, ...rc } as Record<string, unknown>;
+      if (!rc.active) {
+        // Активный звонок может идти через другой аккаунт — показываем его.
+        for (const [aid, ent] of pool) {
+          if (aid === acct.id) continue;
+          const st = ent.be.callStatus?.();
+          if (st && st.active) {
+            const acc = cfg.accounts[aid];
+            out.active = st.active;
+            out.account = acc ? accountTag(acc) : { id: aid };
+            out.activeAccount = acc ? accountTag(acc) : { id: aid };
+            const inc = Array.isArray((out.incoming as unknown[]) ?? []) ? (out.incoming as unknown[]) : [];
+            out.incoming = [...inc, ...((st.incoming as unknown[]) ?? [])];
+            break;
+          }
+        }
+      }
+      return { ...out, ok: rc.ok !== false };
     }
     if (action === 'test_incoming') {
       if (process.env.PANEL_TELEGRAM_FAKE !== '1') return { ok: false, error: 'Только для тестов' };

@@ -173,6 +173,22 @@ function cleanSpoken(s: string): string {
     .slice(0, 320);
 }
 
+/**
+ * ntgcalls (WebRTC-соединение) — один на процесс: второй экземпляр на Windows падает
+ * с «Connection cannot be initialized more than once». Менеджеры аккаунтов делят
+ * один NTgCalls, а нативные события идут владельцу активного звонка (NT_OWNER).
+ */
+let SHARED_NT: NTgCalls | null = null;
+let NT_OWNER: TelegramCallManager | null = null;
+
+function ntInitError(e: unknown): string {
+  const raw = String((e as Error)?.message || e || 'ошибка');
+  if (/initialized more than once/i.test(raw)) {
+    return 'Аудиосоединение для звонка уже занято (ntgcalls). Заверши активный звонок (call_hangup) и повтори; если не помогло — перезапусти сервер Project Tor.';
+  }
+  return 'Не удалось поднять аудиосоединение звонка: ' + raw.slice(0, 180);
+}
+
 export class TelegramCallManager {
   private nt: NTgCalls | null = null;
   private active: CallState | null = null;
@@ -182,59 +198,79 @@ export class TelegramCallManager {
 
   constructor(private deps: CallManagerDeps) {}
 
+  /** Есть ли у этого аккаунта активный (не завершённый) звонок. */
+  hasActive(): boolean {
+    return !!this.active && this.active.phase !== 'ended';
+  }
+
   private ensureNt(): NTgCalls {
     if (this.nt) return this.nt;
-    const nt = new NTgCalls();
-    this.nt = nt;
-    nt.onSignalingData((chatId: bigint, data: any) => {
-      try {
-        const call = this.active;
-        if (!call || call.uid !== chatId || !call.inputCall) return;
-        const buf = Buffer.from(data);
-        void this.deps
-          .invoke(
-            new Api.phone.SendSignalingData({
-              peer: new Api.InputPhoneCall({ id: bigInt(String(call.inputCall.id)), accessHash: bigInt(String(call.inputCall.accessHash)) }),
-              data: buf
-            })
-          )
-          .catch(() => {});
-      } catch {
-        /* не роняем нативный колбэк */
-      }
-    });
-    nt.onFrames((chatId: bigint, mode: number, device: number, frames: any[]) => {
-      try {
-        this.handleFrames(chatId, mode, device, frames);
-      } catch {
-        /* не роняем нативный колбэк */
-      }
-    });
-    nt.onConnectionChange((chatId: bigint, info: any) => {
-      try {
-        const call = this.active;
-        if (!call || call.uid !== chatId) return;
-        const st = Number(info?.state);
-        if (st === Number(ConnectionState.CONNECTED)) {
-          if (call.phase !== 'connected' && call.phase !== 'ended') {
-            call.phase = 'connected';
-            call.connectedAt = Date.now();
-            call.listen = true;
-            void this.greet(call).catch((e) => {
-              call.error = String((e as Error)?.message || e);
-            });
-          }
-        } else if (st === Number(ConnectionState.FAILED) || st === Number(ConnectionState.TIMEOUT) || st === Number(ConnectionState.CLOSED)) {
-          if (call.phase !== 'ended') {
-            call.error = call.error || 'Соединение звонка закрыто';
-            this.endCall(call);
-          }
+    if (!SHARED_NT) {
+      const nt = new NTgCalls();
+      nt.onSignalingData((chatId: bigint, data: any) => {
+        try {
+          NT_OWNER?.handleNativeSignaling(chatId, data);
+        } catch {
+          /* не роняем нативный колбэк */
         }
-      } catch {
-        /* ignore */
+      });
+      nt.onFrames((chatId: bigint, mode: number, device: number, frames: any[]) => {
+        try {
+          NT_OWNER?.handleNativeFrames(chatId, mode, device, frames);
+        } catch {
+          /* не роняем нативный колбэк */
+        }
+      });
+      nt.onConnectionChange((chatId: bigint, info: any) => {
+        try {
+          NT_OWNER?.handleNativeConnection(chatId, info);
+        } catch {
+          /* не роняем нативный колбэк */
+        }
+      });
+      SHARED_NT = nt;
+    }
+    this.nt = SHARED_NT;
+    return this.nt;
+  }
+
+  private handleNativeSignaling(chatId: bigint, data: any): void {
+    const call = this.active;
+    if (!call || call.uid !== chatId || !call.inputCall) return;
+    const buf = Buffer.from(data);
+    void this.deps
+      .invoke(
+        new Api.phone.SendSignalingData({
+          peer: new Api.InputPhoneCall({ id: bigInt(String(call.inputCall.id)), accessHash: bigInt(String(call.inputCall.accessHash)) }),
+          data: buf
+        })
+      )
+      .catch(() => {});
+  }
+
+  private handleNativeFrames(chatId: bigint, mode: number, device: number, frames: any[]): void {
+    this.handleFrames(chatId, mode, device, frames);
+  }
+
+  private handleNativeConnection(chatId: bigint, info: any): void {
+    const call = this.active;
+    if (!call || call.uid !== chatId) return;
+    const st = Number(info?.state);
+    if (st === Number(ConnectionState.CONNECTED)) {
+      if (call.phase !== 'connected' && call.phase !== 'ended') {
+        call.phase = 'connected';
+        call.connectedAt = Date.now();
+        call.listen = true;
+        void this.greet(call).catch((e) => {
+          call.error = String((e as Error)?.message || e);
+        });
       }
-    });
-    return nt;
+    } else if (st === Number(ConnectionState.FAILED) || st === Number(ConnectionState.TIMEOUT) || st === Number(ConnectionState.CLOSED)) {
+      if (call.phase !== 'ended') {
+        call.error = call.error || 'Соединение звонка закрыто';
+        this.endCall(call);
+      }
+    }
   }
 
   private protocol(): any {
@@ -539,6 +575,7 @@ export class TelegramCallManager {
     if (this.active === call) {
       this.lastCall = callSummary(call);
       this.active = null;
+      if (NT_OWNER === this) NT_OWNER = null;
     }
     try {
       const nt = this.nt;
@@ -678,9 +715,19 @@ export class TelegramCallManager {
     if (this.active && this.active.phase !== 'ended') {
       return { ok: false, error: 'Уже идёт звонок с ' + (this.active.title || this.active.id) + ' — сначала заверши его (call_hangup)' };
     }
+    if (NT_OWNER && NT_OWNER !== this && NT_OWNER.hasActive()) {
+      return { ok: false, error: 'Уже идёт звонок через другой аккаунт Telegram — сначала заверши его (call_hangup), затем звони с этого аккаунта' };
+    }
     const user = await this.deps.resolveUser(chat);
     if (!user.userId || user.userId <= 0n) return { ok: false, error: 'Не удалось найти пользователя для звонка: ' + chat };
-    const nt = this.ensureNt();
+    let nt: NTgCalls;
+    try {
+      NT_OWNER = this;
+      nt = this.ensureNt();
+    } catch (e) {
+      if (NT_OWNER === this && !this.hasActive()) NT_OWNER = null;
+      return { ok: false, error: ntInitError(e) };
+    }
     let dh: { g: number; p: number[]; random: number[] };
     try {
       dh = await this.getDh();
@@ -732,24 +779,40 @@ export class TelegramCallManager {
       return { ok: true, call: callSummary(call), ...(call.phase === 'connected' ? {} : { note: 'Звонок идёт — собеседник ещё не ответил' }) };
     } catch (e) {
       const msg = String((e as Error)?.message || e);
+      if (this.active && this.active.outgoing && this.active.uid === user.userId) {
+        this.lastCall = callSummary({ ...this.active, phase: 'ended', endedAt: Date.now(), error: msg });
+        this.active = null;
+      }
       try {
         await nt.stop(user.userId);
       } catch {
         /* ignore */
       }
-      return { ok: false, error: 'Не удалось позвонить: ' + msg };
+      if (NT_OWNER === this && !this.hasActive()) NT_OWNER = null;
+      return { ok: false, error: /initialized more than once/i.test(msg) ? ntInitError(e) : 'Не удалось позвонить: ' + msg };
     }
   }
 
   async callAnswer(input: { callId?: string; goal?: string; greeting?: string; waitMs?: number }): Promise<Record<string, unknown>> {
     if (this.active && this.active.phase !== 'ended') return { ok: false, error: 'Уже идёт звонок' };
+    if (NT_OWNER && NT_OWNER !== this && NT_OWNER.hasActive()) {
+      return { ok: false, error: 'Уже идёт звонок через другой аккаунт Telegram — сначала заверши его (call_hangup)' };
+    }
     const pre = await this.preflight();
     if (pre) return { ok: false, error: pre };
     const id = String(input.callId ?? '').trim();
     const entry = id ? this.incoming.get(id) : [...this.incoming.values()].sort((a, b) => b.at - a.at)[0];
     if (!entry) return { ok: false, error: 'Нет входящего звонка для ответа' };
     this.incoming.delete(entry.id);
-    const nt = this.ensureNt();
+    let nt: NTgCalls;
+    try {
+      NT_OWNER = this;
+      nt = this.ensureNt();
+    } catch (e) {
+      if (NT_OWNER === this && !this.hasActive()) NT_OWNER = null;
+      this.incoming.set(entry.id, entry);
+      return { ok: false, error: ntInitError(e) };
+    }
     try {
       const dh = await this.getDh();
       await nt.createP2pCall(entry.uid);
@@ -802,12 +865,18 @@ export class TelegramCallManager {
       if (this.active !== call) return { ok: false, phase: 'ended', error: call.error || 'Звонок завершён' };
       return { ok: true, call: callSummary(call) };
     } catch (e) {
+      const msg = String((e as Error)?.message || e);
+      if (this.active && !this.active.outgoing && this.active.uid === entry.uid) {
+        this.lastCall = callSummary({ ...this.active, phase: 'ended', endedAt: Date.now(), error: msg });
+        this.active = null;
+      }
       try {
         await nt.stop(entry.uid);
       } catch {
         /* ignore */
       }
-      return { ok: false, error: 'Не удалось ответить на звонок: ' + String((e as Error)?.message || e) };
+      if (NT_OWNER === this && !this.hasActive()) NT_OWNER = null;
+      return { ok: false, error: /initialized more than once/i.test(msg) ? ntInitError(e) : 'Не удалось ответить на звонок: ' + msg };
     }
   }
 
@@ -863,6 +932,7 @@ export class TelegramCallManager {
     this.incoming.clear();
     try {
       this.nt = null;
+      if (NT_OWNER === this) NT_OWNER = null;
     } catch {
       /* ignore */
     }

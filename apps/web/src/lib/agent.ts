@@ -59,7 +59,8 @@ import { runPluginAction } from './pluginTool';
 import type { ReasoningLevel } from './reasoning';
 import { runForumAction } from './forumTool';
 import { trackToolUse } from './usageStats';
-import { LIVE_TOOL_SCHEMA, runLiveAction } from './liveProjects';
+import { LIVE_TOOL_SCHEMA, runLiveAction, saveLiveProject } from './liveProjects';
+import { savePageFile, recordSavedPage, savedPagesText } from './savedPages';
 import { KIT_TOOL_SCHEMA, runKitAction } from './kitTool';
 import { DEV_TOOL_SCHEMA, ensureDevServer, runDevAction } from './devTool';
 import { COMPUTER_TOOL_SCHEMA, runComputerAction } from './computerTool';
@@ -670,6 +671,7 @@ export const MINI_AGENT_SYSTEM =
   'google — Gmail (gmail_search/gmail_get/gmail_send/gmail_labels), Google Drive (drive_search/drive_read/drive_upload/drive_mkdir), Google Поиск (search: query, site), Search Console (seo_sites/seo_query/seo_inspect), Analytics 4 (analytics_properties/analytics_report), PageSpeed (pagespeed); ' +
   'yandex — Почта (mail_search/mail_get/mail_send/mail_folders), Диск (disk_list/disk_search/disk_read/disk_upload/disk_mkdir), Яндекс Поиск (search), Вебмастер (webmaster_hosts/webmaster_summary/webmaster_queries/webmaster_index), Метрика (metrika_counters/metrika_report); ' +
   'vk — profile, wall_list, wall_post; tiktok — profile, videos. ' +
+  'Страницы и файлы: show action=page/file/export и live action=save сохраняют файл в проект и возвращают путь и id — не ищи их по диску; список последних — show action=list. ' +
   'Правила: каждый вызов помечай label (3–8 слов); проверяй результат — ошибка или пусто не «готово»; ' +
   'независимые вызовы объединяй в batch; тяжёлое (консоль, экран, файлы, тесты, страницы) отдавай worker; ' +
   'свежие факты ищи (web_search, read_page, weather) и ссылайся на источники; повторяй манеру пользователя; ' +
@@ -1435,6 +1437,7 @@ const AGENT_ROLE =
   'Нужно быстро найти или выяснить (интернет, память, файлы, проект, поиск по приложению) — запусти quick_search question=…: мини-агент сам разошлёт запросы батчем и вернёт выжимку с ответом и источниками. ' +
   'Нужна рутина или диагностика в консоли (порты, процессы, диски, версии, поиск файлов, тесты, git) — запусти quick_console task=…: мини-агент выполнит команды батчем и пришлёт выжимку вывода. Оба работают в фоне по умолчанию — продолжай работу, результат придёт отдельным сообщением (нужен сразу — wait:true или action=wait id=…). ' +
   'Не мешай пользователю за компьютером: сайты открывай и читай в фоновом изолированном браузере (computer iso_browser — без окна на экране), а окна Windows смотри и правь в фоне (iso_windows, iso_tree, iso_shot, iso_invoke, iso_set). Глобальные screenshot/click/type/move двигают его мышь и трогают активное окно — только если фоновый режим не подходит или пользователь сам попросил видимое управление. ' +
+  'Созданные страницы и файлы не ищи по диску: show action=page/file/export и live action=save сохраняют их в проект (pages/…html, files/…, exports/…) и возвращают путь на диске и id живой страницы; переоткрыть — show action=page path=<путь>, поправить — dev read/write/replace по этому пути; список последних сохранённых файлов — show action=list (или live action=list). ' +
   'Неясно, что хочет пользователь, или есть несколько равноправных вариантов — не угадывай, а спроси инструментом ask (question, options 2–5, multiple) — в чате появится карточка, ход подождёт ответ и продолжит с ним. ' +
   'Всегда проверяй результат: ошибка или пусто — не «готово», а честно сказать и попробовать иначе.';
 
@@ -2358,6 +2361,10 @@ async function runShowAction(
     hooks?.onShow?.(win ? { ...item, win: true } : item);
   };
   const where = win ? ' в отдельном окне.' : '';
+  if (action === 'list' || action === 'files' || action === 'saved') {
+    // Файлы, которые агент уже показывал/сохранял в этом и прошлых чатах, — без поиска по диску.
+    return { summary: 'Последние сохранённые страницы и файлы:\n' + savedPagesText(20) + '\nЖивые проекты (id, оценки, файлы) — live action=list.' };
+  }
   if (action === 'page' || action === 'report' || action === 'html') {
     // Готовая html-страница или отчёт: всегда открывается страницей в отдельном окне.
     let html = typeof input.content === 'string' ? input.content : '';
@@ -2365,16 +2372,73 @@ async function runShowAction(
       const path = wsNormPath(String(input.path ?? ''));
       const entry = path && /\.html?$/i.test(path) ? useDevStudio.getState().project.entries[path] : undefined;
       if (entry && entry.kind === 'file') html = entry.content;
+      // На диске сервера (папка проекта) файл может быть не в проекте редактора — читаем через рабочую среду.
+      if (!html.trim() && path && /\.html?$/i.test(path)) {
+        const st = useDevStudio.getState();
+        if (st.server === 'on' && st.remote) {
+          try {
+            const r = await wsServerFs(st.pid, { op: 'read', path });
+            html = String(r?.content ?? '');
+          } catch {
+            /* файла нет — вернём понятную ошибку ниже */
+          }
+        }
+      }
     }
     if (!html.trim()) {
       return { summary: 'Пустая страница: передай html в content или path html-файла проекта.' };
     }
     if (html.length > 400000) return { summary: 'Страница больше 400 000 знаков — сократи html.' };
-    const base = storageFileName(input.name ? String(input.name) : 'report.html', 'report.html');
+    const rawName = input.name ? String(input.name) : input.path ? String(input.path).split(/[\\/]/).pop() || 'report.html' : 'report.html';
+    const base = storageFileName(rawName, 'report.html');
     const name = /\.html?$/i.test(base) ? base : base + '.html';
+    // Сохраняем страницу в проект (pages/…html или указанный path) — путь и id возвращаем агенту.
+    const pathHint = String(input.path ?? '').trim();
+    const saved = await savePageFile({
+      name,
+      ...(pathHint ? { path: pathHint } : { dir: 'pages' }),
+      content: html,
+      title: 'Страница: ' + name
+    });
+    let liveId = '';
+    try {
+      const lr = await saveLiveProject({
+        html,
+        title: name.replace(/\.html?$/i, ''),
+        summary: caption || '',
+        source: caption || '',
+        file: false,
+        ...(saved.ok && saved.relPath ? { filePath: saved.relPath, absPath: saved.absPath } : {})
+      });
+      liveId = lr.project.id;
+    } catch {
+      /* живой проект не обязателен */
+    }
+    if (saved.ok && saved.relPath) {
+      recordSavedPage({
+        relPath: saved.relPath,
+        absPath: saved.absPath,
+        kind: 'page',
+        title: name,
+        ...(liveId ? { liveId } : {})
+      });
+    }
     const item = shownTextFile(name, html, caption || undefined);
     hooks?.onShow?.({ ...item, page: html, win: true });
-    return { summary: 'Страница ' + name + ' открыта у пользователя в отдельном окне.' };
+    const fileNote =
+      saved.ok && saved.relPath
+        ? ' Файл: ' + (saved.absPath || saved.relPath) + (saved.absPath && saved.absPath !== saved.relPath ? ' (в проекте: ' + saved.relPath + ')' : '') + '.'
+        : ' Файл не сохранён: ' + (saved.error || 'ошибка') + '.';
+    const howTo =
+      saved.ok && saved.relPath
+        ? ' Переоткрыть: show action=page path=' + saved.relPath + '; править: dev read path=' + saved.relPath + ' и dev write/replace' +
+          (liveId ? '; код в библиотеке: live action=get id=' + liveId : '') + '.'
+        : '';
+    return {
+      summary:
+        'Страница ' + name + ' открыта у пользователя в отдельном окне.' + fileNote +
+        (liveId ? ' Живой проект: ' + liveId + '.' : '') + howTo
+    };
   }
   if (action === 'screenshot' || action === 'shot' || action === 'screen') {
     if (!hooks?.captureShot) return { summary: 'Снимок показать не вышло: захват листа недоступен.' };
@@ -2407,12 +2471,34 @@ async function runShowAction(
     const content = input.content;
     if (typeof content === 'string' && content.length) {
       if (content.length > 200000) return { summary: 'Текст файла слишком большой для чата (больше 200 000 знаков) — сократи его.' };
-      const item = shownTextFile(input.name ? String(input.name) : 'file.txt', content, cap(caption).caption);
+      const fname = input.name ? String(input.name) : 'file.txt';
+      const saved = await savePageFile({ name: fname, dir: 'files', content, title: 'Файл: ' + fname });
+      if (saved.ok && saved.relPath) {
+        recordSavedPage({ relPath: saved.relPath, absPath: saved.absPath, kind: 'file', title: fname });
+      }
+      const item = shownTextFile(fname, content, cap(caption).caption);
       put(item);
-      return { summary: 'Файл ' + item.name + ' показан пользователю' + (where || ' в чате') + ' — его можно скачать.' };
+      const fileNote = saved.ok && saved.relPath
+        ? ' Файл: ' + (saved.absPath || saved.relPath) + (saved.absPath && saved.absPath !== saved.relPath ? ' (в проекте: ' + saved.relPath + ')' : '') + ' — dev read/write path=' + saved.relPath + '.'
+        : ' Файл не сохранён: ' + (saved.error || 'ошибка') + '.';
+      return { summary: 'Файл ' + item.name + ' показан пользователю' + (where || ' в чате') + ' — его можно скачать.' + fileNote };
     }
     const norm = wsNormPath(String(input.path ?? ''));
-    const entry = norm ? useDevStudio.getState().project.entries[norm] : undefined;
+    let entry = norm ? useDevStudio.getState().project.entries[norm] : undefined;
+    if ((!entry || entry.kind !== 'file') && norm) {
+      const st0 = useDevStudio.getState();
+      if (st0.server === 'on' && st0.remote) {
+        try {
+          const r = await wsServerFs(st0.pid, { op: 'read', path: norm });
+          const content0 = String(r?.content ?? '');
+          if (content0 !== '' || Number(r?.totalLines) > 0) {
+            entry = { kind: 'file', content: content0, linked: false } as unknown as typeof entry;
+          }
+        } catch {
+          /* ниже вернём «файл не найден» */
+        }
+      }
+    }
     if (!norm || !entry || entry.kind !== 'file') {
       return { summary: 'Файл не найден: укажи path файла проекта (например index.html) или name и content для нового текстового файла.' };
     }
@@ -2421,7 +2507,14 @@ async function runShowAction(
     }
     const item = shownTextFile(input.name ? String(input.name) : norm, entry.content, cap(caption).caption);
     put(item);
-    return { summary: 'Файл проекта ' + norm + ' показан пользователю' + (where || ' в чате') + ' — его можно скачать.' };
+    const dir = useDevStudio.getState().dir || '';
+    const abs = dir ? dir.replace(/[\\/]+$/, '') + '/' + norm.replace(/^\/+/, '') : '';
+    recordSavedPage({ relPath: norm, absPath: abs || undefined, kind: 'file', title: item.name });
+    return {
+      summary:
+        'Файл проекта ' + norm + ' показан пользователю' + (where || ' в чате') + ' — его можно скачать.' +
+        (abs ? ' Файл: ' + abs + ' (в проекте: ' + norm + ').' : ' Путь в проекте: ' + norm + '.')
+    };
   }
   if (action === 'export') {
     const fmt = String(input.format ?? 'html').trim().toLowerCase().replace(/^\./, '');
@@ -2438,11 +2531,16 @@ async function runShowAction(
     if (!content.trim()) return { summary: 'Выгрузка пустая — лист пуст.' };
     const def = svg ? 'design.svg' : 'design.html';
     const name = storageFileName(input.name ? String(input.name) : def, def);
+    const saved = await savePageFile({ path: 'exports/' + name, content, title: 'Выгрузка: ' + name });
+    if (saved.ok && saved.relPath) recordSavedPage({ relPath: saved.relPath, absPath: saved.absPath, kind: 'file', title: name });
     const item = shownTextFile(name, content, cap(caption).caption);
     put(item);
-    return { summary: 'Файл ' + item.name + ' (выгрузка листа) показан пользователю' + (where || ' в чате') + ' — его можно скачать.' };
+    const fileNote = saved.ok && saved.relPath
+      ? ' Файл: ' + (saved.absPath || saved.relPath) + (saved.absPath && saved.absPath !== saved.relPath ? ' (в проекте: ' + saved.relPath + ')' : '') + '.'
+      : '';
+    return { summary: 'Файл ' + item.name + ' (выгрузка листа) показан пользователю' + (where || ' в чате') + ' — его можно скачать.' + fileNote };
   }
-  return { summary: 'Неизвестное действие show: ' + action + '. Доступно: screenshot, image, file, export, page.' };
+  return { summary: 'Неизвестное действие show: ' + action + '. Доступно: screenshot, image, file, export, page, list (последние сохранённые страницы и файлы с путями).' };
 }
 
 /** Что нельзя класть внутрь batch (и почему). */

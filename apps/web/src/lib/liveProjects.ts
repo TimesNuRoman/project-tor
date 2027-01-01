@@ -14,6 +14,7 @@ import type { ToolSchema } from '@panel/core';
 import { dbDel, dbGet, dbPut, STORE_LIVE } from './db';
 import { api } from './api';
 import { fenceClose, fenceOpen, isLiveBlock } from './liveBlocks';
+import { savePageFile, recordSavedPage, absProjectPath } from './savedPages';
 
 export interface LiveProject {
   /** lv_… — по содержимому страницы. */
@@ -36,6 +37,9 @@ export interface LiveProject {
   createdAt: number;
   updatedAt: number;
   forumThreadId?: string;
+  /** Путь к файлу страницы в проекте (pages/…html) и на диске — чтобы переоткрыть и поправить. */
+  filePath?: string;
+  absPath?: string;
 }
 
 const META_KEY = 'panel.live.projects';
@@ -66,7 +70,8 @@ function normalizeMeta(p: LiveProject): LiveProject {
     author: p.author || 'Дизайнер',
     source: p.source || '',
     createdAt: p.createdAt || Date.now(),
-    updatedAt: p.updatedAt || p.createdAt || Date.now()
+    updatedAt: p.updatedAt || p.createdAt || Date.now(),
+    ...(p.filePath ? { filePath: p.filePath, absPath: p.absPath || absProjectPath(p.filePath) } : {})
   };
 }
 
@@ -298,6 +303,20 @@ export interface SaveLiveInput {
   tags?: string | string[];
   source?: string;
   author?: string;
+  /** Писать файл страницы в проект (по умолчанию да); false — только хранилище (для старых чатов). */
+  file?: boolean;
+  /** Готовые пути, если файл уже сохранён вызывающим (show action=page). */
+  filePath?: string;
+  absPath?: string;
+}
+
+function slugTitle(s: string): string {
+  return String(s ?? '')
+    .toLowerCase()
+    .replace(/ё/g, 'е')
+    .replace(/[^a-zа-я0-9]+/gi, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
 }
 
 /** Сохраняет страницу в хранилище; одинаковый код не плодит дубли. */
@@ -311,21 +330,38 @@ export async function saveLiveProject(
   const exist = list.find((p) => p.id === id);
   const titleIn = String(input.title ?? '').trim();
   const summaryIn = String(input.summary ?? '').trim();
+  /** Сохранить файл страницы в проект (если не отключено и пути ещё нет). */
+  const ensureFile = async (titleNow: string, existing?: LiveProject): Promise<{ filePath?: string; absPath?: string }> => {
+    if (input.filePath) return { filePath: input.filePath, absPath: input.absPath || absProjectPath(input.filePath) };
+    if (input.file === false) return { filePath: existing?.filePath, absPath: existing?.absPath };
+    if (existing?.filePath && existing.absPath) return { filePath: existing.filePath, absPath: existing.absPath };
+    const base = slugTitle(titleNow) || 'page';
+    let rel = 'pages/' + base + '.html';
+    if (list.some((p) => p.id !== id && p.filePath === rel)) rel = 'pages/' + base + '-' + id.slice(2, 6) + '.html';
+    const saved = await savePageFile({ path: rel, content: html, title: 'Живой проект: ' + titleNow });
+    if (saved.ok && saved.relPath) return { filePath: saved.relPath, absPath: saved.absPath || absProjectPath(saved.relPath) };
+    return {};
+  };
   if (exist) {
+    const f = await ensureFile(titleIn || exist.title, exist);
     const next: LiveProject = {
       ...exist,
       title: titleIn || exist.title,
       summary: summaryIn || exist.summary,
       source: String(input.source ?? '').trim() || exist.source,
       author: String(input.author ?? '').trim() || exist.author,
+      ...(f.filePath ? { filePath: f.filePath } : {}),
+      ...(f.absPath ? { absPath: f.absPath } : {}),
       updatedAt: Date.now()
     };
     writeMeta(list.map((p) => (p.id === id ? next : p)));
     emit();
+    if (next.filePath) recordSavedPage({ relPath: next.filePath, absPath: next.absPath, kind: 'live', title: next.title, liveId: next.id });
     return { project: next, created: false };
   }
   const title = titleIn || htmlTitle(html) || titleFromSource(input.source) || 'Живой проект';
   const summary = summaryIn || 'Страница, собранная агентом прямо в чате.';
+  const fNew = await ensureFile(title);
   const rawTags = Array.isArray(input.tags)
     ? input.tags
     : String(input.tags ?? '').split(/[,;]/);
@@ -342,12 +378,15 @@ export async function saveLiveProject(
     uses: 0,
     author: String(input.author ?? '').trim() || 'Дизайнер',
     source: String(input.source ?? '').trim().slice(0, 300),
+    ...(fNew.filePath ? { filePath: fNew.filePath } : {}),
+    ...(fNew.absPath ? { absPath: fNew.absPath } : {}),
     createdAt: now,
     updatedAt: now
   };
   await saveHtml(id, html);
   writeMeta([project, ...list]);
   emit();
+  if (project.filePath) recordSavedPage({ relPath: project.filePath, absPath: project.absPath, kind: 'live', title: project.title, liveId: project.id });
   return { project, created: true };
 }
 
@@ -509,7 +548,8 @@ async function runBackfill(): Promise<number> {
               html: b.code,
               summary: nearbyText(txt, b),
               source: lastUser,
-              author: String(m.agent ?? 'Дизайнер')
+              author: String(m.agent ?? 'Дизайнер'),
+              file: false
             });
             if (r.created) created += 1;
           } catch {
@@ -716,6 +756,7 @@ function briefLine(p: LiveProject): string {
     ' ' +
     timesWord(p.uses) +
     (p.tags.length ? ', теги: ' + p.tags.join(', ') : '') +
+    (p.filePath || p.absPath ? ', файл: ' + (p.absPath || p.filePath) + (p.absPath && p.filePath ? ' (' + p.filePath + ')' : '') : '') +
     (p.summary ? '. ' + p.summary : '')
   );
 }
@@ -756,7 +797,8 @@ export async function runLiveAction(
         list.length +
         '):\n' +
         list.slice(0, lim).map((p) => '- ' + briefLine(p)).join('\n') +
-        '\nКод — live action=get id=… (без счётчика) или live action=use id=… (взять как основу, +1 к переиспользованию).'
+        '\nКод — live action=get id=… (без счётчика) или live action=use id=… (взять как основу, +1 к переиспользованию). ' +
+        'Файл страницы лежит в проекте по пути filePath — правь его через dev read/write path=…, показывай снова show action=page path=…; последние сохранённые файлы — show action=list.'
       );
     }
     if (act === 'get' || act === 'use') {
@@ -783,6 +825,7 @@ export async function runLiveAction(
           p.score +
           '/10, рейтинг ' +
           ratingText(p) +
+          (p.filePath || p.absPath ? ', файл: ' + (p.absPath || p.filePath) + (p.absPath && p.filePath ? ' (' + p.filePath + ')' : '') : '') +
           '. Адаптируй код под запрос и верни в ответе ОДИН полный блок html — он сохранится как новый живой проект. В пояснении укажи, что основа — «' +
           p.title +
           '».\n\n' +
@@ -802,6 +845,7 @@ export async function runLiveAction(
         found.uses +
         ' ' +
         timesWord(found.uses) +
+        (found.filePath || found.absPath ? ', файл: ' + (found.absPath || found.filePath) + (found.absPath && found.filePath ? ' (' + found.filePath + ')' : '') : '') +
         '\n\n' +
         (html ? '\`\`\`html\n' + html + '\n\`\`\`' : '(код страницы недоступен)')
       );
@@ -824,7 +868,12 @@ export async function runLiveAction(
         r.project.title +
         '» — оценка ' +
         r.project.score +
-        '/10. Он в Библиотеке → Проекты; обсудить — live action=discuss id=' +
+        '/10' +
+        (r.project.filePath || r.project.absPath
+          ? '. Файл: ' + (r.project.absPath || r.project.filePath) + (r.project.absPath && r.project.filePath ? ' (в проекте: ' + r.project.filePath + ')' : '') +
+            '. Правь через dev read/write path=' + r.project.filePath + ', показывай снова show action=page path=' + r.project.filePath
+          : '') +
+        '. Он в Библиотеке → Проекты; обсудить — live action=discuss id=' +
         r.project.id
       );
     }

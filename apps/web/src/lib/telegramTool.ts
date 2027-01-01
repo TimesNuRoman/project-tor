@@ -472,6 +472,23 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       else if (prefs.localVoice) params.voice = prefs.localVoice;
       if (input.speed !== undefined && num(input.speed) !== undefined) params.speed = num(input.speed);
       else if (Number.isFinite(Number(prefs.speed)) && Number(prefs.speed) > 0) params.speed = Number(prefs.speed);
+    } else if (action === 'call' || action === 'call_start' || action === 'phone_call' || action === 'позвони' || action === 'звонок') {
+      params.chat = str(input.chat ?? input.to ?? input.user ?? input.peer);
+      if (input.goal !== undefined) params.goal = String(input.goal ?? input.task ?? input.purpose ?? '');
+      else if (input.purpose !== undefined) params.goal = String(input.purpose);
+      else if (input.task !== undefined) params.goal = String(input.task);
+      if (input.greeting !== undefined) params.greeting = String(input.greeting);
+      if (input.waitMs !== undefined && num(input.waitMs) !== undefined) params.waitMs = num(input.waitMs);
+    } else if (action === 'call_answer' || action === 'answer_call' || action === 'ответь_на_звонок') {
+      const cid = str(input.callId ?? input.id);
+      if (cid) params.callId = cid;
+      if (input.goal !== undefined) params.goal = String(input.goal ?? input.task ?? input.purpose ?? '');
+      if (input.greeting !== undefined) params.greeting = String(input.greeting);
+      if (input.waitMs !== undefined && num(input.waitMs) !== undefined) params.waitMs = num(input.waitMs);
+    } else if (action === 'call_say' || action === 'say_call') {
+      params.text = String(input.text ?? input.message ?? input.content ?? '');
+    } else if (action === 'call_status' || action === 'call_hangup' || action === 'hangup' || action === 'drop_call') {
+      // без параметров
     } else if (action === 'bots' || action === 'bot_list' || action === 'list_bots') {
       // без параметров
     } else if (action === 'bot_add' || action === 'add_bot' || action === 'bot_connect' || action === 'connect_bot') {
@@ -527,7 +544,10 @@ export async function runTelegramAction(input: Record<string, unknown>): Promise
       if (input.messageId !== undefined) params.id = num(input.messageId);
       if (input.maxId !== undefined) params.maxId = num(input.maxId);
     }
-    const r = await telegramRun(action, params);
+    const isCallAction = ['call', 'call_start', 'phone_call', 'позвони', 'звонок', 'call_answer', 'answer_call'].includes(action);
+    const waitMsRaw = Number(params.waitMs) || 0;
+    const timeoutMs = isCallAction ? Math.max(60000, waitMsRaw + 30000) : 60000;
+    const r = await telegramRun(action, params, timeoutMs);
     const out = fmtResult(action, r);
     const name = acctName(r);
     const isDef = !!((r.account ?? {}) as Record<string, unknown>).isDefault;
