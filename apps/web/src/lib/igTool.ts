@@ -34,8 +34,9 @@ export const INSTAGRAM_TOOL_SCHEMA: ToolSchema = {
   description:
     'Instagram владельца (его аккаунт, вход Интеграции → Instagram): профиль, последние публикации, публикация поста. ' +
     'action: status|profile|feed|publish|refresh|disconnect|chats|messages|send|comments|reply_comment. ' +
-    'profile — профиль и последние публикации; publish — caption + imageUrl (или carousel — список ссылок до 10); ' +
-    'Instagram принимает только картинки по публичной ссылке (JPG/PNG), подпись до 2200 символов. ' +
+    'profile — профиль и последние публикации; publish — caption + imageUrl (или carousel — до 10 картинок); ' +
+    'В imageUrl и carousel можно передавать ссылку http(s)://, ПУТЬ К ФАЙЛУ НА КОМПЬЮТЕРЕ (например C:\\Photos\\a.jpg) или data:image/...;base64 — ' +
+    'сервер сам загрузит локальные картинки на сайт Project Tor и передаст Instagram публичные ссылки. Подпись до 2200 символов. ' +
     'chats — список диалогов (переписка); messages — переписка с одним человеком (chat или username); ' +
     'send — ответ в переписку (to или username + text); ' +
     'comments — комментарии к публикации (media — id публикации из profile/feed; без media — к последней); ' +
@@ -53,10 +54,15 @@ export const INSTAGRAM_TOOL_SCHEMA: ToolSchema = {
       to: { type: 'string', description: 'Id собеседника из chats (send)' },
       text: { type: 'string', description: 'Текст ответа в переписку (send)' },
       caption: { type: 'string', description: 'Подпись к посту (publish), до 2200 символов' },
-      imageUrl: { type: 'string', description: 'Ссылка на картинку поста http(s):// (publish)' },
+      imageUrl: { type: 'string', description: 'Картинка поста (publish): ссылка http(s)://, путь к файлу на компьютере или data:image/...;base64' },
       carousel: {
         type: 'array',
-        description: 'Карусель: до 10 ссылок на картинки http(s):// (publish, вместо imageUrl)',
+        description: 'Карусель (publish, вместо imageUrl): до 10 картинок — ссылки http(s)://, пути к файлам на компьютере или data:image/...;base64',
+        items: { type: 'string' }
+      },
+      images: {
+        type: 'array',
+        description: 'Синоним carousel: список путей к фото на компьютере или ссылок (publish)',
         items: { type: 'string' }
       }
     },
@@ -204,9 +210,10 @@ export async function runInstagramAction(input: Record<string, unknown>): Promis
     if (action === 'publish' || action === 'post') {
       const caption = String(input.caption ?? input.text ?? '').trim();
       const imageUrl = String(input.imageUrl ?? input.image_url ?? '').trim();
-      const carousel = Array.isArray(input.carousel) ? input.carousel.map((u) => String(u).trim()).filter(Boolean) : [];
+      const rawList = Array.isArray(input.carousel) ? input.carousel : Array.isArray(input.images) ? input.images : [];
+      const carousel = rawList.map((u) => String(u).trim()).filter(Boolean);
       if (!imageUrl && !carousel.length) {
-        return { summary: 'Instagram: нужна ссылка на картинку (imageUrl) или carousel — без картинки пост не публикуется.' };
+        return { summary: 'Instagram: нужна картинка (imageUrl, carousel или images) — ссылка, путь к файлу на компьютере или data:image/...' };
       }
       if (caption.length > IG_MAX_CAPTION) {
         return { summary: 'Instagram: подпись длиннее ' + IG_MAX_CAPTION + ' символов (' + caption.length + ').' };
