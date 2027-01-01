@@ -1407,7 +1407,8 @@ const BATCH_TOOL_SCHEMA: ToolSchema = {
   description:
     'Пакет вызовов: выполни несколько инструментов за один шаг и получи все ответы разом. ' +
     'calls — JSON-массив {"tool":"web_search","args":{"query":"…"}}. Читающие идут параллельно, изменяющие — по очереди. ' +
-    'Не клади внутрь batch, branch, subagent, computer, replay, take_screenshot и show.',
+    'computer внутри batch выполняется по очереди (последний снимок экрана вернётся картинкой). ' +
+    'Не клади внутрь branch, subagent, replay, take_screenshot и show.',
   input_schema: {
     type: 'object',
     properties: {
@@ -2024,7 +2025,6 @@ const BATCH_FORBIDDEN: Record<string, string> = {
   batch: 'вложенный batch не нужен — перечисли инструменты прямо в calls',
   branch: 'ветки вызывай обычными вызовами в одном ответе (веер идёт параллельно)',
   subagent: 'сабагента вызывай отдельным вызовом',
-  computer: 'экран и мышь в пакете не вернут картинку — вызывай computer отдельно',
   replay: 'реплей в пакете не вернёт снимок — вызывай replay отдельно',
   take_screenshot: 'снимок листа в пакете не вернётся картинкой — вызывай take_screenshot отдельно',
   show: 'показ карточки или файла — отдельным вызовом show'
@@ -2042,7 +2042,7 @@ async function runBatchCalls(
   persona: Persona,
   model: string,
   hooks?: ShowHooks
-): Promise<{ doc: Document; summary: string }> {
+): Promise<{ doc: Document; summary: string; image?: string }> {
   let raw: unknown = input?.calls ?? input?.steps ?? input?.tools;
   if (typeof raw === 'string') {
     try {
@@ -2071,6 +2071,7 @@ async function runBatchCalls(
   const known = new Set(agentToolSchemas(true, true).map((s) => fitToolName(s)));
   const lines: string[] = [];
   let doc = base;
+  let lastImage: string | undefined;
   let i = 0;
   while (i < list.length) {
     const call = list[i];
@@ -2104,6 +2105,7 @@ async function runBatchCalls(
     try {
       const r = await applyCall(doc, call.tool, call.args, persona, model, undefined, hooks);
       doc = r.doc;
+      if (r.image) lastImage = r.image;
       lines.push(call.tool + ' → ' + r.summary);
     } catch (err) {
       lines.push(call.tool + ' → Ошибка: ' + ((err as Error)?.message ?? 'неизвестно'));
@@ -2113,7 +2115,8 @@ async function runBatchCalls(
   if (raw.length > 12) lines.push('… ещё ' + (raw.length - 12) + ' вызовов не выполнено: в пакете максимум 12.');
   return {
     doc,
-    summary: 'Пакет из ' + list.length + ' вызовов выполнен за один шаг:' + (lines.length ? '\n' + lines.map((l, n) => n + 1 + ') ' + l).join('\n') : '')
+    summary: 'Пакет из ' + list.length + ' вызовов выполнен за один шаг:' + (lines.length ? '\n' + lines.map((l, n) => n + 1 + ') ' + l).join('\n') : ''),
+    ...(lastImage ? { image: lastImage } : {})
   };
 }
 
@@ -3000,7 +3003,7 @@ async function runOneNative(
         tool_use_id: call.id,
         content: summary
       });
-      if ((call.name === 'computer' || call.name === 'replay') && applied.image) {
+      if ((call.name === 'computer' || call.name === 'replay' || call.name === 'batch') && applied.image) {
         const canSee = imageChannel.get(opts.model) !== false;
         if (canSee) {
           const mime = /^data:([^;]+);/.exec(applied.image)?.[1] ?? 'image/jpeg';
@@ -3404,7 +3407,7 @@ async function runOneNativeOpenAI(
           continue;
         }
       }
-      if ((call.name === 'computer' || call.name === 'replay') && applied.image) {
+      if ((call.name === 'computer' || call.name === 'replay' || call.name === 'batch') && applied.image) {
         const canSee = imageChannel.get(opts.model) !== false;
         if (canSee) {
           messages.push({
