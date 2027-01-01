@@ -5,8 +5,8 @@
  * и подключаются в один клик — без QR и одноразовых кодов.
  */
 import { useAccount, registerAccountDevice, connectAccountDevice, removeAccountDevice } from './account';
-import { fetchHostState, fetchHostSession } from './remoteAccess';
-import { P2P_BASE, P2PClient, peerHostId, saveP2PCfg } from './p2p';
+import { fetchHostState, fetchHostSession, rememberJoin } from './remoteAccess';
+import { P2P_BASE, P2PClient, clearP2PCfg, peerHostId, saveP2PCfg } from './p2p';
 import { ensureStableHostPeer, hostP2PStatus } from './p2pHost';
 import { setServerUrl, setToken } from './api';
 import { isDesktopShell, isMobileShell } from './desktopWin';
@@ -73,23 +73,56 @@ export async function connectAccountComputer(deviceIdTo: string): Promise<Connec
   if (!token) throw new Error('Войдите в аккаунт Project Tor — тогда компьютеры аккаунта станут доступны');
   const res = await connectAccountDevice(deviceIdTo, token);
   const name = res.device?.name || 'Компьютер';
+  const errors: string[] = [];
+
+  // 1) Основной путь — P2P через WebRTC (PeerJS): подключаемся напрямую.
   const client = new P2PClient(res.hostId);
   try {
     await client.ensure();
     const probe = await client.request('GET', '/api/health', {});
     if (probe.status >= 500) throw new Error('компьютер ответил ошибкой ' + probe.status);
+    saveP2PCfg({ hostId: res.hostId, token: res.token });
+    setServerUrl(P2P_BASE);
+    setToken(res.token);
+    return { hostId: res.hostId, name };
   } catch (e) {
-    throw new Error(
-      'Не удалось связаться с компьютером «' + name + '»: ' + String((e as Error)?.message || e) +
-        '. Проверьте, что Project Tor запущен на нём и доступ с других устройств включён.'
-    );
+    errors.push(String((e as Error)?.message || e));
   } finally {
     client.destroy();
   }
-  saveP2PCfg({ hostId: res.hostId, token: res.token });
-  setServerUrl(P2P_BASE);
-  setToken(res.token);
-  return { hostId: res.hostId, name };
+
+  // 2) Запасной путь — прямой интернет-адрес компьютера (туннель или UPnP),
+  // который хост публикует в аккаунте вместе с P2P-адресом. Нужен, когда
+  // сигнальный сервер PeerJS недоступен или сеть режет WebRTC.
+  const url = String(res.url || '').replace(/\/+$/, '');
+  const insecureOnHttps =
+    typeof location !== 'undefined' && location.protocol === 'https:' && !/^https:/i.test(url);
+  if (url && !insecureOnHttps) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 12000);
+      let ok = false;
+      try {
+        const h = await fetch(url + '/api/health', { signal: ctrl.signal });
+        ok = h.ok;
+        if (!ok) throw new Error('компьютер ответил ошибкой ' + h.status);
+      } finally {
+        clearTimeout(timer);
+      }
+      clearP2PCfg();
+      rememberJoin(url, res.token);
+      return { hostId: url, name };
+    } catch (e) {
+      errors.push('прямой адрес: ' + String((e as Error)?.message || e));
+    }
+  } else if (url && insecureOnHttps) {
+    errors.push('прямой адрес доступен только по http');
+  }
+
+  throw new Error(
+    'Не удалось связаться с компьютером «' + name + '»: ' + (errors.join('; ') || 'нет ответа') +
+      '. Проверьте, что Project Tor запущен на нём и доступ с других устройств включён.'
+  );
 }
 
 let watchStarted = false;
@@ -125,6 +158,7 @@ export function startAccountDeviceWatch(): void {
 
       let hostName = '';
       let hostActive = false;
+      let hostUrl = '';
       if (desktop) {
         let host: Awaited<ReturnType<typeof fetchHostState>> = null;
         try {
@@ -133,6 +167,9 @@ export function startAccountDeviceWatch(): void {
           host = null;
         }
         hostName = (host?.hostName || '').trim();
+        if (host?.internet?.state === 'on' && host.internet.url) {
+          hostUrl = String(host.internet.url).trim().replace(/\/+$/, '');
+        }
         if (host?.hostMode && host.remoteAccess) {
           if (!hostP2PStatus().stable) {
             try {
@@ -145,7 +182,7 @@ export function startAccountDeviceWatch(): void {
         }
       }
 
-      const signature = [token, kind, hostName, hostActive ? 'host' : 'plain'].join('|');
+      const signature = [token, kind, hostName, hostActive ? 'host' : 'plain', hostUrl].join('|');
       const now = Date.now();
       if (signature === lastSignature && now - lastRegAt < HEARTBEAT_MS) return;
 
@@ -160,6 +197,7 @@ export function startAccountDeviceWatch(): void {
               platform: platformLabel(),
               peerId: peerHostId(),
               token: ses.token,
+              ...(hostUrl ? { url: hostUrl } : {}),
               host: true
             },
             token

@@ -110,6 +110,8 @@ export interface AccountDevice {
   /** Компьютер с включённым доступом — к нему можно подключиться по P2P. */
   host: boolean;
   peerId?: string;
+  /** Прямой интернет-адрес компьютера (туннель/UPnP) — запасной путь подключения. */
+  url?: string;
 }
 
 function tokenOrSaved(token?: string): string {
@@ -136,6 +138,8 @@ export async function registerAccountDevice(
     platform?: string;
     peerId?: string;
     token?: string;
+    /** Прямой интернет-адрес компьютера (туннель/UPnP). */
+    url?: string;
     /** true — компьютер принимает подключения; false — только присутствие в списке. */
     host?: boolean;
   },
@@ -150,12 +154,13 @@ export async function registerAccountDevice(
 export async function connectAccountDevice(
   deviceId: string,
   token?: string
-): Promise<{ device: AccountDevice; hostId: string; token: string }> {
+): Promise<{ device: AccountDevice; hostId: string; token: string; url?: string }> {
   const r = await req('/devices', { method: 'POST', body: JSON.stringify({ action: 'connect', deviceId }) }, tokenOrSaved(token));
   const hostId = String(r.hostId || '');
   const tok = String(r.token || '');
   if (!hostId || !tok) throw new Error('Сервер аккаунта не выдал данные подключения');
-  return { device: r.device as AccountDevice, hostId, token: tok };
+  const url = String(r.url || '').trim();
+  return { device: r.device as AccountDevice, hostId, token: tok, ...(url ? { url } : {}) };
 }
 
 /** Убрать устройство из списка аккаунта. */

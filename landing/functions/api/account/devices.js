@@ -30,6 +30,7 @@ function publicDevice(d, now) {
     host: !!(d.host && d.peerId && d.token)
   };
   if (out.host) out.peerId = d.peerId;
+  if (out.host && d.url) out.url = d.url;
   return out;
 }
 
@@ -102,12 +103,16 @@ export async function onRequestPost({ request, env }) {
     // Компьютер с включённым доступом публикует P2P-адрес и токен — к нему можно подключиться.
     let peerId = '';
     let token = '';
+    let url = '';
     let host = false;
     if (kind === 'desktop' && body.host !== false && (body.peerId || body.token)) {
       peerId = String(body.peerId || '').trim();
       token = String(body.token || '').trim();
       if (!PEER_RE.test(peerId)) return json({ ok: false, error: 'некорректный P2P-адрес компьютера' }, 400);
       if (!token || token.length > 800) return json({ ok: false, error: 'нужен токен доступа компьютера' }, 400);
+      // Прямой интернет-адрес компьютера (туннель/UPnP) — запасной путь, если P2P не поднялся.
+      const rawUrl = String(body.url || '').trim().replace(/\/+$/, '');
+      if (rawUrl && /^https?:\/\/[^\s"'<>]{4,280}$/i.test(rawUrl)) url = rawUrl;
       host = true;
     }
 
@@ -116,7 +121,7 @@ export async function onRequestPost({ request, env }) {
       name,
       kind,
       ...(platform ? { platform } : {}),
-      ...(host ? { host: true, peerId, token } : {}),
+      ...(host ? { host: true, peerId, token, ...(url ? { url } : {}) } : {}),
       updatedAt: now
     };
     list = list.filter((d) => d.id !== id);
@@ -144,7 +149,8 @@ export async function onRequestPost({ request, env }) {
       ok: true,
       device: publicDevice(rec, now),
       hostId: rec.peerId,
-      token: rec.token
+      token: rec.token,
+      ...(rec.url ? { url: rec.url } : {})
     });
   }
 

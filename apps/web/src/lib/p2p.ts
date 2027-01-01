@@ -29,8 +29,16 @@ export function peerOptions(): any {
       iceServers: [
         { urls: 'stun:stun.cloudflare.com:3478' },
         { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:global.stun.twilio.com:3478' }
-      ]
+        { urls: 'stun:global.stun.twilio.com:3478' },
+        // TURN-ретранслятор PeerJS Cloud: нужен, если оба устройства за NAT,
+        // который не пропускает прямое WebRTC-соединение.
+        {
+          urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'],
+          username: 'peerjs',
+          credential: 'peerjsp'
+        }
+      ],
+      sdpSemantics: 'unified-plan'
     }
   };
 }
@@ -255,15 +263,17 @@ export class P2PClient {
   private async openWithRetry(): Promise<void> {
     const started = Date.now();
     let lastErr: Error | null = null;
-    for (let attempt = 0; attempt < 20; attempt++) {
+    for (let attempt = 0; attempt < 30; attempt++) {
       try {
         await this.open();
         return;
       } catch (e) {
         lastErr = e as Error;
         const retry = !!(e as Error & { retry?: boolean }).retry;
-        if (!retry || Date.now() - started > 14000 || this.destroyed) break;
-        await new Promise((r) => setTimeout(r, 600));
+        // Держим окно ретраев коротким (~10 с): если P2P не поднялся,
+        // подключение быстро уходит на запасной прямой адрес компьютера.
+        if (!retry || Date.now() - started > 10000 || this.destroyed) break;
+        await new Promise((r) => setTimeout(r, 450 + attempt * 120));
       }
     }
     throw lastErr || new Error('Не удалось соединиться с компьютером');
@@ -304,8 +314,8 @@ export class P2PClient {
         } catch {
           /* ... */
         }
-        reject(new Error('Сервер сигналов PeerJS недоступен — проверь интернет на телефоне'));
-      }, 15000);
+        reject(this.failOpen('Сервер сигналов PeerJS не отвечает — проверь интернет', true));
+      }, 6000);
       peer.on('open', () => {
         if (settled) return;
         settled = true;
@@ -327,7 +337,13 @@ export class P2PClient {
           settled = true;
           window.clearTimeout(timer);
           this.peer = null;
-          reject(new Error('Нет связи с сервером сигналов PeerJS — проверь интернет'));
+          try {
+            peer.destroy();
+          } catch {
+            /* ... */
+          }
+          // Сбой сигнального сервера часто кратковременный — пробуем ещё раз.
+          reject(this.failOpen('Нет связи с сервером сигналов PeerJS — проверь интернет', true));
         }
       });
       peer.on('disconnected', () => {
